@@ -11,6 +11,10 @@ keeps the pipeline. Stoa is that, in one plugin:
 
 **Map the market → plan the motions → run the pipeline → see what is working.**
 
+> **Don't use Hermes Agent?** **Stoa** also runs standalone as a free native macOS app (`macOS 14+`,
+> Apple Silicon) built on this MIT core — with an optional Hosted Teams plan for shared 2–15 person
+> desks → [stoadesk.app](https://stoadesk.app).
+
 ![The market map as a dial: a slice for each segment, who to call now in the middle, and who to call first beside it](docs/gtm-dial.jpg)
 
 ```
@@ -167,9 +171,10 @@ no, with the evidence beside it in their words.
 - **Your call notes, wherever they are.** Plaud, Obsidian, Granola, Fireflies, or any recorder
   that saves a file. Point Stoa at the folder (or add a key), see at once which record each note
   is about, and Hermes files it there with the next step it implies.
-- **Send it anything.** A PDF of leads, a spreadsheet, a photo of a sign-up sheet. Hermes reads
-  it, Stoa shows what it would add and what it would change, and nothing is written until you
-  press Apply.
+- **Send it anything.** A PDF of leads, a spreadsheet (CSV/TSV up to 2,500 rows with deterministic
+  column mapping and CRM header alias packs for HubSpot, Pipedrive, Folk/Attio, Salesforce, and
+  LinkedIn), or a photo of a sign-up sheet. Hermes reads it, Stoa shows what it would add and what
+  it would change, and nothing is written until you press Apply.
 - **Production.** Invoices on a record, what is owed and overdue, won work that was never billed,
   a delivery lane after the win, clients billed by the month, every pipeline side by side, and a
   forecast weighted by stage.
