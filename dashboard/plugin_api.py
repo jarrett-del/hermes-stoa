@@ -80,6 +80,28 @@ def desk():
     return d
 
 
+def _actor(d, default: str = "dashboard") -> str:
+    """Who made a change from the page: the current request's actor when set, otherwise ``default``.
+    Falls back to ``default`` rather than Desk's ``"agent"`` default when no request actor is bound."""
+    try:
+        who = str(d.actor() or "").strip()
+    except Exception:
+        who = ""
+    if not who:
+        return default
+    if who == "agent":
+        raw = getattr(d, "_actor", None)
+        if callable(raw):
+            try:
+                if not str(raw() or "").strip():
+                    return default
+            except Exception:
+                return default
+        else:
+            return default
+    return who
+
+
 def _which(d, more: tuple = ()) -> str:
     """The pipeline a request is about: the one the page is showing, unless the request names a record, a list, a
     map company or a map by id that only another pipeline has. Then that one: a card drawn in a chat, or a button on
@@ -324,7 +346,7 @@ def deal(deal_id: str) -> dict:
 @router.post("/deal")
 def add_deal(body: dict = Body(...)) -> dict:
     d = desk()
-    result = d.deal(dict(body or {}, action="add"), actor="dashboard")
+    result = d.deal(dict(body or {}, action="add"), actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "could not add the record")
     d.announce()
@@ -346,7 +368,7 @@ def undo(deal_id: str, body: Optional[dict] = Body(None)) -> dict:
     d = desk()
     if d.store.get(deal_id) is None:
         raise HTTPException(404, "no such record")
-    result = d.undo(deal_id, op=str((body or {}).get("op") or ""), actor="dashboard")
+    result = d.undo(deal_id, op=str((body or {}).get("op") or ""), actor=_actor(d))
     if not result.get("ok"):      # nothing to take back, or it would overwrite a later change (the error says which)
         raise HTTPException(409, result.get("error") or "nothing to take back")
     d.announce()
@@ -358,7 +380,7 @@ def undo(deal_id: str, body: Optional[dict] = Body(None)) -> dict:
 def remove(deal_id: str) -> dict:
     """Take a record off the desk: the Delete on its page. It is archived, not destroyed, and can be put back."""
     d = desk()
-    result = d.remove(deal_id, actor="dashboard")
+    result = d.remove(deal_id, actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(404, result.get("error") or "that record is not on the desk")
     d.announce()
@@ -375,7 +397,7 @@ def removed() -> dict:
 def destroy(deal_id: str) -> dict:
     """Delete for good a record already taken off the desk. Nothing brings it back."""
     d = desk()
-    result = d.destroy(deal_id, actor="dashboard")
+    result = d.destroy(deal_id, actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "that record cannot be deleted")
     d.announce()
@@ -386,7 +408,7 @@ def destroy(deal_id: str) -> dict:
 def restore(deal_id: str) -> dict:
     """Put back a record that was taken off the desk: its add was undone, or a person took it off."""
     d = desk()
-    result = d.restore(deal_id, actor="dashboard")
+    result = d.restore(deal_id, actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(404, result.get("error") or "nothing to put back")
     d.announce()
@@ -404,7 +426,7 @@ def person(deal_id: str, body: dict = Body(...)) -> dict:
         raise HTTPException(400, "unknown action")
     allowed = ("name", "email", "title", "role", "linkedin", "phone", "note", "person", "new_name")
     with d.store.operation():
-        result = d.contact(dict({k: body[k] for k in allowed if k in body}, action=verb, deal=deal_id), actor="dashboard")
+        result = d.contact(dict({k: body[k] for k in allowed if k in body}, action=verb, deal=deal_id), actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "could not save")
     d.announce()
@@ -421,7 +443,7 @@ def invoice(deal_id: str, body: dict = Body(...)) -> dict:
     if verb not in ("add", "send", "pay", "void", "update", "remove"):
         raise HTTPException(400, "unknown action")
     allowed = ("invoice", "amount", "number", "due", "on", "status", "note")
-    result = d.invoice(dict({k: body[k] for k in allowed if k in body}, action=verb, deal=deal_id), actor="dashboard")
+    result = d.invoice(dict({k: body[k] for k in allowed if k in body}, action=verb, deal=deal_id), actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "could not save")
     d.announce()
@@ -457,9 +479,9 @@ def group(body: dict = Body(...)) -> dict:
         if not changes and not body.get("to"):
             d.announce()
     if body.get("to"):
-        result = d.group({"action": "rename", "group": name, "to": body["to"]}, actor="dashboard")
+        result = d.group({"action": "rename", "group": name, "to": body["to"]}, actor=_actor(d))
     elif changes or body.get("new"):
-        result = d.group(dict(changes, action="set", group=name, new=True), actor="dashboard")     # by its exact name: the page never guesses
+        result = d.group(dict(changes, action="set", group=name, new=True), actor=_actor(d))     # by its exact name: the page never guesses
     else:
         result = d.group({"action": "get", "group": name})
     if not result.get("ok"):
@@ -479,10 +501,10 @@ def client(body: dict = Body(...)) -> dict:
     if not name:
         raise HTTPException(400, "say which client")
     if body.get("note") is not None or body.get("domain") is not None:
-        d.store.org_put(d._client_name(name), note=body.get("note"), domain=body.get("domain"), actor="dashboard")
+        d.store.org_put(d._client_name(name), note=body.get("note"), domain=body.get("domain"), actor=_actor(d))
         d.announce()
     if "terms" in body:
-        saved = d.client_terms(name, body.get("terms"), actor="dashboard")
+        saved = d.client_terms(name, body.get("terms"), actor=_actor(d))
         if not saved.get("ok"):
             raise HTTPException(400, saved.get("error") or "could not save the terms")
         d.announce()
@@ -501,7 +523,7 @@ def client_bill(body: dict = Body(...)) -> dict:
     if verb not in ("add", "skip", "unskip", "pay", "send", "void", "remove", "undo"):
         raise HTTPException(400, "unknown action")
     args = {key: body[key] for key in ("client", "period", "hours", "amount", "number", "due", "invoice", "on") if key in body}
-    result = d.client_invoice(dict(args, action=verb), actor="dashboard")
+    result = d.client_invoice(dict(args, action=verb), actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "could not do that")
     d.announce()
@@ -517,7 +539,7 @@ def group_person(body: dict = Body(...)) -> dict:
     if verb not in ("add", "update", "remove"):
         raise HTTPException(400, "unknown action")
     allowed = ("name", "email", "title", "role", "linkedin", "phone", "note", "person", "new_name")
-    result = d.contact(dict({key: body[key] for key in allowed if key in body}, action=verb, group=str(body.get("group") or "")), actor="dashboard")
+    result = d.contact(dict({key: body[key] for key in allowed if key in body}, action=verb, group=str(body.get("group") or "")), actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "could not save")
     d.announce()
@@ -528,7 +550,7 @@ def group_person(body: dict = Body(...)) -> dict:
 def approvals(body: dict = Body(...)) -> dict:
     """Approve or decline several waiting proposals at once: ``items`` is ``[{intake, n}]``."""
     d = desk()
-    result = d.intake.decide_many((body or {}).get("items"), str((body or {}).get("verb") or ""), "app")
+    result = d.intake.decide_many((body or {}).get("items"), str((body or {}).get("verb") or ""), _actor(d, "app"))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "could not do that")
     return result
@@ -599,7 +621,7 @@ def act(deal_id: str, body: dict = Body(...)) -> dict:
     if d.store.get(deal_id) is None:
         raise HTTPException(404, "no such record")
     if verb in ("advance", "draft", "lost", "reopen", "snooze3", "snooze7", "enrich"):
-        result = d.click(verb, deal_id, str(body.get("extra") or ""), "dashboard")
+        result = d.click(verb, deal_id, str(body.get("extra") or ""), _actor(d))
         if result.get("followup"):  # the web cannot start an agent turn: leave the writing task on the record
             d.park_followup(deal_id, result["followup"])
         if result.get("deal"):
@@ -612,7 +634,7 @@ def act(deal_id: str, body: dict = Body(...)) -> dict:
         allowed = ("kind", "text", "next_step", "next_due", "value", "owner", "company", "group", "email", "linkedin", "name", "stage",
                    "days", "until", "close_on", "delivery", "notes", "source", "fields", "phone")
         args = {k: body[k] for k in allowed if k in body}
-        result = d.deal(dict(args, action=verb, deal=deal_id), actor="dashboard")
+        result = d.deal(dict(args, action=verb, deal=deal_id), actor=_actor(d))
         if not result.get("ok"):
             raise HTTPException(400, result.get("error") or "could not save")
         d.announce()
@@ -671,7 +693,7 @@ def database_change(body: dict = Body(...)) -> dict:
     """The same change to several records picked in the table (facts set, a move to a stage, closed as lost). Each
     goes through the desk's own path, is logged on its record and can be taken back there."""
     d = desk()
-    result = d.database.change(body, actor="dashboard")
+    result = d.database.change(body, actor=_actor(d))
     if result.get("changed"):
         d.announce()
     return result
@@ -705,7 +727,7 @@ def reports_page(period: str = "", compare: int = 1) -> dict:
 def report_new(body: dict = Body(...)) -> dict:
     """A person makes a report from the choices on the page. It is theirs, so it is kept at once (not a draft)."""
     d = desk()
-    result = d.reports.save(dict(body or {}, id="", replaces=""), by="dashboard", draft=False)
+    result = d.reports.save(dict(body or {}, id="", replaces=""), by=_actor(d), draft=False)
     d.announce()
     return result
 
@@ -737,7 +759,7 @@ def report_act(report_id: str, body: dict = Body(...)) -> dict:
     d = desk()
     verb = str((body or {}).get("verb") or "")
     if verb == "save":
-        result = d.reports.save(dict(body or {}, id=report_id, replaces=""), by="dashboard")
+        result = d.reports.save(dict(body or {}, id=report_id, replaces=""), by=_actor(d))
     else:
         result = d.reports.act(report_id, verb)
     d.announce()
@@ -956,7 +978,7 @@ def intake(intake_id: str) -> dict:
 def intake_row(intake_id: str, body: dict = Body(...)) -> dict:
     """Approve or decline one row by itself; the rest of the list stays waiting."""
     d = desk()
-    result = d.intake.decide(intake_id, (body or {}).get("n"), str((body or {}).get("verb") or ""), "app")
+    result = d.intake.decide(intake_id, (body or {}).get("n"), str((body or {}).get("verb") or ""), _actor(d, "app"))
     if not result.get("ok"):
         raise HTTPException(404 if "no such" in str(result.get("error")) else 400, result.get("error") or "could not do that")
     if result.get("applied") and result.get("deal"):
@@ -968,7 +990,7 @@ def intake_row(intake_id: str, body: dict = Body(...)) -> dict:
 def intake_act(intake_id: str, verb: str, body: Optional[dict] = Body(None)) -> dict:
     d = desk()
     if verb == "apply":
-        result = d.intake.apply({"id": intake_id, "rows": (body or {}).get("rows"), "columns": (body or {}).get("columns")}, "app")
+        result = d.intake.apply({"id": intake_id, "rows": (body or {}).get("rows"), "columns": (body or {}).get("columns")}, _actor(d, "app"))
     elif verb == "discard":
         result = d.intake.discard(intake_id)
     else:
@@ -1026,7 +1048,7 @@ def pipeline_billing(body: dict = Body(...)) -> dict:
     """How the recruiting pipeline the page is showing is paid for: contingent (a fee for each placement) or contract
     (one company, by the hour, billed each month: its rate and hours are saved as that client's billing terms)."""
     d = desk()
-    result = d.set_billing(body or {}, actor="dashboard")
+    result = d.set_billing(body or {}, actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "could not do that")
     d.announce()
@@ -1037,7 +1059,7 @@ def pipeline_billing(body: dict = Body(...)) -> dict:
 def group_openings(body: dict = Body(...)) -> dict:
     """How many seats a search is hiring for."""
     d = desk()
-    result = d.set_openings((body or {}).get("name"), (body or {}).get("openings"), actor="dashboard")
+    result = d.set_openings((body or {}).get("name"), (body or {}).get("openings"), actor=_actor(d))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "could not do that")
     d.announce()
@@ -1222,9 +1244,9 @@ def motion_members(motion_id: str, body: dict = Body(...)) -> dict:
             return d.motions.view(d.motions.drop(motion_id, body["drop"], body.get("pipeline")), detail=True)
         done = {"added": [], "already": [], "unknown": []}
         if body.get("targets"):
-            done = d.motions.enroll_from_map(motion_id, [str(t) for t in body["targets"]][:25], body.get("market") or "", d.actor() or "Someone")
+            done = d.motions.enroll_from_map(motion_id, [str(t) for t in body["targets"]][:25], body.get("market") or "", _actor(d, "Someone"))
         if isinstance(body.get("new"), dict):            # someone found elsewhere: a new lead, then on the list
-            done = d.motions.new_lead(motion_id, body["new"].get("name"), body["new"].get("company"), d.actor() or "Someone")
+            done = d.motions.new_lead(motion_id, body["new"].get("name"), body["new"].get("company"), _actor(d, "Someone"))
         if body.get("deals"):
             more = d.motions.enroll(motion_id, body["deals"], body.get("pipeline") or "", body.get("person") or "", via="record")
             done = {key: done[key] + more[key] for key in ("added", "already", "unknown")}
@@ -1259,7 +1281,7 @@ def pipelines_handover(body: dict = Body(...)) -> dict:
 def pipelines_hand(body: dict = Body(...)) -> dict:
     def work(d):
         lead = d.handoffs._find(body.get("pipeline"))
-        return d.handoffs.hand_over(lead["id"], str(body.get("deal") or ""), str(body.get("to") or ""), actor="dashboard")
+        return d.handoffs.hand_over(lead["id"], str(body.get("deal") or ""), str(body.get("to") or ""), actor=_actor(d))
     return _changed(work)
 
 
@@ -1328,7 +1350,7 @@ def targets(body: dict = Body(...)) -> dict:
     # The ids are in the body, not the path: a map drawn in a chat for another pipeline than the page's finds its own here.
     importlib.import_module(type(d).__module__).PIPELINE.set(_which(d, (lambda: d.markets.target(ids[0]),)))
     if verb == "track":
-        result = d.markets.track_many(ids, d.actor() or "Someone")
+        result = d.markets.track_many(ids, _actor(d, "Someone"))
     elif verb == "dismiss":
         result = d.markets.dismiss({"targets": ids, "reason": str(body.get("reason") or "")})
     elif verb == "restore":
@@ -1347,7 +1369,7 @@ def targets(body: dict = Body(...)) -> dict:
 def target(target_id: str, verb: str, body: Optional[dict] = Body(None)) -> dict:
     d = desk()
     if verb == "track":
-        result = d.markets.click_track(target_id, "dashboard")
+        result = d.markets.click_track(target_id, _actor(d))
         if result.get("deal") and result.get("followup"):
             d.park_followup(result["deal"]["id"], result["followup"])
         d.announce()

@@ -344,6 +344,25 @@ class DeskTests(unittest.TestCase):
         ada = self.desk.store.find("Ada Park")
         self.assertEqual((ada["grp"], ada["stage"], ada["value"]), ("Staff Backend", "interview", 30000))
 
+    def test_csv_export_includes_notes_properly_escaped(self):
+        import csv
+        note = 'Strong fit, asked about "remote" setup.\nFollow up Tuesday.'
+        deal = self.add(name="Maya Lin", company="Cinder", group="Staff Backend")
+        self.desk.store.update(deal["id"], notes=note)
+        exported = self.desk.export({"action": "export"})
+        self.assertIn("notes", exported["columns"])
+        with Path(exported["path"]).open("r", encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["notes"], note)
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        fresh = make_desk(other.name)
+        imported = fresh.import_csv(Path(exported["path"]))
+        self.assertEqual((imported["ok"], imported["added"]), (True, 1))
+        imported_deal = fresh.store.find("Maya Lin")
+        self.assertIn("Strong fit", [a["text"] for a in fresh.store.activities(imported_deal["id"])][0])
+
 
 class ActivitySweepTests(unittest.TestCase):
     """What a sweep of email, calls and Slack leans on: the same thing is logged once, and a stage is proposed, not changed."""
@@ -4628,9 +4647,41 @@ class DashboardApiTests(unittest.TestCase):
         record = self.desk.store.get(nadia)
         self.assertEqual((record["stage"], record["next_step"], record["owner"], record["value"]), ("screened", "Send the brief", "Maya", 45000))
         self.assertIn("Spoke for ten minutes", [a["text"] for a in self.desk.store.activities(nadia)][0])
-        self.assertEqual({a["actor"] for a in self.desk.store.activities(nadia, limit=20)}, {"dashboard"})    # typed by a person, not the agent
+        self.assertEqual({a["actor"] for a in self.desk.store.activities(nadia, limit=20)}, {"tester"})    # stamped with the request's actor, not the agent
         with self.assertRaises(self.api.HTTPException):
             self.api.act(nadia, {"verb": "move", "stage": "no-such-stage"})
+
+    def test_dynamic_request_actor_and_fallbacks(self):
+        # Named request actor is stamped onto UI mutations, report saves, and intake approvals
+        self.desk._actor = lambda: "Alice Chen"
+        added = self.api.add_deal({"name": "Sora Patel", "company": "Helios", "group": "Staff Backend · Northwind"})
+        sora = added["deal"]["id"]
+        self.api.act(sora, {"verb": "log", "kind": "note", "text": "Signed in click"})
+        self.assertEqual({a["actor"] for a in self.desk.store.activities(sora, limit=20)}, {"Alice Chen"})
+        rep = self.api.report_new({"title": "Alice report", "by": "owner", "when": "open"})
+        self.assertEqual(next(r["by"] for r in self.api.reports()["reports"] if r["id"] == rep["id"]), "Alice Chen")
+        self.assertTrue(self.api.report_act(rep["id"], {"verb": "save", "title": "Alice report v2", "by": "owner", "when": "open"})["ok"])
+        prop = self.desk.intake.run({"action": "propose", "source": "Test", "rows": [{"name": "Jules Cho", "company": "Vega"}]})
+        self.assertTrue(self.api.intake_row(prop["id"], {"n": 1, "verb": "approve"})["ok"])
+        jules = self.desk.store.find("Jules Cho")["id"]
+        self.assertEqual({a["actor"] for a in self.desk.store.activities(jules, limit=20)}, {"Alice Chen"})
+
+        # Empty request actor falls back to "dashboard" / "app" (never Desk's "agent" fallback)
+        self.desk._actor = lambda: ""
+        self.assertEqual(self.desk.actor(), "agent")
+        added2 = self.api.add_deal({"name": "Kieran Wu", "company": "Northstar", "group": "Staff Backend · Northwind"})
+        kieran = added2["deal"]["id"]
+        self.api.act(kieran, {"verb": "move", "stage": "screened"})
+        self.assertEqual({a["actor"] for a in self.desk.store.activities(kieran, limit=20)}, {"dashboard"})
+        rep2 = self.api.report_new({"title": "Default report", "by": "owner", "when": "open"})
+        self.assertEqual(next(r["by"] for r in self.api.reports()["reports"] if r["id"] == rep2["id"]), "dashboard")
+        prop2 = self.desk.intake.run({"action": "propose", "source": "Test", "rows": [{"name": "Mina Sato", "company": "Pulse"}]})
+        self.assertTrue(self.api.intake_act(prop2["id"], "apply", {})["ok"])
+        mina = self.desk.store.find("Mina Sato")["id"]
+        self.assertEqual({a["actor"] for a in self.desk.store.activities(mina, limit=20)}, {"app"})
+        # Direct override of d.actor() returning empty string also falls back cleanly
+        self.assertEqual(self.api._actor(types.SimpleNamespace(actor=lambda: "")), "dashboard")
+        self.assertEqual(self.api._actor(types.SimpleNamespace(actor=lambda: ""), "app"), "app")
 
     def test_a_message_from_the_talk_box_says_what_is_on_screen(self):
         source = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")
@@ -6398,7 +6449,9 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([r["name"] for r in self.row(result, "Referral")["records"]][0], "Priya Raman")     # the ones that got furthest first
         self.assertEqual(self.row(result, "Referral")["records"][2]["stage"], "Passed at contacted")
         self.assertEqual(result["says"][0], "Referral sends the most candidates and the largest share to submitted (33%).")
-        self.assertEqual([row["label"] for row in result["over"]], [dt.date.today().strftime("%b %Y")])      # the same records, month by month
+        expected_months = sorted({st.parse_ts(d["created_at"]).astimezone().strftime("%Y-%m"): st.parse_ts(d["created_at"]).astimezone().strftime("%b %Y")
+                                  for d in store.list(status="all") if d["name"] != "Tomás Ibarra"}.items())
+        self.assertEqual([row["label"] for row in result["over"]], [label for _, label in expected_months])      # the same records, month by month
         self.assertEqual(result["line"], "candidates · by source · entered in the last 90 days · coloured by the furthest stage reached")
         months = self.reports.run("months")
         self.assertIsNone(months["before"])                                     # a month is not set against "the same month before"
@@ -7077,7 +7130,13 @@ class HostHookTests(unittest.TestCase):
     """Opt-in host hooks (instant toggle, host_search fallback, STANDALONE UI gating) keep Hermes defaults intact."""
 
     def test_instant_route_respects_host_instant_setting(self):
-        import dashboard.plugin_api as api
+        try:
+            import fastapi  # noqa: F401
+        except ImportError:
+            self.skipTest("fastapi is not installed here; Hermes provides it")
+        spec = importlib.util.spec_from_file_location("stoa_dash_api_instant", ROOT / "dashboard" / "plugin_api.py")
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg = {"instant": True}

@@ -284,7 +284,7 @@ FREE_MAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.
              "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com", "pm.me", "gmx.com", "gmx.net",
              "fastmail.com", "hey.com", "zoho.com", "mail.com", "yandex.com", "qq.com", "163.com"}
 CSV_COLUMNS = ("id", "name", "company", "grp", "email", "linkedin", "stage", "status", "value", "owner",
-               "next_step", "next_due", "source", "lost_reason", "created_at", "updated_at", "stage_at", "close_on", "delivery", "phone")
+               "next_step", "next_due", "source", "lost_reason", "created_at", "updated_at", "stage_at", "close_on", "delivery", "phone", "notes")
 ID_MAX = 48  # Slack caps an overflow option's value at 75 characters; ids travel in those values
 
 
