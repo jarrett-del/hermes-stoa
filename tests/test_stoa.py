@@ -3500,7 +3500,7 @@ class IntakeTests(unittest.TestCase):
         self.assertIsNone(self.desk.store.find("Ada Quill"))
         self.assertFalse(self.desk.intake.run({"action": "apply", "id": "in-nope"})["ok"])
         self.assertFalse(self.desk.intake.run({"action": "propose", "rows": []})["ok"])
-        self.assertFalse(self.desk.intake.run({"action": "propose", "rows": [{"name": "x"}] * 501})["ok"])
+        self.assertFalse(self.desk.intake.run({"action": "propose", "rows": [{"name": "x"}] * 2501})["ok"])
         nothing = self.desk.intake.run({"action": "propose", "rows": [{"name": "Priya Raman"}]})
         self.assertIn("Nothing here would change the desk", nothing["note"])
         self.assertEqual(self.desk.intake.waiting(), [])
@@ -3695,6 +3695,179 @@ class HeaderTests(unittest.TestCase):
         again = desk.intake.propose_file("a.csv", text)
         self.assertNotIn("unread", again)
         self.assertEqual((again["counts"]["new"], again["counts"]["same"]), (0, 1))
+
+    def test_large_csv_limit_allows_1200_rows_and_rejects_over_2500(self):
+        desk = self.desk_on("b2b-sales")
+        lines = ["Deal Name,Company Name,Contact Email"] + [
+            "Deal %d,Company %d,lead%d@example.com" % (i, i, i) for i in range(1200)
+        ]
+        out = desk.intake.propose_file("migration.csv", "\n".join(lines) + "\n")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["counts"]["new"], 1200)
+        self.assertEqual(out["counts"]["rows"], 1200)
+        applied = desk.intake.apply({"id": out["id"]}, "test")
+        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["added"], 1200)
+        self.assertEqual(desk.store.count(), 1200)
+        # Over 2,500 rows is cleanly rejected
+        too_many = "Deal Name\n" + "\n".join("Lead %d" % i for i in range(2501)) + "\n"
+        refused = desk.intake.propose_file("huge.csv", too_many)
+        self.assertFalse(refused["ok"])
+        self.assertIn("2500", refused["error"])
+
+    def test_extra_columns_cap_preserves_up_to_25_columns_in_notes(self):
+        desk = self.desk_on("b2b-sales")
+        extras = ["Custom %d" % i for i in range(1, 21)]
+        header = "Deal Name," + ",".join(extras)
+        values = "Acme Annual," + ",".join("val%d" % i for i in range(1, 21))
+        out = desk.intake.propose_file("wide_crm.csv", header + "\n" + values + "\n")
+        self.assertTrue(out["ok"], out)
+        applied = desk.intake.apply({"id": out["id"]}, "test")
+        record = desk.store.get(applied["records"][0])
+        self.assertIn("Custom 1: val1", record["notes"])
+        self.assertIn("Custom 20: val20", record["notes"])
+
+    def test_hubspot_csv_export_maps_cleanly_without_llm(self):
+        desk = self.desk_on("b2b-sales")
+        deals_csv = (
+            "Deal Name,Associated Company,Deal Stage,Amount,Deal Owner,Close Date,Associated Contact,Contact Email,Lead Status,Original Source,Deal Description\n"
+            "Acme Enterprise,Acme Corp,Proposal,48000,Sam Rivera,2026-08-15,Jane Doe,jane@acme.example,Qualified,Organic Search,Interested in annual plan\n"
+        )
+        out = desk.intake.propose_file("hubspot-deals.csv", deals_csv)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["counts"]["new"], 1)
+        rec = desk.store.get(desk.intake.apply({"id": out["id"]}, "test")["records"][0])
+        self.assertEqual(rec["name"], "Acme Enterprise")
+        self.assertEqual((rec["company"], rec["grp"]), ("Acme Corp", "Acme Corp"))
+        self.assertEqual((rec["stage"], rec["value"], rec["owner"]), ("proposal", 48000.0, "Sam Rivera"))
+        self.assertEqual((rec["close_on"], rec["email"], rec["source"]), ("2026-08-15", "jane@acme.example", "Organic Search"))
+        self.assertIn("Associated Contact: Jane Doe", rec["notes"])
+        self.assertTrue(any("Interested in annual plan" in a["text"] for a in desk.store.activities(rec["id"])))
+        # Contact/lead export variant using Company Name + Associated Contact + Lead Status
+        contacts_csv = (
+            "Associated Contact,Company Name,Contact Email,Lead Status,Original Source\n"
+            "Owen Brooks,Northstar Labs,owen@northstar.example,Qualified,Paid Search\n"
+        )
+        out2 = desk.intake.propose_file("hubspot-contacts.csv", contacts_csv)
+        self.assertTrue(out2["ok"], out2)
+        rec2 = desk.store.get(desk.intake.apply({"id": out2["id"]}, "test")["records"][0])
+        self.assertEqual((rec2["name"], rec2["company"], rec2["email"], rec2["stage"], rec2["source"]),
+                         ("Owen Brooks", "Northstar Labs", "owen@northstar.example", "qualified", "Paid Search"))
+
+    def test_pipedrive_csv_export_maps_cleanly_without_llm(self):
+        desk = self.desk_on("b2b-sales")
+        text = (
+            "Deal - Title,Organization,Person,Person - Email,Deal - Value,Deal - Stage,Deal - Owner,Expected close date,Next activity subject,Next activity date,Deal - Lost reason\n"
+            "Northwind Rollout,Northwind Logistics,Alex Chen,alex@northwind.example,35000,Discovery,Maya Lin,2026-09-01,Send security packet,2026-06-10,\n"
+            "Old Pilot,Harbor Tech,Chris Park,chris@harbor.example,12000,Lost,Maya Lin,2026-05-01,,,No budget\n"
+        )
+        out = desk.intake.propose_file("pipedrive.csv", text)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["counts"]["new"], 2)
+        applied = desk.intake.apply({"id": out["id"]}, "test")
+        r1 = desk.store.get(applied["records"][0])
+        self.assertEqual((r1["name"], r1["company"], r1["email"], r1["value"]), ("Northwind Rollout", "Northwind Logistics", "alex@northwind.example", 35000.0))
+        self.assertEqual((r1["stage"], r1["owner"], r1["close_on"]), ("discovery", "Maya Lin", "2026-09-01"))
+        self.assertEqual((r1["next_step"], r1["next_due"]), ("Send security packet", "2026-06-10"))
+        self.assertIn("Person: Alex Chen", r1["notes"])
+        r2 = desk.store.get(applied["records"][1])
+        self.assertEqual((r2["name"], r2["status"], r2["lost_reason"]), ("Old Pilot", "lost", "No budget"))
+
+    def test_folk_and_attio_csv_export_maps_cleanly_without_llm(self):
+        desk = self.desk_on("b2b-sales")
+        text = (
+            "Full Name,Primary Email,Company Domain,Status,Deal Value,Next Step,LinkedIn URL,Notes\n"
+            "Elena Rostova,elena@veridian.io,veridian.io,Qualified,25000,Schedule technical demo,https://linkedin.com/in/erostova,Warm intro from board\n"
+        )
+        out = desk.intake.propose_file("folk-attio.csv", text)
+        self.assertTrue(out["ok"], out)
+        rec = desk.store.get(desk.intake.apply({"id": out["id"]}, "test")["records"][0])
+        self.assertEqual((rec["name"], rec["email"], rec["company"], rec["grp"]), ("Elena Rostova", "elena@veridian.io", "veridian.io", "veridian.io"))
+        self.assertEqual((rec["stage"], rec["value"], rec["next_step"]), ("qualified", 25000.0, "Schedule technical demo"))
+        self.assertEqual(rec["linkedin"], "https://linkedin.com/in/erostova")
+        self.assertTrue(any("Warm intro from board" in a["text"] for a in desk.store.activities(rec["id"])))
+        # Profile URL fallback when LinkedIn URL is absent
+        out2 = desk.intake.propose_file("attio-people.csv", "Full Name,Profile URL\nLiam Cho,https://linkedin.com/in/liamcho\n")
+        rec2 = desk.store.get(desk.intake.apply({"id": out2["id"]}, "test")["records"][0])
+        self.assertEqual(rec2["linkedin"], "https://linkedin.com/in/liamcho")
+        # Stoa's own CSV export (which has both stage and status=open) still round-trips with zero noise
+        import csv as _csv
+        import io as _io
+        header, rows = desk.export_rows()
+        buf = _io.StringIO()
+        _csv.writer(buf).writerows([header] + rows)
+        rt = desk.intake.propose_file("stoa-export.csv", buf.getvalue())
+        self.assertTrue(rt["ok"], rt)
+        self.assertEqual((rt["counts"]["new"], rt["counts"]["update"], rt["counts"]["same"]), (0, 0, 2))
+        self.assertNotIn("status", rt.get("kept_as_note") or [])
+        self.assertEqual([r["warnings"] for r in rt["rows"]], [[], []])
+
+    def test_salesforce_csv_export_maps_cleanly_without_llm(self):
+        desk = self.desk_on("b2b-sales")
+        text = (
+            "Opportunity Name,Account Name,Primary Contact,StageName,Amount,CloseDate,LeadSource,Owner Full Name,Description\n"
+            "Globex Platform,Globex Inc,Hank Scorpio,Negotiation,120000,2026-10-31,Inbound,Dana Scully,Multi-year security review\n"
+        )
+        out = desk.intake.propose_file("salesforce.csv", text)
+        self.assertTrue(out["ok"], out)
+        rec = desk.store.get(desk.intake.apply({"id": out["id"]}, "test")["records"][0])
+        self.assertEqual((rec["name"], rec["company"], rec["grp"]), ("Globex Platform", "Globex Inc", "Globex Inc"))
+        self.assertEqual((rec["stage"], rec["value"], rec["close_on"]), ("negotiation", 120000.0, "2026-10-31"))
+        self.assertEqual((rec["source"], rec["owner"]), ("Inbound", "Dana Scully"))
+        self.assertIn("Primary Contact: Hank Scorpio", rec["notes"])
+        self.assertTrue(any("Multi-year security review" in a["text"] for a in desk.store.activities(rec["id"])))
+
+    def test_linkedin_csv_export_combines_names_and_maps_fields_without_llm(self):
+        desk = self.desk_on("recruiting")
+        text = (
+            "First Name,Last Name,Current Company,Current Title,Public Profile URL,Email Address,Location\n"
+            "Priya,Natarajan,Stripe,Staff Infrastructure Engineer,https://www.linkedin.com/in/priyanatarajan,priya@stripe.example,San Francisco\n"
+        )
+        out = desk.intake.propose_file("linkedin-recruiter.csv", text)
+        self.assertTrue(out["ok"], out)
+        rec = desk.store.get(desk.intake.apply({"id": out["id"]}, "test")["records"][0])
+        self.assertEqual((rec["name"], rec["company"], rec["email"]), ("Priya Natarajan", "Stripe", "priya@stripe.example"))
+        self.assertEqual(rec["linkedin"], "https://www.linkedin.com/in/priyanatarajan")
+        self.assertEqual(rec["fields"], {"title": "Staff Infrastructure Engineer", "location": "San Francisco"})
+
+    def test_unfamiliar_headers_return_needs_mapping_and_explicit_mapping_applies_cleanly(self):
+        desk = self.desk_on("b2b-sales")
+        text = (
+            "Col A,Col B,Contact Email,Col D,Col E,Drop Me\n"
+            "Apex Labs,Nora Vance,nora@apex.example,VP Engineering,Warm referral,noise1\n"
+            "Beacon AI,Tariq Ali,tariq@beacon.example,CTO,Outbound,noise2\n"
+            "Cedar Bio,Sora Sato,sora@cedar.example,Head of Ops,Event,noise3\n"
+            "Delta Co,Evan Cruz,evan@delta.example,Founder,Inbound,noise4\n"
+        )
+        first = desk.intake.from_csv("mystery.csv", text)
+        self.assertEqual((first["ok"], first["needs_mapping"], first["unread"]), (False, True, True))
+        self.assertEqual(first["headers"], ["Col A", "Col B", "Contact Email", "Col D", "Col E", "Drop Me"])
+        self.assertEqual(len(first["sample_rows"]), 3)
+        self.assertEqual(first["sample_rows"][0]["Col A"], "Apex Labs")
+        self.assertEqual(first["suggested_mapping"]["Contact Email"], "email")
+        self.assertIn("Col A", first["unmapped_headers"])
+        self.assertTrue(any(f["key"] == "name" for f in first["canonical_fields"]))
+        self.assertEqual(desk.intake.waiting(), [])
+
+        mapping = {
+            "Col A": "company",
+            "Col B": "name",
+            "Contact Email": "email",
+            "Col D": "fields.title",
+            "Col E": "source",
+            "Drop Me": "ignore",
+        }
+        mapped = desk.intake.from_csv("mystery.csv", text, mapping=mapping)
+        self.assertTrue(mapped["ok"], mapped)
+        self.assertEqual(mapped["counts"]["new"], 4)
+        self.assertNotIn("kept_as_note", mapped)
+        applied = desk.intake.apply({"id": mapped["id"]}, "test")
+        self.assertEqual(applied["added"], 4)
+        nora = desk.store.find("Nora Vance")
+        self.assertEqual((nora["company"], nora["grp"], nora["email"], nora["source"]),
+                         ("Apex Labs", "Apex Labs", "nora@apex.example", "Warm referral"))
+        self.assertEqual(nora["fields"]["title"], "VP Engineering")
+        self.assertEqual(nora["notes"], "")
 
 
 
@@ -5063,7 +5236,22 @@ console.log(JSON.stringify(out))"""
         self.assertEqual(self.desk.store.find("Dana Whitfield")["stage"], "submitted")
         unread = self.api.intake_file({"name": "mystery.csv", "text": "Col A,Col B\nApex,apex.example\n"})
         self.assertEqual((unread["unread"], unread["waiting"]), (True, False))
+        self.assertEqual((unread["ok"], unread["needs_mapping"]), (False, True))
+        self.assertEqual(unread["headers"], ["Col A", "Col B"])
+        self.assertEqual(unread["sample_rows"], [{"Col A": "Apex", "Col B": "apex.example"}])
+        self.assertEqual(unread["unmapped_headers"], ["Col A", "Col B"])
+        self.assertTrue(any(f["key"] == "name" for f in unread["canonical_fields"]))
         self.assertIn("Hermes is reading it", unread["headline"])
+        mapped = self.api.intake_file({
+            "name": "mystery.csv",
+            "text": "Col A,Col B,Col C\nApex,apex.example,skipme\n",
+            "mapping": {"Col A": "name", "Col B": "company", "Col C": ""},
+        })
+        self.assertEqual((mapped["ok"], mapped["waiting"], mapped["counts"]["new"]), (True, True, 1))
+        applied_mapped = self.api.intake_act(mapped["id"], "apply", {})
+        self.assertEqual(applied_mapped["added"], 1)
+        apex = self.desk.store.find("Apex")
+        self.assertEqual((apex["company"], apex["notes"]), ("apex.example", ""))
         tabbed = self.api.intake_file({"name": "people.tsv", "text": "Name\tCompany\nBen Okoro\tHarbor Systems\n"})
         self.assertEqual(tabbed["counts"]["new"], 1)
         again = self.api.intake_file({"name": "again.csv", "text": "Name,Company\nAda Quill,Fathom Data\n"})

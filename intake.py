@@ -19,14 +19,34 @@ from typing import Any, Optional
 from . import cards
 from . import store as st
 
-MAX_ROWS = 500
+MAX_ROWS = 2500
 APPLICABLE = ("new", "update")
-ALIASES = {"group": "grp", "account": "grp", "deal": "name", "contact": "name", "person": "name", "full_name": "name",
-           "candidate": "name", "amount": "value", "deal_size": "value", "linkedin_url": "linkedin", "next_action": "next_step",
-           "due": "next_due", "due_date": "next_due", "next_date": "next_due", "organization": "company",
-           "organisation": "company", "employer": "company", "notes": "note", "comment": "note", "comments": "note",
-           "e-mail": "email", "email_address": "email", "record_id": "record", "id": "record",
-           "close": "close_on", "close_date": "close_on", "expected_close": "close_on", "closing": "close_on"}
+ALIASES = {
+    # Core & spreadsheet synonyms
+    "group": "grp", "account": "grp", "deal": "name", "contact": "name", "person": "name", "full_name": "name",
+    "candidate": "name", "amount": "value", "deal_size": "value", "linkedin_url": "linkedin", "next_action": "next_step",
+    "due": "next_due", "due_date": "next_due", "next_date": "next_due", "organization": "company",
+    "organisation": "company", "employer": "company", "notes": "note", "comment": "note", "comments": "note",
+    "e-mail": "email", "email_address": "email", "record_id": "record", "id": "record",
+    "close": "close_on", "close_date": "close_on", "expected_close": "close_on", "closing": "close_on",
+    # HubSpot
+    "deal_name": "name", "associated_company": "company", "company_name": "company", "deal_stage": "stage",
+    "deal_owner": "owner", "associated_contact": "name", "contact_email": "email", "lead_status": "stage",
+    "original_source": "source", "deal_description": "note",
+    # Pipedrive
+    "deal_title": "name", "person_email": "email", "deal_value": "value", "expected_close_date": "close_on",
+    "next_activity_subject": "next_step", "next_activity_date": "next_due", "deal_lost_reason": "lost_reason",
+    "lost_reason": "lost_reason",
+    # Folk / Attio
+    "primary_email": "email", "company_domain": "company", "status": "stage", "profile_url": "linkedin",
+    # Salesforce
+    "opportunity_name": "name", "opportunity": "name", "account_name": "company", "primary_contact": "name",
+    "stagename": "stage", "stage_name": "stage", "closedate": "close_on", "leadsource": "source",
+    "lead_source": "source", "owner_full_name": "owner", "description": "note",
+    # LinkedIn Recruiter / Sales Navigator
+    "first_name": "first_name", "last_name": "last_name", "current_company": "company",
+    "current_title": "title", "public_profile_url": "linkedin",
+}
 # "record" is the id of the record a row is about, to settle a match; "deal" in a spreadsheet header means the name.
 CORE = ("name", "company", "grp", "email", "phone", "linkedin", "stage", "value", "owner", "next_step", "next_due", "source", "note", "record",
         "close_on")
@@ -139,8 +159,10 @@ class Intake:
         return waiting[0] if len(waiting) == 1 else None      # "apply it" is clear when only one is waiting
 
     # -- propose --------------------------------------------------------------------------------
-    def propose(self, args: dict, session: dict) -> dict:
+    def propose(self, args: dict, session: Optional[dict] = None) -> dict:
+        session = session or {}
         rows, source = args.get("rows"), _text(args.get("source"), 80)
+        mapping = args.get("mapping") if isinstance(args.get("mapping"), dict) else None
         problems: list = []
         if args.get("path"):
             path, refused = self.desk.csv_path(args["path"])     # a .csv or .tsv inside the desk's import folders
@@ -161,7 +183,7 @@ class Intake:
         # declined proposal is remembered, and each one is approved or declined by itself.
         proposal = (str(args.get("kind") or "").lower() == "proposal" or session.get("platform") == "cron"
                     or any(isinstance(row, dict) and row.get("evidence") for row in rows))
-        plan, ignored = self.plan(rows, playbook, origin="proposal" if proposal else "list")
+        plan, ignored = self.plan(rows, playbook, origin="proposal" if proposal else "list", mapping=mapping)
         intake_id = "in-" + uuid.uuid4().hex[:8]
         self.store.intake_put(intake_id, source or ("a proposal" if proposal else "a list"), plan, "proposal" if proposal else "list")
         self.desk.announce()
@@ -177,21 +199,33 @@ class Intake:
                                    "included: the board lists open records only). They are held as changes to that record, never as a "
                                    "new one, and a closed record's stage is left alone. Do not tell the person it was not on the desk.")
         if ignored:
-            out["kept_as_note"] = sorted(ignored)[:20]
+            out["kept_as_note"] = sorted(ignored)[:25]
             out["kept_note"] = "These columns have no place on the desk; each new record keeps them in its notes, in the list's words."
         if problems:
             out["problems"] = problems[:20]
         nameless = [row for row in plan if row["kind"] == "problem" and not row["name"]]
         if plan and len(nameless) == len(plan):
-            headers = [str(key).strip() for key in (rows[0].keys() if isinstance(rows[0], dict) else []) if key is not None][:30]
+            info = self._mapping_info(rows, playbook)
+            headers = info["headers"]
             terms = playbook.terms
             self.store.intake_finish(intake_id, "discarded", {"reason": "no column reads as a name"})
-            out.update(unread=True, columns=headers, note=(
-                "No column here reads as the name of a %s or a company, so nothing could be proposed. The columns were: %s. "
-                "Look at the rows, work out which column is which, and call gtm_intake again with rows keyed name (the %s), "
-                "company, email, %s and the rest (any column can stay as it is: what has no place is kept in the notes of each "
-                "new record). If you cannot tell which is the name, ask the person in one line."
-                % (terms["deal"], ", ".join(headers) or "none", terms["deal"], terms["group"])))
+            out.update(
+                ok=False,
+                unread=True,
+                needs_mapping=True,
+                columns=headers,
+                headers=headers,
+                sample_rows=info["sample_rows"],
+                suggested_mapping=info["suggested_mapping"],
+                unmapped_headers=info["unmapped_headers"],
+                canonical_fields=info["canonical_fields"],
+                note=(
+                    "No column here reads as the name of a %s or a company, so nothing could be proposed. The columns were: %s. "
+                    "Look at the rows, work out which column is which, and call gtm_intake again with rows keyed name (the %s), "
+                    "company, email, %s and the rest (any column can stay as it is: what has no place is kept in the notes of each "
+                    "new record). If you cannot tell which is the name, ask the person in one line."
+                    % (terms["deal"], ", ".join(headers) or "none", terms["deal"], terms["group"])),
+            )
             return out
         if not any(row["kind"] in APPLICABLE for row in plan):
             out["note"] = ("Nothing here is new: the person declined %s before, and the desk does not ask twice. Do not propose "
@@ -231,17 +265,24 @@ class Intake:
             out["note"] = "Show this review as it is, then ask whether to apply it. " + waiting
         return out
 
-    def propose_file(self, name: str, text: str) -> dict:
+    def propose_file(self, name: str, text: str, mapping: Optional[dict] = None) -> dict:
         """A CSV handed straight to the desk (dropped on the page): the same review, with no model in between."""
         name = _text(name, 80) or "a list"
         first = text.lstrip("\ufeff").split("\n", 1)[0]
         rows, problems = self._parse_csv(text.lstrip("\ufeff"), tab=name.lower().endswith(".tsv") or ("\t" in first and "," not in first))
         if not rows:
             return {"ok": False, "error": "no rows could be read from %s; it needs a header row and at least one more" % name}
-        out = self.propose({"rows": rows, "source": name}, {})
-        if out.get("ok") and problems:
+        args: dict = {"rows": rows, "source": name}
+        if isinstance(mapping, dict):
+            args["mapping"] = mapping
+        out = self.propose(args, {})
+        if (out.get("ok") or out.get("needs_mapping")) and problems:
             out["problems"] = problems[:20]
         return out
+
+    def from_csv(self, name: str, text: str, mapping: Optional[dict] = None) -> dict:
+        """Alias for ``propose_file`` accepting an optional column ``mapping`` dict."""
+        return self.propose_file(name, text, mapping=mapping)
 
     def _read_csv(self, path: Path) -> tuple:
         data = path.read_bytes()
@@ -264,20 +305,114 @@ class Intake:
         return rows, problems
 
     # -- working out what each row would do -----------------------------------------------------
-    def _clean(self, raw: Any, playbook) -> tuple:
+    @staticmethod
+    def _normalize_mapping(mapping: Optional[dict]) -> dict:
+        """Normalize user-supplied ``{raw_header: canonical_key}`` mapping for deterministic column lookup."""
+        if not isinstance(mapping, dict):
+            return {}
+        out = {}
+        for raw_header, target in mapping.items():
+            if raw_header is None:
+                continue
+            key = " ".join(str(raw_header).split()).lower()
+            if not key:
+                continue
+            val = str(target or "").strip().lower()
+            if val in ("", "ignore", "skip", "none", "drop"):
+                out[key] = ""
+            elif val == "group":
+                out[key] = "grp"
+            elif val == "notes":
+                out[key] = "note"
+            else:
+                out[key] = val
+        return out
+
+    def _mapping_info(self, rows: list, playbook) -> dict:
+        """Deterministic header inspection for a zero-LLM column mapper UI."""
+        aliases = dict(ALIASES)
+        for term, key in (("group", "grp"), ("deal", "name"), ("value", "value"), ("owner", "owner"), ("company", "company")):
+            aliases[playbook.terms[term].lower().replace(" ", "_")] = key
+        field_keys = {field["key"] for field in playbook.fields}
+        by_label = {field["label"].lower(): field["key"] for field in playbook.fields}
+        headers = [str(key).strip() for key in (rows[0].keys() if rows and isinstance(rows[0], dict) else []) if key is not None][:30]
+        sample_rows = [
+            {str(k).strip(): _text(v, 120) for k, v in raw.items() if k is not None}
+            for raw in rows[:3] if isinstance(raw, dict)
+        ]
+        suggested: dict = {}
+        has_stage = False
+        for header in headers:
+            label = " ".join(header.split()).lower()
+            if label == "status":
+                suggested[header] = "stage"
+                continue
+            key = aliases.get(label.replace(" ", "_"), label.replace(" ", "_"))
+            if key in READ_ONLY:
+                suggested[header] = ""
+                continue
+            if key not in CORE and key not in field_keys and key not in ("first_name", "last_name", "lost_reason") and label not in by_label:
+                key = self._column(label, playbook, aliases, field_keys)
+            if key == "grp":
+                suggested[header] = "group"
+            elif key in CORE or key in ("first_name", "last_name", "lost_reason"):
+                suggested[header] = key
+                if key == "stage":
+                    has_stage = True
+            elif key in field_keys:
+                suggested[header] = "fields." + key
+            elif label in by_label:
+                suggested[header] = "fields." + by_label[label]
+            else:
+                suggested[header] = ""
+        if has_stage:
+            for header in headers:
+                if " ".join(header.split()).lower() == "status":
+                    suggested[header] = ""
+        unmapped = [h for h in headers if not suggested.get(h)]
+        terms = playbook.terms
+        canonical = [
+            {"key": "name", "label": terms["deal"].capitalize(), "required": True},
+            {"key": "first_name", "label": "First name"},
+            {"key": "last_name", "label": "Last name"},
+            {"key": "company", "label": terms["company"]},
+            {"key": "group", "label": terms["group"].capitalize()},
+            {"key": "email", "label": "Email"},
+            {"key": "phone", "label": "Phone"},
+            {"key": "linkedin", "label": "LinkedIn"},
+            {"key": "stage", "label": "Stage"},
+            {"key": "value", "label": terms["value"]},
+            {"key": "owner", "label": terms["owner"].capitalize()},
+            {"key": "next_step", "label": "Next step"},
+            {"key": "next_due", "label": "Next due"},
+            {"key": "close_on", "label": "Close date"},
+            {"key": "source", "label": "Source"},
+            {"key": "note", "label": "Note"},
+            {"key": "lost_reason", "label": "Lost reason"},
+        ] + [{"key": "fields." + f["key"], "label": f["label"]} for f in playbook.fields]
+        return {
+            "headers": headers,
+            "sample_rows": sample_rows,
+            "suggested_mapping": suggested,
+            "unmapped_headers": unmapped,
+            "canonical_fields": canonical,
+        }
+
+    def _clean(self, raw: Any, playbook, mapping: Optional[dict] = None) -> tuple:
         """One row as the desk's own fields: ``(row, warnings, ignored column names)``."""
         aliases = dict(ALIASES)
         for term, key in (("group", "grp"), ("deal", "name"), ("value", "value"), ("owner", "owner"), ("company", "company")):
             aliases[playbook.terms[term].lower().replace(" ", "_")] = key
         field_keys = {field["key"] for field in playbook.fields}
         by_label = {field["label"].lower(): field["key"] for field in playbook.fields}
+        mapped = self._normalize_mapping(mapping)
         row: dict = {"fields": {}}
         warnings, ignored = [], []
         raw = raw if isinstance(raw, dict) else {}
         row["evidence"] = _evidence(raw.get("evidence"))
         row["case"] = _text(raw.get("why") or raw.get("because"), 300)
         row["person"] = _person(raw.get("person"))
-        row["lost_reason"] = playbook.reason(_text(raw.get("lost_reason"), 200))
+        row["lost_reason"] = "" if "lost_reason" in mapped else playbook.reason(_text(raw.get("lost_reason"), 200))
         bill, came = raw.get("invoice"), raw.get("payment")
         # money a proposal may carry: an invoice to put on the record, or a payment that came in on one
         row["invoice"] = {"amount": st.to_cents(bill.get("amount")) / 100, "number": _text(bill.get("number"), 40),
@@ -286,22 +421,38 @@ class Intake:
         row["payment"] = {"invoice": _text(came.get("invoice") or came.get("number"), 40),
                           "amount": st.to_cents(came.get("amount")) / 100 if came.get("amount") not in (None, "") else None,
                           "on": _text(came.get("on") or came.get("date"), 40)} if isinstance(came, dict) else {}
-        first = last = ""
+        first = last = status_fallback = ""
         kept: list = []         # columns the desk has no place for: kept as a note on a new record, not dropped
         for column, value in raw.items():
-            if column is None or column in ("fields", "evidence", "why", "because", "person", "lost_reason", "invoice", "payment"):
+            if column is None or column in ("fields", "evidence", "why", "because", "invoice", "payment"):
+                continue
+            if column == "person" and isinstance(value, dict):
+                continue
+            if column == "lost_reason" and "lost_reason" not in mapped:
                 continue
             label = " ".join(str(column).split()).lower()
-            key = aliases.get(label.replace(" ", "_"), label.replace(" ", "_"))
+            explicit = label in mapped
+            if explicit:
+                key = mapped[label]
+                if not key:
+                    continue                                    # explicitly ignored by caller
+            else:
+                if label == "status":
+                    status_fallback = status_fallback or _text(value)
+                    continue
+                key = aliases.get(label.replace(" ", "_"), label.replace(" ", "_"))
+                if key in READ_ONLY:
+                    continue
+                if key not in CORE and key not in field_keys and key not in ("first_name", "last_name", "lost_reason") and label not in by_label:
+                    key = self._column(label, playbook, aliases, field_keys)
             text = value if key == "value" and isinstance(value, (int, float)) and not isinstance(value, bool) else _text(value)
-            if key in READ_ONLY:
-                continue
-            if key not in CORE and key not in field_keys and label not in by_label:
-                key = self._column(label, playbook, aliases, field_keys)
             if key == "first_name":
                 first = first or text
             elif key == "last_name":
                 last = last or text
+            elif key == "lost_reason":
+                if text and not row.get("lost_reason"):
+                    row["lost_reason"] = playbook.reason(_text(text, 200))
             elif key in CORE:
                 if text != "" and not _text(row.get(key)):       # the first column that says it wins ("Email", then "Work email")
                     row[key] = text
@@ -309,19 +460,29 @@ class Intake:
                     row["note"] = row["note"] + " · " + text
                 elif text and _text(row.get(key)) != _text(text):
                     kept.append((str(column).strip(), _text(text)))
+            elif key.startswith("fields."):
+                subkey = re.sub(r"[^a-z0-9_]+", "_", key[len("fields."):].strip()).strip("_")
+                if subkey and subkey not in st.Store.OWN:
+                    if text and not row["fields"].get(subkey):
+                        row["fields"][subkey] = text
+                    elif text:
+                        kept.append((str(column).strip(), _text(text)))
             elif key in field_keys:
                 if text and not row["fields"].get(key):
                     row["fields"][key] = text
                 elif text:
                     kept.append((str(column).strip(), _text(text)))
-            elif label in by_label:
+            elif not explicit and label in by_label:
                 row["fields"][by_label[label]] = text
             elif text:
                 ignored.append(str(column).strip())
                 kept.append((str(column).strip(), _text(text)))
+        if status_fallback and not _text(row.get("stage")):
+            if status_fallback.lower() != "open" or playbook.resolve_stage(status_fallback):
+                row["stage"] = status_fallback
         if (first or last) and not _text(row.get("name")):
             row["name"] = " ".join(bit for bit in (first, last) if bit)
-        row["kept"] = kept[:12]
+        row["kept"] = kept[:25]
         if isinstance(raw.get("fields"), dict):
             for key, value in raw["fields"].items():
                 if key in field_keys:
@@ -507,7 +668,7 @@ class Intake:
             return False
         return row["stage"] != playbook.first_stage()
 
-    def plan(self, rows: list, playbook, origin: str = "list") -> tuple:
+    def plan(self, rows: list, playbook, origin: str = "list", mapping: Optional[dict] = None) -> tuple:
         deals = self.store.list(status="all")
         declined = self.store.declined() if origin == "proposal" else {}
         # what is already waiting for an answer: the same suggestion is not put in front of the person twice
@@ -515,7 +676,7 @@ class Intake:
                  for row in intake["rows"] if row.get("hash") and row.get("kind") in APPLICABLE and not row.get("done")} if origin == "proposal" else set()
         plan, ignored, seen = [], set(), {}
         for number, raw in enumerate(rows, start=1):
-            row, warnings, extra = self._clean(raw, playbook)
+            row, warnings, extra = self._clean(raw, playbook, mapping=mapping)
             ignored.update(extra)
             entry = {"n": number, "name": row["name"], "company": _text(row.get("company")), "group": _text(row.get("grp")),
                      "stage": row["stage"], "row": row, "warnings": warnings, "changes": [], "why": "", "deal": "",

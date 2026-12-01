@@ -937,18 +937,27 @@ def _export(group: str, share: bool = False) -> dict:
 def intake_file(body: dict = Body(...)) -> dict:
     """A CSV dropped on the page: the desk reads it and holds it for approval, like a list the agent read."""
     d = desk()
-    text = str((body or {}).get("text") or "")
+    body = body or {}
+    text = str(body.get("text") or "")
     if len(text) > 2_000_000:
         raise HTTPException(413, "that list is over 2 MB; send it in parts")
-    result = d.intake.propose_file(str((body or {}).get("name") or ""), text)
-    if not result.get("ok"):
+    mapping = body.get("mapping") if isinstance(body.get("mapping"), dict) else None
+    result = d.intake.propose_file(str(body.get("name") or ""), text, mapping=mapping)
+    if not result.get("ok") and not result.get("needs_mapping"):
         raise HTTPException(400, result.get("error") or "could not read that list")
     counts = result.get("counts") or {}
     waiting = bool(counts.get("new") or counts.get("update"))
-    named = str((body or {}).get("name") or "that list")
-    if result.get("unread"):        # no column reads as a name: the page hands the file to Hermes to read instead
-        return {"ok": True, "id": result.get("id"), "counts": counts, "waiting": False, "unread": True,
-                "columns": result.get("columns") or [], "problems": result.get("problems") or [],
+    named = str(body.get("name") or "that list")
+    if result.get("needs_mapping") or result.get("unread"):        # no column reads as a name: return deterministic column-mapping payload (or hand to Hermes)
+        return {"ok": False, "id": result.get("id"), "counts": counts, "waiting": False,
+                "unread": True, "needs_mapping": True,
+                "columns": result.get("columns") or [],
+                "headers": result.get("headers") or [],
+                "sample_rows": result.get("sample_rows") or [],
+                "suggested_mapping": result.get("suggested_mapping") or {},
+                "unmapped_headers": result.get("unmapped_headers") or [],
+                "canonical_fields": result.get("canonical_fields") or [],
+                "problems": result.get("problems") or [],
                 "headline": "Stoa could not tell which column of %s holds the name, so Hermes is reading it." % named}
     return {"ok": True, "id": result.get("id"), "counts": counts, "waiting": waiting, "problems": result.get("problems") or [],
             "kept": result.get("kept_as_note") or [],
