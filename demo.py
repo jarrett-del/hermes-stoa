@@ -10,8 +10,6 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from . import store as st
-
 SOURCE = "stoa-demo"
 DEFAULT = "saas"
 RETIRED_MAPS = ("Regional freight brokers (demo)",)     # the sample map of earlier versions: `clear` takes it away too

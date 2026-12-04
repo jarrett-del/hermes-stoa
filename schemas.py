@@ -342,7 +342,8 @@ GTM_INTAKE = {
             "source": {"type": "string", "description": "propose: where the list came from, in a few words (\"leads.pdf\", \"conference badge scans\", \"activity sweep\")."},
             "kind": {"type": "string", "enum": ["list", "proposal"],
                      "description": "propose: list (rows someone sent; the default) or proposal (changes you suggest from what you found)."},
-            "columns": {"type": "object", "description": "apply: what to do with each column that has no place on the desk, by its name: notes (kept in each new record's notes, the default), field (added to the playbook as a field), or skip (left out). Ask the person first."},
+            "columns": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "object"}],
+                        "description": "propose: the header row as a list, when rows are lists of cells (a spreadsheet tab read as a table). apply: what to do with each column that has no place on the desk, as an object by column name: notes (kept in each new record's notes, the default), field (added to the playbook as a field), or skip (left out). Ask the person first."},
             "rows": {
                 "description": "propose: the records, at most 500. apply: the row numbers to apply (default: every new and changed row).",
                 "type": "array",
@@ -387,8 +388,6 @@ GTM_INTAKE = {
                 },
             },
             "path": {"type": "string", "description": "propose: a .csv or .tsv file to read instead of rows. It has to be in the desk's imports folder, the configured import folder or the working directory."},
-            "columns": {"type": "array", "items": {"type": "string"},
-                        "description": "propose: the header row, when rows are lists of cells (a spreadsheet tab read as a table)."},
             "id": {"type": "string", "description": "show/apply/discard: the list's id. May be left out when only one is waiting."},
             "skip": {"type": "array", "items": {"type": "integer"}, "description": "apply: row numbers to leave out."},
         },

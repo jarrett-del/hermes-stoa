@@ -1,0 +1,6 @@
+# The one linter. Only what is a mistake whatever the style: code that Python cannot read (E9) and names that are
+# unused, undefined or defined twice (F). Run it with:  ruff check .
+line-length = 160
+
+[lint]
+select = ["E9", "F"]

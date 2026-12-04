@@ -1,0 +1,52 @@
+# Runs on every push and pull request: the tests (no network), ruff, and a syntax check of the JavaScript files,
+# which nothing else reads before a person does.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.13 is what the Stoa Mac app ships; 3.11 is the oldest the plugin is run on.
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      # The plugin itself imports only the standard library, but it reads playbooks with the PyYAML that Hermes
+      # brings, and the tests of the page's routes need FastAPI (they are skipped without it).
+      - name: What Hermes would bring
+        run: pip install pyyaml fastapi httpx
+      - name: Tests
+        run: python -m unittest discover -s tests
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Ruff
+        run: uvx ruff check .
+      - name: Every JavaScript file parses
+        run: |
+          node --check desktop/plugin.js
+          node --check pagemap.js
+          for f in dashboard/dist/*.js; do node --check "$f"; done

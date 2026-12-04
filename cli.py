@@ -1,8 +1,6 @@
 """``hermes stoa``: the desk from a terminal. Status, sample data, CSV in and out."""
 from __future__ import annotations
 
-from pathlib import Path
-
 from . import cards, demo
 from . import store as st
 

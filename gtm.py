@@ -35,7 +35,6 @@ internal notes in ``hub.json``; this only reads them, and writes a brief through
 """
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from typing import Optional
