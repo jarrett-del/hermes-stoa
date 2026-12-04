@@ -339,7 +339,7 @@ class Markets:
         return _unpack_target(dict(row)) if row else None
 
     def _save_target_detail(self, target_id_: str, detail: dict) -> None:
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             conn.execute("UPDATE targets SET detail = ?, updated_at = ? WHERE id = ?", (json.dumps(detail), st.now(), target_id_))
 
     # -- actions --------------------------------------------------------------------------------
@@ -406,7 +406,7 @@ class Markets:
             return {"ok": False, "error": "That map is no longer on the desk."}
         detail = dict(market["detail"])
         detail["limits"] = self._limits({"detail": {"limits": body if isinstance(body, dict) else {}}})
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             conn.execute("UPDATE markets SET detail = ? WHERE id = ?", (json.dumps(detail), market["id"]))
         return {"ok": True, "limits": detail["limits"]}
 
@@ -492,7 +492,7 @@ class Markets:
                 return {"ok": False, "error": "there is no %s called '%s'. Nothing was changed." % (self.desk.playbook().terms["group"], _clean(args.get(SEARCH), 80)),
                         "%s" % self.desk.playbook().terms.get("groups", "groups"): [group["name"] for group in self.desk.groups()][:40]}
         stamp = st.now()
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             if existing:
                 detail = dict(existing["detail"])
                 if criteria:
@@ -558,7 +558,7 @@ class Markets:
                 detail.pop(key, None)
             else:
                 detail[key] = value
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             conn.execute("UPDATE markets SET detail = ? WHERE id = ?", (json.dumps(detail), market["id"]))
         self._refresh(market["id"])
 
@@ -610,7 +610,7 @@ class Markets:
         cap = self._limits(market)["companies"]
         room = cap - len([r for r in self.targets(market["id"]) if r["status"] != "dismissed"]) if cap else None
         held = []      # companies not added because the map is at the limit a person set
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             for raw in companies[:60]:
                 if isinstance(raw, str):
                     raw = {"company": raw}
@@ -733,7 +733,7 @@ class Markets:
                     continue
                 calls.append({"target": target["id"], "why": _clean(raw.get("why"), 240)})
             detail["first_calls"] = calls
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             conn.execute("UPDATE markets SET detail = ?, updated_at = ? WHERE id = ?", (json.dumps(detail), st.now(), market["id"]))
         self._refresh(market["id"])
         out = {"ok": True, "market": market["name"], "saved": [k for k in ("reading", "implications", "first_calls") if k in args]}
@@ -1007,7 +1007,7 @@ class Markets:
             open_one = self._open_record(target["company"])
             if open_one is not None:      # already in the pipeline (a list, a file, by hand): fill that record in, never a second one
                 self._enrich(open_one, contact, person, found, note, owner_market["name"], actor, as_deal)
-                with self.store._conn() as conn:
+                with self.store._conn(write=True) as conn:
                     conn.execute("UPDATE targets SET status = 'tracked', deal_id = ?, updated_at = ? WHERE id = ?",
                                  (open_one["id"], st.now(), target["id"]))
                 made.append({"company": target["company"], "deal": open_one["id"], "market_id": target["market_id"],
@@ -1033,7 +1033,7 @@ class Markets:
                         self.store.update(same["id"], actor=actor, fields=more or None, **plain)
                     if note:
                         self.store.log(same["id"], "note", "From the %s map. %s" % (owner_market["name"], note), actor=actor)
-                    with self.store._conn() as conn:
+                    with self.store._conn(write=True) as conn:
                         conn.execute("UPDATE targets SET status = 'tracked', deal_id = ?, updated_at = ? WHERE id = ?", (same["id"], st.now(), target["id"]))
                     made.append({"company": target["company"], "deal": same["id"], "market_id": target["market_id"], "contact": "", "group": same["grp"],
                                  "candidate": True, "existing": True})
@@ -1046,7 +1046,7 @@ class Markets:
                     owner=str(args.get("owner") or ""), source="market map: %s" % owner_market["name"], next_step="First approach", fields=fields)
                 if note:
                     self.store.log(deal["id"], "note", "From the %s map. %s" % (owner_market["name"], note), actor=actor)
-                with self.store._conn() as conn:
+                with self.store._conn(write=True) as conn:
                     conn.execute("UPDATE targets SET status = 'tracked', deal_id = ?, updated_at = ? WHERE id = ?", (deal["id"], st.now(), target["id"]))
                 made.append({"company": target["company"], "deal": deal["id"], "market_id": target["market_id"], "contact": "", "group": group, "candidate": True})
                 continue
@@ -1065,7 +1065,7 @@ class Markets:
                                       linkedin=person.get("linkedin", ""), role=BUYER_ROLE)
             if note:
                 self.store.log(deal["id"], "note", "From the %s map. %s" % (owner_market["name"], note), actor=actor)
-            with self.store._conn() as conn:
+            with self.store._conn(write=True) as conn:
                 conn.execute("UPDATE targets SET status = 'tracked', deal_id = ?, updated_at = ? WHERE id = ?",
                              (deal["id"], st.now(), target["id"]))
             made.append({"company": target["company"], "deal": deal["id"], "market_id": target["market_id"], "contact": contact, "group": group})
@@ -1127,7 +1127,7 @@ class Markets:
                     self.store.log(deal["id"], "note", "From the %s map. %s" % (owner_market["name"], note), actor=actor)
                 deal_id, existing = deal["id"], False
         detail = dict(target["detail"], deal_pipeline=into)
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             conn.execute("UPDATE targets SET status = 'tracked', deal_id = ?, detail = ?, updated_at = ? WHERE id = ?",
                          (deal_id, json.dumps(detail), st.now(), target["id"]))
         return {"company": target["company"], "deal": deal_id, "market_id": target["market_id"], "contact": contact, "group": group,
@@ -1184,7 +1184,7 @@ class Markets:
         for ref in refs[:50]:
             target = self.target(ref, market["id"] if market else "")
             if target and target["status"] != "tracked":
-                with self.store._conn() as conn:
+                with self.store._conn(write=True) as conn:
                     conn.execute("UPDATE targets SET status = 'dismissed', signal = ?, updated_at = ? WHERE id = ?",
                                  (("Dismissed: %s" % args["reason"])[:400] if args.get("reason") else target["signal"],
                                   st.now(), target["id"]))
@@ -1207,7 +1207,7 @@ class Markets:
         taken = [m for m in self.list_markets() if m["id"] != market["id"] and (m["name"].lower() == name.lower() or m["id"] == st.slugify(name))]
         if taken:
             return {"ok": False, "error": "Another map is already called that."}
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             conn.execute("UPDATE markets SET name = ?, updated_at = ? WHERE id = ?", (name, st.now(), market["id"]))
         self._refresh(market["id"])
         return {"ok": True, "id": market["id"], "name": name}
@@ -1500,7 +1500,7 @@ class Markets:
 
         sets["detail"] = json.dumps(detail)
         stamp = st.now()
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             conn.execute("UPDATE targets SET %s, updated_at = ? WHERE id = ?" % ", ".join("%s = ?" % k for k in sets),
                          list(sets.values()) + [stamp, target["id"]])
             conn.execute("UPDATE markets SET updated_at = ? WHERE id = ?", (stamp, market["id"]))
@@ -1518,7 +1518,7 @@ class Markets:
             market = None
         if market is None:
             return {"ok": False, "error": "That map is no longer on the desk."}
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             companies = conn.execute("SELECT count(*) FROM targets WHERE market_id = ?", (market["id"],)).fetchone()[0]
             kept = conn.execute("SELECT count(*) FROM targets WHERE market_id = ? AND status = 'tracked'", (market["id"],)).fetchone()[0]
             conn.execute("DELETE FROM targets WHERE market_id = ?", (market["id"],))
@@ -1533,7 +1533,7 @@ class Markets:
         for ref in list(refs)[:50]:
             target = self.target(ref)
             if target and target["status"] == "dismissed":
-                with self.store._conn() as conn:
+                with self.store._conn(write=True) as conn:
                     conn.execute("UPDATE targets SET status = 'new', signal = ?, updated_at = ? WHERE id = ?",
                                  ("" if target["signal"].startswith("Dismissed: ") else target["signal"], st.now(), target["id"]))
                 done.append(target["company"])
@@ -1555,7 +1555,7 @@ class Markets:
         detail = dict(target["detail"])
         if str(detail.get("also") or "").lower() == name.lower():
             detail.pop("also", None)
-        with self.store._conn() as conn:
+        with self.store._conn(write=True) as conn:
             conn.execute("UPDATE targets SET segment = ?, detail = ?, updated_at = ? WHERE id = ?", (name, json.dumps(detail), st.now(), target["id"]))
         self._refresh(target["market_id"])
         return {"ok": True, "company": target["company"], "segment": name}

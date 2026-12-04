@@ -1,4 +1,12 @@
 // -- small helpers -------------------------------------------------------------------------------
+/** One cell of a CSV the page writes. A spreadsheet runs a cell that starts with = + - or @ as a formula, and a name or
+    a note can start with one: such a cell is given a leading apostrophe, which a spreadsheet shows as plain text. A
+    number, and a telephone number or an amount with a sign, is left as it is. (store.py `spreadsheet_safe` is the same.) */
+const csvCell = value => {
+  let text = value === null || value === undefined ? '' : String(value)
+  if (typeof value === 'string' && text && (/^[=@\t\r]/.test(text) || (/^[+-]/.test(text) && !/^[+-][\d\s().,/-]*$/.test(text)))) text = "'" + text
+  return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
+}
 const SYMBOL = { USD: '$', EUR: '€', GBP: '£' }
 
 function money(value, currency) {

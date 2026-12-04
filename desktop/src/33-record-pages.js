@@ -444,7 +444,7 @@ function CallMode({ deal, pb, sessionId, onExit }) {
             onClick: () => setNextStage(s.id) }, s.label)),
           h('button', { type: 'button', className: 'stoa-call-stage', 'data-won': '1', 'data-on': nextStage === 'won' ? '1' : '0',
             onClick: () => setNextStage('won') }, '✓ ' + pb.won.label))) : null,
-      deal.next_step ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, cursor: 'pointer', color: 'var(--ui-text-secondary)' } },
+      deal.next_step ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer', color: 'var(--ui-text-secondary)' } },
         h('input', { type: 'checkbox', checked: markPrevDone, onChange: e => setMarkPrevDone(e.target.checked) }),
         h('span', null, 'Mark current step complete: ', h('b', { style: { color: 'var(--ui-text-primary)', fontWeight: 550 } }, '“' + deal.next_step + '”'))) : null,
       h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 140px', gap: 8 } },

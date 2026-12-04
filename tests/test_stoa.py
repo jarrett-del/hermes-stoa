@@ -1,5 +1,6 @@
 """Tests for the desk, with no Hermes and no network. Run: python3 -m unittest discover -s tests"""
 import asyncio
+import csv
 import datetime as dt
 import importlib.util
 import json
@@ -250,6 +251,49 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(len(self.desk.store.activities(deal["id"], limit=50)), count)
         self.assertEqual(self.desk.store.get(deal["id"])["next_step"], "Book the panel")       # not marked done by the repeat
         self.assertEqual(self.desk.wrap_up(deal["id"], {"text": "A second call.", "kind": "meeting", "call": "call:2"})["saved"], 1)
+
+    def test_a_file_written_for_a_spreadsheet_holds_no_cell_it_would_run(self):
+        # A name, a company or a next step typed by anyone can start with = + - or @, and a spreadsheet runs such a
+        # cell as a formula when the file is opened. They were once written as they stood.
+        for cell, written in (('=HYPERLINK("http://evil.example","Click")', "'=HYPERLINK(\"http://evil.example\",\"Click\")"),
+                              ("+cmd|' /C calc'!A0", "'+cmd|' /C calc'!A0"), ("@SUM(1+1)", "'@SUM(1+1)"), ("-2+3", "'-2+3"), ("\t=1+1", "'\t=1+1"),
+                              ("+1 (555) 010-2000", "+1 (555) 010-2000"), ("-500", "-500"), ("Dana = great", "Dana = great"), (48000, 48000), ("", ""), (None, None)):
+            self.assertEqual(st.spreadsheet_safe(cell), written, cell)
+        self.add(name="=1+1", company="@Kestrel", next_step="+SUM(A1:A9)")
+        out = self.desk.export({"action": "export", "name": "check.csv"})
+        self.assertTrue(out["ok"], out)
+        with open(out["path"], newline="", encoding="utf-8") as handle:
+            cells = [cell for row in csv.reader(handle) for cell in row]
+        self.assertTrue({"'=1+1", "'@Kestrel", "'+SUM(A1:A9)"} <= set(cells), cells)
+        self.assertFalse([cell for cell in cells if cell and (cell[0] in "=@" or (cell[0] == "+" and "SUM" in cell))])
+        page = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")       # and the page's own three files go through one writer that does the same
+        self.assertEqual((page.count("const esc = csvCell"), page.count("csvCell(dbText(value))"), page.count("row.map(csvCell)")), (1, 1, 1))
+
+    def test_the_pipeline_as_it_stood_is_read_off_the_ledger(self):
+        clock = {"at": "2031-01-01T09:00:00Z"}
+        with mock.patch.object(st, "now", lambda: clock["at"]):
+            ada = self.add(name="Ada", value=100)                        # 1 Jan: two records come on
+            ben = self.add(name="Ben", value=50)
+            clock["at"] = "2031-01-08T09:00:00Z"
+            self.desk.deal({"action": "update", "deal": ada["id"], "value": 300})         # 8 Jan: Ada's amount is raised
+            clock["at"] = "2031-01-15T09:00:00Z"
+            self.desk.deal({"action": "close", "deal": ben["id"], "outcome": "lost", "reason": "Other: went quiet"})      # 15 Jan: Ben is lost
+            clock["at"] = "2031-01-22T09:00:00Z"
+            self.desk.store.take_off(ada["id"])                          # 22 Jan: Ada is taken off the desk
+            clock["at"] = "2031-01-29T09:00:00Z"
+            cal = self.add(name="Cal", value=20)                         # 29 Jan: a third comes on
+        moments = ["2030-12-25T12:00:00Z", "2031-01-02T12:00:00Z", "2031-01-09T12:00:00Z", "2031-01-16T12:00:00Z", "2031-01-23T12:00:00Z", "2031-01-30T12:00:00Z"]
+        stood = self.desk.store.as_they_stood(moments)
+        open_then = [sorted((deal["id"], deal["value_cents"]) for deal in deals if deal["status"] == "open") for deals in stood]
+        self.assertEqual(open_then, [[],                                                       # before the desk had anything
+                                     [(ada["id"], 10000), (ben["id"], 5000)],
+                                     [(ada["id"], 30000), (ben["id"], 5000)],                  # the amount as it was then, not as it is now
+                                     [(ada["id"], 30000)],                                     # Ben is lost, and still on the desk
+                                     [],                                                       # Ada is off the desk
+                                     [(cal["id"], 2000)]])
+        self.assertEqual([len(deals) for deals in stood], [0, 2, 2, 2, 1, 2])
+        history = self.desk.pipeline_history()                                               # from the day the test is run: nothing was on the desk
+        self.assertEqual(history, [])
 
     def test_channel_allowlist(self):
         self.assertTrue(self.desk.allowed({"platform": "slack", "chat_id": "C1"}))
@@ -1118,6 +1162,23 @@ class MarketTests(unittest.TestCase):
         still = maps._market("Fintech Compliance")
         self.assertEqual([seg["name"] for seg in still["segments"]][0], "Segment 1")       # the rename was once kept
         self.assertEqual(self.evidence()[0], {"Own compliance team": "3 analysts", "Sponsor bank": "Column"})
+
+    def test_companies_put_on_a_map_are_all_added_or_none_are(self):
+        maps = self.fintech()
+        count = lambda: len([c for seg in maps.show({"market": "Fintech Compliance"})["segments"] for c in seg["companies"]])     # noqa: E731
+        real, calls = sources.domain_of, {"n": 0}
+
+        def fails_on_the_third(text):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise RuntimeError("the disk")
+            return real(text)
+
+        with mock.patch.object(sources, "domain_of", side_effect=fails_on_the_third), self.assertRaises(RuntimeError):
+            maps.add({"market": "Fintech Compliance", "companies": [{"company": "Company %d" % n, "segment": "Segment 1", "domain": "c%d.example" % n} for n in range(1, 6)]})
+        self.assertEqual(count(), 1)                            # the two before the failure were once kept, half a list
+        self.assertTrue(maps.add({"market": "Fintech Compliance", "companies": [{"company": "Company 1", "segment": "Segment 1"}]})["ok"])
+        self.assertEqual(count(), 2)
 
     def test_edit_market_and_edit_target_rescore(self):
         self.desk.markets.define({
@@ -2527,6 +2588,57 @@ class MoneyTests(unittest.TestCase):
         for given, cents in ((1234.565, 123457), ("$1,200.10", 120010), ("42k", 4200000), ("1.5m", 150000000), (0.1 + 0.2, 30), ("", 0),
                              (None, 0), ("nonsense", 0), (19.99, 1999), (-5, -500)):
             self.assertEqual(to_cents(given), cents, given)
+
+    def test_amounts_written_the_other_way_round_are_read_as_they_were_meant(self):
+        # "1.234,56" was once read as 1.23, "12,5" as 125, "(500)" as +500 and "1e5" as 15, each without a word.
+        for given, cents in (("1.234,56", 123456), ("12,5", 1250), ("12,50", 1250), ("1 234,56", 123456), ("€ 1.234.567,89", 123456789),
+                             ("1.234.567", 123456700), ("(500)", -50000), ("($1,200.10)", -120010), ("1e5", 10000000), ("2.5E3", 250000),
+                             ("12,000", 1200000), ("1,234,567", 123456700), ("48,000", 4800000), ("1.234", 123), ("0,5", 50), ("1,2k", 120000),
+                             ("-12,5", -1250)):
+            self.assertEqual(to_cents(given), cents, given)
+
+    def test_a_list_stopped_part_way_through_waits_again_with_what_was_written_marked(self):
+        desk = make_desk(self.tmp.name)
+        names = ["Person %02d" % n for n in range(1, 41)]
+        seen = desk.intake.propose({"rows": [{"name": name, "company": "Kestrel Labs"} for name in names], "source": "forty.csv"}, {})
+        write, count = desk.intake._write, {"n": 0}
+
+        def stops_at_thirty(row, *rest):
+            count["n"] += 1
+            if count["n"] == 31:
+                raise KeyboardInterrupt()                       # the app is quit while the list is being applied
+            return write(row, *rest)
+
+        with mock.patch.object(desk.intake, "_write", side_effect=stops_at_thirty), self.assertRaises(KeyboardInterrupt):
+            desk.intake.apply({"id": seen["id"]})
+        self.assertEqual(desk.store.count(), 30)
+        again = desk.store.intake_get(seen["id"])
+        self.assertEqual(again["status"], "open")              # it used to stay "applying" for good, in no list anyone could see
+        self.assertEqual(len([row for row in again["rows"] if row.get("done") == "applied"]), 30)
+        self.assertIn(seen["id"], [one["id"] for one in desk.intake.waiting()])
+        rest = desk.intake.apply({"id": seen["id"]})          # applied again: the ten that were left, and no one twice
+        self.assertEqual((rest["added"], desk.store.count()), (10, 40))
+
+    def test_a_list_left_behind_by_a_program_that_stopped_is_found_and_waits_again(self):
+        desk = make_desk(self.tmp.name)
+        seen = desk.intake.propose({"rows": [{"name": "Dana Whitfield", "company": "Kestrel Labs"}], "source": "one.csv"}, {})
+        self.assertTrue(desk.store.intake_claim(seen["id"]))   # taken for applying, and then the program dies
+        self.assertEqual(desk.store.intake_reopen_stale(), 0)  # just taken: it may still be at work
+        self.assertEqual(desk.intake.waiting(), [])
+        with desk.store._conn(write=True) as conn:              # eleven minutes pass with nothing heard of it
+            conn.execute("UPDATE intakes SET result = ? WHERE id = ?", (json.dumps({"applying_since": "2020-01-01T00:00:00Z"}), seen["id"]))
+        self.assertEqual([one["id"] for one in desk.intake.waiting()], [seen["id"]])
+        self.assertTrue(desk.intake.apply({"id": seen["id"]})["applied"])
+        self.assertIsNotNone(desk.store.find("Dana Whitfield"))
+
+    def test_a_list_kept_apart_by_semicolons_is_read_in_columns(self):
+        desk = make_desk(self.tmp.name)
+        amount = desk.playbook().terms["value"]                 # what this playbook calls the amount on a record
+        seen = desk.intake.propose_file("leads.csv", "Name;Company;%s\nDana Whitfield;Kestrel Labs;12.500,50\nMarcus Oyelaran;Northwind;8,5k\n" % amount)
+        self.assertTrue(seen["ok"], seen)
+        self.assertEqual([(row["name"], row["company"]) for row in seen["rows"]], [("Dana Whitfield", "Kestrel Labs"), ("Marcus Oyelaran", "Northwind")])
+        self.assertTrue(desk.intake.apply({"id": seen["id"]})["ok"])
+        self.assertEqual((desk.store.find("Dana Whitfield")["value"], desk.store.find("Marcus Oyelaran")["value"]), (12500.5, 8500))
 
     def test_sums_are_exact(self):
         for index, amount in enumerate((0.1, 0.2, 0.7, 19.99, 19.99, 19.99)):

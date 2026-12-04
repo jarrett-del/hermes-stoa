@@ -348,6 +348,22 @@ def email_domain(address: Any) -> str:
     return "" if not domain or "." not in domain or domain in FREE_MAIL else domain
 
 
+_PLAIN_SIGNED = re.compile(r"[+-][\d\s().,/-]*")
+
+
+def spreadsheet_safe(cell: Any) -> Any:
+    """A cell as it may be written to a CSV. A spreadsheet runs a cell that starts with = + - or @ as a formula, and a
+    name or a note typed by anyone (or read from an email) can start with one: such a cell is given a leading
+    apostrophe, which a spreadsheet shows as plain text. A number, and a telephone number or an amount with a sign
+    ("+1 555 010 2000", "-500"), is left as it is."""
+    if not isinstance(cell, str) or not cell:
+        return cell
+    first = cell[0]
+    if first in "=@\t\r" or (first in "+-" and not _PLAIN_SIGNED.fullmatch(cell)):
+        return "'" + cell
+    return cell
+
+
 def to_cents(value: Any) -> int:
     """An amount as whole cents. Money is kept in integers so that sums are exact."""
     try:
@@ -1237,6 +1253,53 @@ class Store:
     # An undo reads the ledger. What one action wrote (a batch) is taken back together, by appending
     # the opposite entries; nothing on the ledger is altered. It is refused, whole, when a value it
     # would put back has been changed again since, so a later edit is never overwritten.
+    def as_they_stood(self, moments: list) -> list:
+        """The records as they stood at each of some past moments: for each moment, the records that were on the desk
+        then, each as ``{id, status, value_cents, grp}``. ``moments`` are timestamps as the ledger writes them.
+
+        It is read off the ledger, not guessed: starting from the records as they are, every change written since a
+        moment is taken back (an amount put back to what it was, a stage, a record that had been closed or taken
+        off the desk). A record is on the desk from the moment it was created. Two things the ledger cannot say: a
+        record destroyed since is not counted (nothing of it is left), and one that came in already closed (an
+        import, the sample data) is taken to have been open until the day its stage says it closed."""
+        wanted = sorted(set(moments), reverse=True)
+        if not wanted:
+            return []
+        with self._conn() as conn:
+            now_are = {row["id"]: {"id": row["id"], "status": row["status"], "value_cents": int(row["value_cents"] or 0), "grp": row["grp"],
+                                   "archived_at": row["archived_at"], "created_at": row["created_at"], "stage_at": row["stage_at"], "seen_closed": False}
+                       for row in conn.execute("SELECT id, status, value_cents, grp, archived_at, created_at, stage_at FROM deals").fetchall()}
+            changes = conn.execute("SELECT entity_id, op, before, at FROM ledger WHERE entity = 'deal' AND op IN ('update', 'remove', 'restore') "
+                                   "AND at > ? ORDER BY at DESC, seq DESC", (wanted[-1],)).fetchall()
+        stood: dict = {}
+        index = 0
+        for moment in wanted:
+            while index < len(changes) and changes[index]["at"] > moment:       # written after this moment: take it back
+                change = changes[index]
+                index += 1
+                deal = now_are.get(change["entity_id"])
+                if deal is None:
+                    continue
+                try:
+                    before = json.loads(change["before"] or "{}")
+                except ValueError:
+                    continue
+                for key in ("status", "value_cents", "grp", "archived_at"):
+                    if key in before:
+                        deal[key] = before[key] if key != "value_cents" else int(before[key] or 0)
+                if "status" in before:
+                    deal["seen_closed"] = True          # the ledger knows when this one closed: nothing to guess
+            here = []
+            for deal in now_are.values():
+                if (deal["created_at"] or "") > moment or (deal["archived_at"] and deal["archived_at"] <= moment):
+                    continue
+                status = deal["status"]
+                if status != "open" and not deal["seen_closed"] and (deal["stage_at"] or "") > moment:
+                    status = "open"                     # it came in closed, and its stage says that was later than this
+                here.append({"id": deal["id"], "status": status, "value_cents": deal["value_cents"], "grp": deal["grp"]})
+            stood[moment] = here
+        return [stood[moment] for moment in moments]
+
     def undoable(self, deal_id: str) -> Optional[dict]:
         """The last action on a record that still stands: ``{op, at, actor, text}`` (``op`` is its batch)."""
         with self._conn() as conn:
@@ -2084,10 +2147,37 @@ class Store:
         return [self._intake(row) for row in rows]
 
     def intake_claim(self, intake_id: str) -> bool:
-        """Take an open intake for applying. Only one caller ever gets it, so two clicks apply it once."""
+        """Take an open intake for applying. Only one caller ever gets it, so two clicks apply it once. When it was
+        taken is kept with it, so a list still being applied can be told from one left behind by a program that
+        stopped part-way (``intake_reopen_stale``)."""
         with self._conn(write=True) as conn:
-            cur = conn.execute("UPDATE intakes SET status = 'applying' WHERE id = ? AND status = 'open'", (intake_id,))
+            cur = conn.execute("UPDATE intakes SET status = 'applying', result = ? WHERE id = ? AND status = 'open'",
+                               (json.dumps({"applying_since": now()}), intake_id))
         return cur.rowcount == 1
+
+    def intake_progress(self, intake_id: str, rows: list) -> None:
+        """A list being applied, part-way: which rows are done so far is kept, and the moment is noted, so a long list
+        is never taken for one left behind."""
+        with self._conn(write=True) as conn:
+            conn.execute("UPDATE intakes SET rows = ?, result = ? WHERE id = ? AND status = 'applying'",
+                         (json.dumps(rows), json.dumps({"applying_since": now()}), intake_id))
+
+    def intake_reopen_stale(self, after_seconds: int = 600) -> int:
+        """Put back among the waiting lists any that was being applied when the program stopped (a crash, a quit): it
+        was left as "being applied" for good, and was in no list anyone could see. One is left behind when nothing
+        has been heard of it for ``after_seconds``. The rows it had finished are kept as done."""
+        cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=after_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        reopened = 0
+        with self._conn(write=True) as conn:
+            for row in conn.execute("SELECT id, result FROM intakes WHERE status = 'applying'").fetchall():
+                try:
+                    since = str((json.loads(row["result"] or "{}") or {}).get("applying_since") or "")
+                except ValueError:
+                    since = ""
+                if since < cutoff:              # no moment kept at all: taken by a version before this, and long gone
+                    conn.execute("UPDATE intakes SET status = 'open', result = '{}' WHERE id = ? AND status = 'applying'", (row["id"],))
+                    reopened += 1
+        return reopened
 
     def intake_finish(self, intake_id: str, status: str, result: Optional[dict] = None, rows: Optional[list] = None) -> None:
         with self._conn(write=True) as conn:
@@ -2127,18 +2217,47 @@ class Store:
         return header, rows
 
 
+_SCIENTIFIC = re.compile(r"[+-]?\d+(?:\.\d+)?[eE][+-]?\d+")
+
+
 def _number(value: Any) -> float:
+    """An amount as someone typed it or as a spreadsheet wrote it, as a number. It reads "$1.2M", "42k" and "48,000";
+    amounts written the other way round ("1.234,56", "12,5"), with spaces between the thousands ("1 234,56"), in
+    brackets for a minus ("(500)") and in a spreadsheet's short form ("1e5"). What cannot be read is 0.
+
+    A comma or a full stop is the decimal mark when it is the last of the two in the amount, or when it is the only
+    one and is followed by one or two digits ("12,5"); followed by three it marks thousands ("12,000"). A lone
+    full stop is always the decimal mark ("1.234" is one and a bit, as it has always been read here)."""
     if value in (None, ""):
         return 0.0
     if isinstance(value, (int, float)):
         return float(value)
-    text = re.sub(r"[^0-9.kKmM-]", "", str(value))
+    said = str(value).strip()
+    if _SCIENTIFIC.fullmatch(said):
+        try:
+            return float(said)
+        except ValueError:
+            return 0.0
+    minus = said.startswith("(") and said.endswith(")")
+    text = re.sub(r"[^0-9.,kKmM-]", "", said)
     mult = 1.0
-    if text[-1:] in "kK":
+    if text[-1:] in ("k", "K"):
         mult, text = 1e3, text[:-1]
-    elif text[-1:] in "mM":
+    elif text[-1:] in ("m", "M"):
         mult, text = 1e6, text[:-1]
+    commas, stops = text.count(","), text.count(".")
+    if commas and stops:
+        if text.rfind(",") > text.rfind("."):               # 1.234,56
+            text = text.replace(".", "").replace(",", ".")
+        else:                                               # 1,234.56
+            text = text.replace(",", "")
+    elif commas:
+        after = len(text) - text.rfind(",") - 1
+        text = text.replace(",", ".") if commas == 1 and after in (1, 2) else text.replace(",", "")     # 12,5 and 12,50; else 12,000
+    elif stops > 1:                                         # 1.234.567
+        text = text.replace(".", "")
     try:
-        return float(text) * mult
+        number = float(text) * mult
     except ValueError:
         return 0.0
+    return -abs(number) if minus else number

@@ -182,7 +182,7 @@ function BoardBulkBar({ deals, state, clear }) {
     }
   }
   const exportCsv = () => {
-    const esc = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t }
+    const esc = csvCell
     const header = ['Name', 'Company', 'Stage', 'Value', 'Owner', 'Next step', 'Due'].join(',')
     const lines = deals.map(d => [d.name, d.company || d.group || '', d.stage_label || '', d.value || '', d.owner || '', d.next_step || '', d.next_due || ''].map(esc).join(','))
     download('stoa-board-' + today() + '.csv', [header].concat(lines).join('\n'), 'text/csv')

@@ -40,6 +40,8 @@ function Proposal({ item, busy, run, open, follow, expanded, onToggle, dealRecor
   const hasDetails = Boolean(evList.length || hasDraft || item.case || item.quote || bullets.length || (item.warnings || []).length)
   const firstKind = evList[0] && evList[0].kind
   const recipient = (dealRecord && dealRecord.email) || (evList[0] && evList[0].who) || item.name
+  // Approving a change that came with a follow-up puts that follow-up in the chat as a draft. It is never sent from
+  // here, so the button does not say "send".
   const approveRow = () => leave(async () => {
     const result = await run('approve')
     if (result && hasDraft && draftText.trim()) {
@@ -51,7 +53,7 @@ function Proposal({ item, busy, run, open, follow, expanded, onToggle, dealRecor
   const toggle = () => { if (onToggle) onToggle() }
   return h('div', { className: 'stoa-propitem', 'data-follow': follow ? '1' : '0', 'data-open': expanded ? '1' : '0', 'data-leaving': leaving ? '1' : '0' },
     h('div', { className: 'stoa-proprow' },
-      h('button', { type: 'button', className: 'stoa-propcheck', disabled: busy || leaving, title: 'Approve' + (hasDraft ? ' and send' : ''), 'aria-label': 'Approve ' + item.name, onClick: approveRow },
+      h('button', { type: 'button', className: 'stoa-propcheck', disabled: busy || leaving, title: 'Approve' + (hasDraft ? ' and draft the follow-up (nothing is sent)' : ''), 'aria-label': 'Approve ' + item.name, onClick: approveRow },
         h('svg', { width: 11, height: 11, viewBox: '0 0 12 12', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
           h('path', { d: 'M2.5 6.2l2.3 2.3 4.7-4.8' }))),
       h('div', { className: 'stoa-propbody', onClick: event => { if (event.target && event.target.closest && event.target.closest('button, a, input, textarea, select')) return; toggle() } },
@@ -72,7 +74,7 @@ function Proposal({ item, busy, run, open, follow, expanded, onToggle, dealRecor
             h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
               h('path', { d: 'M3 4.5l3 3 3-3' }))),
           h(Btn, { kind: 'quiet', disabled: busy || leaving, title: 'Leave the desk as it is. Hermes will not propose this again.', onClick: declineRow }, 'Decline'),
-          !(expanded && hasDraft) ? h(Btn, { kind: 'go', disabled: busy || leaving, onClick: approveRow }, hasDraft ? 'Approve & send' : 'Approve') : null))),
+          !(expanded && hasDraft) ? h(Btn, { kind: 'go', disabled: busy || leaving, onClick: approveRow }, hasDraft ? 'Approve & draft' : 'Approve') : null))),
     expanded ? h('div', { className: 'stoa-ev-drawer' },
       h('div', { className: 'stoa-ev-head' },
         h('span', { className: 'stoa-ev-src' }, evidenceSvg(firstKind), h('span', null, item.source || EVIDENCE[firstKind] || 'Evidence')),
@@ -92,7 +94,7 @@ function Proposal({ item, busy, run, open, follow, expanded, onToggle, dealRecor
       (item.deal || hasDraft) ? h('div', { className: 'stoa-ev-foot' },
         h('div', { className: 'stoa-ev-footleft' },
           item.deal ? h('button', { type: 'button', className: 'stoa-linkbtn', onClick: open }, 'Open record ›') : null),
-        hasDraft ? h(Btn, { kind: 'primary', disabled: busy || leaving, onClick: approveRow }, 'Approve & send') : null) : null) : null)
+        hasDraft ? h(Btn, { kind: 'primary', disabled: busy || leaving, onClick: approveRow, title: 'Approve the change and put the follow-up in the chat as a draft. Nothing is sent to ' + recipient + '.' }, 'Approve & draft') : null) : null) : null)
 }
 
 /** What sort of change a proposal is, by the heaviest thing it would do. */

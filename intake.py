@@ -281,7 +281,11 @@ class Intake:
         """A CSV handed straight to the desk (dropped on the page): the same review, with no model in between."""
         name = _text(name, 80) or "a list"
         first = text.lstrip("\ufeff").split("\n", 1)[0]
-        rows, problems = self._parse_csv(text.lstrip("\ufeff"), tab=name.lower().endswith(".tsv") or ("\t" in first and "," not in first))
+        tab = name.lower().endswith(".tsv") or ("\t" in first and "," not in first)
+        # A spreadsheet set to a language that writes 12,5 for twelve and a half keeps its columns apart with
+        # semicolons, since the comma is taken. Read as commas, such a file is one column and nothing can be placed.
+        semicolons = not tab and first.count(";") > first.count(",")
+        rows, problems = self._parse_csv(text.lstrip("\ufeff"), tab=tab, semicolons=semicolons)
         if not rows:
             return {"ok": False, "error": "no rows could be read from %s; it needs a header row and at least one more" % name}
         args: dict = {"rows": rows, "source": name}
@@ -305,10 +309,11 @@ class Intake:
         return self._parse_csv(text, tab=path.suffix.lower() == ".tsv")
 
     @staticmethod
-    def _parse_csv(text: str, tab: bool = False) -> tuple:
+    def _parse_csv(text: str, tab: bool = False, semicolons: bool = False) -> tuple:
         dialect = "excel-tab" if tab else "excel"
         rows, problems = [], []
-        for number, raw in enumerate(csv.DictReader(io.StringIO(text, newline=""), dialect=dialect), start=2):
+        between = {"delimiter": ";"} if semicolons and not tab else {}
+        for number, raw in enumerate(csv.DictReader(io.StringIO(text, newline=""), dialect=dialect, **between), start=2):
             if None in raw:
                 problems.append("line %d: more cells than columns; the extra ones were ignored" % number)
                 raw.pop(None, None)
@@ -819,6 +824,7 @@ class Intake:
                 "bullets": row.get("bullets") or [], "draft": row.get("draft") or ""}
 
     def waiting(self) -> list:
+        self.store.intake_reopen_stale()        # one that was being applied when the program stopped waits again
         self.settle()
         return [{"id": intake["id"], "source": intake["source"], "at": intake["at"], "origin": intake.get("origin") or "list",
                  "counts": self.counts(intake)} for intake in self.store.intake_list("open", limit=20)]
@@ -1035,34 +1041,43 @@ class Intake:
         playbook = self.desk.playbook()
         label = ("intake: " + intake["source"])[:60]
         added, updated, left, problems, records = 0, 0, 0, [], []
-        for row in intake["rows"]:
-            if row.get("done"):                 # decided by itself earlier
-                continue
-            row["applied"] = False
-            gained = self._place(row, choices, keys) if choices else False
-            if row["kind"] == "same" and gained and row.get("deal"):
-                row["kind"] = "update"          # already there, but a column just made a field gives it something new
-            if row["kind"] not in APPLICABLE:
-                continue
-            if (wanted is not None and row["n"] not in wanted) or row["n"] in skipped:
-                left += 1
-                row["done"] = "declined"
-                self._remember(intake, row)
-                continue
-            try:
-                deal = self._write(row, playbook, actor, label)
-            except Exception as exc:        # one row that cannot be written is reported; the rest still land
-                problems.append("row %d (%s): %s" % (row["n"], row["name"], exc))
-                row["done"] = "left"
-                continue
-            if deal is None:
-                left += 1
-                row["done"] = "left"
-                continue
-            row["applied"], row["deal"], row["done"] = True, deal["id"], "applied"
-            records.append(deal["id"])
-            added, updated = added + (row["kind"] == "new"), updated + (row["kind"] == "update")
-            self.desk._changed(deal)
+        try:
+            for place, row in enumerate(intake["rows"]):
+                if place and place % 25 == 0:
+                    self.store.intake_progress(intake["id"], intake["rows"])        # kept as it goes, so little is lost to a crash
+                if row.get("done"):                 # decided by itself earlier
+                    continue
+                row["applied"] = False
+                gained = self._place(row, choices, keys) if choices else False
+                if row["kind"] == "same" and gained and row.get("deal"):
+                    row["kind"] = "update"          # already there, but a column just made a field gives it something new
+                if row["kind"] not in APPLICABLE:
+                    continue
+                if (wanted is not None and row["n"] not in wanted) or row["n"] in skipped:
+                    left += 1
+                    row["done"] = "declined"
+                    self._remember(intake, row)
+                    continue
+                try:
+                    deal = self._write(row, playbook, actor, label)
+                except Exception as exc:        # one row that cannot be written is reported; the rest still land
+                    problems.append("row %d (%s): %s" % (row["n"], row["name"], exc))
+                    row["done"] = "left"
+                    continue
+                if deal is None:
+                    left += 1
+                    row["done"] = "left"
+                    continue
+                row["applied"], row["deal"], row["done"] = True, deal["id"], "applied"
+                records.append(deal["id"])
+                added, updated = added + (row["kind"] == "new"), updated + (row["kind"] == "update")
+                self.desk._changed(deal)
+        except BaseException:
+            # Something other than one row's own trouble stopped it part-way (the disk, the program being quit). The list
+            # used to stay "being applied" for good, in no list anyone could see, with some rows written and none marked.
+            # It waits again, with the rows that were written marked as done.
+            self.store.intake_finish(intake["id"], "open", {}, intake["rows"])
+            raise
         self._close(intake, actor, problems)
         self.desk.announce()
         return {"ok": True, "applied": True, "id": intake["id"], "added": added, "updated": updated, "left_out": left,

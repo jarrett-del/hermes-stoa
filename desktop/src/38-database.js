@@ -511,7 +511,7 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
   const ticked = shown.filter(row => picked.has(keyOf(row)))        // the ticked rows that are on screen
   const scope = ticked.length ? ticked : shown
   const csv = () => {
-    const cell = value => { const text = dbText(value); return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text }
+    const cell = value => csvCell(dbText(value))
     download('stoa-' + thing + '-' + today() + '.csv', [cols.map(col => cell(col.label)).join(',')].concat(scope.map(row => cols.map(col => cell(dbValue(row, col.key))).join(','))).join('\n'), 'text/csv')
   }
   const emails = [...new Set(scope.map(row => String(row.email || '').trim()).filter(Boolean))]

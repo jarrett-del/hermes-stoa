@@ -332,7 +332,7 @@ function TriageView({ state, inspectId, setOpenId, openCall, onExit, setTab }) {
       ? h('div', { className: 'stoa-triage-zero' },
           h('div', { className: 'stoa-triage-zero-ico', 'aria-hidden': true }, '✓'),
           h('h2', { style: { margin: '0 0 6px', fontSize: 21, fontWeight: 700, letterSpacing: '-.02em' } }, 'Today is clear.'),
-          h('p', { className: 'stoa-sub', style: { margin: '0 0 18px', fontSize: 13.5 } },
+          h('p', { className: 'stoa-sub', style: { margin: '0 0 18px', fontSize: 13 } },
             cleared ? 'You cleared ' + plural(cleared, 'item', 'items') + ' in this triage session.' : 'Every approval and due step on this pipeline has been handled.'),
           h('div', { style: { display: 'inline-flex', gap: 8 } },
             h(Btn, { kind: 'primary', onClick: onExit }, 'Back to Briefing'),

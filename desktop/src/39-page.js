@@ -203,6 +203,9 @@ function Page() {
   // What is open on a page of its own: a record, a group or a company, in the order they were opened, so Back
   // goes to the one before. Empty: the tab's own list is on screen.
   const [stack, setStack] = useState([])
+  // The Directory (Accounts, Deals, People) and Pipeline > Table are the same table. Which of the two the person
+  // came by is kept, so one place is lit in the panel on the left and not both.
+  const [viaDirectory, setViaDirectory] = useState(false)
   const [inspect, setInspect] = useState(null) // { kind: 'record' | 'group' | 'company' | 'client' | 'person', id }
   const inspectId = inspect && inspect.kind === 'record' ? inspect.id : ''
   const setInspectId = id => setInspect(id ? { kind: 'record', id } : null)
@@ -366,7 +369,7 @@ function Page() {
   const jump = useRef(null)
   useEffect(() => (typeof SDK.onJump === 'function' ? SDK.onJump(hit => (jump.current ? jump.current(hit) : false)) : undefined), [])
   const setTab = (name, sub) => {
-    setStack([]); setInspectId(''); setAdding(false); $callMode.set('')
+    setStack([]); setInspectId(''); setAdding(false); $callMode.set(''); setViaDirectory(false)
     if (name !== 'today' || sub === 'activity' || name === 'activity') $triage.set(false)
     if (name === 'activity') { $todaySub.set('activity'); $tab.set('today'); return }
     if (name === 'database') { $view.set('table'); $tab.set('pipeline'); return }
@@ -402,7 +405,7 @@ function Page() {
   }
   const navGoRef = useRef(null)
   const goDirectory = thing => {
-    setStack([]); setInspectId(''); setAdding(false)
+    setStack([]); setInspectId(''); setAdding(false); setViaDirectory(true)
     if (DB_THINGS.some(p => p[0] === thing)) $db.set({ ...$db.get(), thing })
     $view.set('table')
     $tab.set('pipeline')
@@ -494,10 +497,11 @@ function Page() {
     subs: [{ id: 'summary', label: 'Summary' }, { id: 'reports', label: 'Reports' }]
   }]) : []
   const onTable = !stack.length && tab === 'pipeline' && activeSub === 'table'
+  const fromDirectory = onTable && viaDirectory
   const directory = qData ? [
-    { id: 'accounts', label: qPb.group_is_company ? cap(qPb.terms.groups) : 'Accounts', count: dbData ? (dbData.accounts || []).length : (qData.groups || []).length, active: onTable && dbState.thing === 'accounts' },
-    { id: 'deals', label: cap(qPb.terms.deals), count: dbData ? (dbData.deals || []).length : (qData.deals || []).length, active: onTable && dbState.thing === 'deals' },
-    { id: 'people', label: 'People', count: dbData ? (dbData.people || []).length : 0, active: onTable && dbState.thing === 'people' }
+    { id: 'accounts', label: qPb.group_is_company ? cap(qPb.terms.groups) : 'Accounts', count: dbData ? (dbData.accounts || []).length : (qData.groups || []).length, active: fromDirectory && dbState.thing === 'accounts' },
+    { id: 'deals', label: cap(qPb.terms.deals), count: dbData ? (dbData.deals || []).length : (qData.deals || []).length, active: fromDirectory && dbState.thing === 'deals' },
+    { id: 'people', label: 'People', count: dbData ? (dbData.people || []).length : 0, active: fromDirectory && dbState.thing === 'people' }
   ] : []
   const curScope = itemScope(qData)
   const curPipe = (qData && qData.pipeline) || 'main'
@@ -612,12 +616,12 @@ function Page() {
     toggleTriage,
     startCall
   }
-  const navSig = qData ? JSON.stringify({ deskTitle, headline, tab, activeSub, qWaiting, pillars, directory, shownViews: shownViews.map(v => ({ id: v.id, name: v.name, sub: v.sub, active: v.active })), shownPins, shownRecents, createLabels, triageOn, qTriageCount, activeDealNav, callModeId }) : ''
+  const navSig = qData ? JSON.stringify({ deskTitle, headline, tab, activeSub, fromDirectory, qWaiting, pillars, directory, shownViews: shownViews.map(v => ({ id: v.id, name: v.name, sub: v.sub, active: v.active })), shownPins, shownRecents, createLabels, triageOn, qTriageCount, activeDealNav, callModeId }) : ''
   useEffect(() => {
     if (!HOST_NAV) return undefined
     if (!qData) { SDK.onNavState(null); return () => SDK.onNavState(null) }
     SDK.onNavState({
-      deskTitle, headline, pillar: tab, sub: activeSub, waiting: qWaiting,
+      deskTitle, headline, pillar: fromDirectory ? '' : tab, sub: fromDirectory ? '' : activeSub, waiting: qWaiting,
       pillars, directory, views: shownViews, pins: shownPins, recents: shownRecents, createLabels,
       triageActive: Boolean(triageOn && tab === 'today' && todaySub === 'briefing'),
       triageCount: qTriageCount,

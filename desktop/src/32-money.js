@@ -403,7 +403,7 @@ function Cash({ state, openId, setOpenId, openClient }) {
             laterCount ? h('span', { className: 'stoa-sub' }, '· ' + moneyOrZero(laterWeighted, pb.currency) + ' unscheduled/later (' + laterCount + ')') : null),
           h('div', { className: 'stoa-tabs', role: 'group', 'aria-label': 'Forecast scenario' },
             [['conservative', 'Conservative'], ['base', 'Base'], ['upside', 'Optimistic']].map(item =>
-              h('button', { type: 'button', key: item[0], className: 'stoa-tab', style: { height: 24, padding: '0 10px', fontSize: 11.5 },
+              h('button', { type: 'button', key: item[0], className: 'stoa-tab', style: { height: 24, padding: '0 10px', fontSize: 11 },
                 'data-on': scenario === item[0] ? '1' : '0', 'aria-pressed': scenario === item[0], onClick: () => setScenario(item[0]) }, item[1])))),
         h('div', { className: 'stoa-fclegend' },
           h('div', { style: { display: 'flex', gap: 14, flexWrap: 'wrap' } },

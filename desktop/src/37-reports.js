@@ -9,12 +9,6 @@ const setRep = patch => {
   if (storage && ('period' in patch || 'compare' in patch)) storage.set('reports', { period: next.period, compare: next.compare })
 }
 const repQuery = rep => '?period=' + encodeURIComponent(rep.period) + '&compare=' + (rep.compare ? 1 : 0)
-// A cell that a spreadsheet would run as a formula is handed over as text.
-const csvCell = cell => {
-  let text = cell === null || cell === undefined ? '' : String(cell)
-  if (/^[=+\-@]/.test(text) && isNaN(Number(text))) text = "'" + text
-  return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
-}
 const csvText = (header, rows) => [header].concat(rows).map(row => row.map(csvCell).join(',')).join('\n') + '\n'
 const fileName = text => String(text || 'report').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'report'
 const reached = row => (row.parts || []).filter(part => part.k === 'won' || part.k === 'late').reduce((sum, part) => sum + part.count, 0)
@@ -359,8 +353,14 @@ function ReportsInsights({ state, data }) {
   const byId = new Map(cards.map(c => [c.id, c]))
   const winCard = byId.get('winrate'), timeCard = byId.get('time'), stagesCard = byId.get('stages'), hermesCard = byId.get('hermes')
 
-  // Six weeks of what closed, from the day each record was won or lost. What the open pipeline was worth in a past
-  // week is not drawn: it cannot be read off where records stand today, and a rebuilt line would be a guess.
+  // What the open pipeline came to at the end of each of the last weeks. The desk reads it off its ledger (every
+  // change to an amount, a stage or a record is kept there), so it is what was on the desk then, not a guess from
+  // where records stand today. A desk younger than two weeks has no line yet.
+  const history = Array.isArray(data.history) ? data.history : []
+  const pipeTrend = history.length >= 2 ? history.map(point => (hideFees ? point.open : point.value) || 0) : null
+  const pipeWeeks = history.length - 1
+  const pipeDelta = pipeTrend && pipeTrend[0] > 0 ? Math.round(((pipeTrend[pipeTrend.length - 1] - pipeTrend[0]) / pipeTrend[0]) * 100) : null
+  // Six weeks of what closed, from the day each record was won or lost.
   const nowMs = Date.now(), weekMs = 7 * 864e5
   const wonTrend = [], weeklyWin = []
   for (let w = 5; w >= 0; w--) {
@@ -439,7 +439,11 @@ function ReportsInsights({ state, data }) {
         h('div', { className: 'stoa-repstat-lbl' }, !hideFees ? 'Active Pipeline' : 'Open ' + cap(pb.terms.deals)),
         h('div', { className: 'stoa-repstat-val' }, !hideFees ? moneyOrZero(totals.open_value, pb.currency) : String(totals.open || 0)),
         h('div', { className: 'stoa-repstat-foot' },
-          h('span', { className: 'stoa-repstat-sub' }, plural(totals.open || 0, 'open ' + pb.terms.deal, 'open ' + pb.terms.deals)))),
+          pipeDelta !== null
+            ? h('span', { className: 'stoa-repstat-sub', 'data-tone': pipeDelta >= 0 ? 'good' : '', title: 'Against what was open ' + plural(pipeWeeks, 'week', 'weeks') + ' ago, from the desk\'s ledger' },
+                (pipeDelta >= 0 ? '+' : '') + pipeDelta + '% · ' + pipeWeeks + ' wk')
+            : h('span', { className: 'stoa-repstat-sub' }, plural(totals.open || 0, 'open ' + pb.terms.deal, 'open ' + pb.terms.deals)),
+          h(SparklineSvg, { points: pipeTrend, color: 'var(--stoa-accent)', invertGood: false }))),
       h('div', { className: 'stoa-repstat' },
         h('div', { className: 'stoa-repstat-lbl' }, !hideFees && cash ? 'Collected (Month)' : cap(pb.won.label)),
         h('div', { className: 'stoa-repstat-val' }, !hideFees && cash ? moneyOrZero(cash.strip.collected_month.value, pb.currency) : (!hideFees ? moneyOrZero(totals.won_value, pb.currency) : String(totals.won || 0))),

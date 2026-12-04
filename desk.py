@@ -666,6 +666,20 @@ class Desk:
             return st.once(rows, self.seats())
         return st.total(rows)
 
+    def pipeline_history(self, weeks: int = 6) -> list:
+        """What the open pipeline came to at the end of each of the last weeks, oldest first, the last being now:
+        ``[{at, open, value}]``. Read off the ledger (``store.as_they_stood``) and counted the way the desk counts
+        what is in play today. It starts when the desk's first record does, so a new desk has a short line or none."""
+        now = dt.datetime.now(dt.timezone.utc)
+        moments = [(now - dt.timedelta(weeks=back)).strftime("%Y-%m-%dT%H:%M:%SZ") for back in range(weeks, -1, -1)]
+        out = []
+        for moment, deals in zip(moments, self.store.as_they_stood(moments)):
+            if not deals and not out:
+                continue                                # before the desk had anything on it
+            open_then = [deal for deal in deals if deal["status"] == "open"]
+            out.append({"at": moment, "open": len(open_then), "value": 0.0 if self.store.no_fees else self.sum(open_then)})
+        return out
+
     def stage_sums(self, deals: Any) -> dict:
         """What some records come to, a stage at a time, as an amount by stage id. On a contingent recruiting pipeline
         an open search counts once, in the stage of its furthest-along candidate (one for each seat still to fill:
@@ -4214,7 +4228,7 @@ class Desk:
                 with partial.open("w", newline="", encoding="utf-8") as handle:
                     writer = csv.writer(handle)
                     writer.writerow(header)
-                    writer.writerows(rows)
+                    writer.writerows([st.spreadsheet_safe(cell) for cell in row] for row in rows)       # no cell is run as a formula
                 os.replace(partial, path)
             finally:
                 if partial.exists():

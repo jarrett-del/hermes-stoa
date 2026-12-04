@@ -10,7 +10,7 @@
 .stoa-billkind { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-md); background: var(--stoa-card-bg); color: var(--ui-text-primary); text-align: left; cursor: pointer; }
 .stoa-billkind[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); }
 .stoa-billkind b { font-weight: 600; }
-.stoa-billclear { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--ui-text-secondary); }
+.stoa-billclear { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; font-size: 12px; line-height: 1.45; color: var(--ui-text-secondary); }
 .stoa-prod { margin: 0 0 20px; padding-bottom: 14px; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-prodtable { width: 100%; border-collapse: collapse; font-size: 13px; }
 .stoa-prodtable th { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--ui-stroke-secondary); font: 600 11px var(--stoa-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); text-align: left; white-space: nowrap; }
@@ -19,7 +19,7 @@
 .stoa-prodtable td[data-tone="good"] { color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
 .stoa-prodtable td[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
 .stoa-prodtable td[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
-.stoa-prodtable small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ui-text-tertiary); }
+.stoa-prodtable small { display: block; margin-top: 2px; font-size: 11px; color: var(--ui-text-tertiary); }
 .stoa-prodname { padding: 0; border: 0; background: none; color: var(--ui-text-primary); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .stoa-prodname:hover:not(:disabled) { color: var(--stoa-accent-text); }
 .stoa-prodname:disabled { cursor: default; text-decoration: none; }

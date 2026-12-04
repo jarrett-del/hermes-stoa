@@ -584,12 +584,12 @@ function MapProof({ market, list, weights, sel, shown, facet, setFacet, onPick, 
       h('div', { className: 'sd-proof-controls' },
         reqs.length && onToggleCell ? h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'Proof matrix interaction mode' },
           [[false, 'Inspect'], [true, 'Edit proof']].map(([flag, lbl]) => h('button', {
-            key: lbl, type: 'button', className: 'stoa-tab', style: { height: 24, padding: '0 9px', fontSize: 11.5 },
+            key: lbl, type: 'button', className: 'stoa-tab', style: { height: 24, padding: '0 9px', fontSize: 11 },
             'data-on': editMode === flag ? '1' : '0', 'aria-pressed': editMode === flag, onClick: () => setEditMode(flag)
           }, lbl))) : null,
         h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'Proof table order' },
           [[false, 'Ranked'], [true, 'By segment']].map(([flag, lbl]) => h('button', {
-            key: lbl, type: 'button', className: 'stoa-tab', style: { height: 24, padding: '0 9px', fontSize: 11.5 },
+            key: lbl, type: 'button', className: 'stoa-tab', style: { height: 24, padding: '0 9px', fontSize: 11 },
             'data-on': groupSeg === flag ? '1' : '0', 'aria-pressed': groupSeg === flag, onClick: () => setGroupSeg(flag)
           }, lbl))))),
 
@@ -1187,7 +1187,7 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
             : pictureMode === 'landscape'
               ? h('div', null, h('span', null, 'Click to inspect · Shift-click to pick several'))
               : (mapSay.people ? null : h('div', null, h('span', null, 'Size by'), h('span', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'What a mark\'s size shows' }, MAP_SIZES.map(item => h('button', { type: 'button', key: item[0], className: 'stoa-tab',
-                style: { height: 22, padding: '0 8px', fontSize: 10.5 }, title: item[2], 'data-on': sizeBy === item[0] ? '1' : '0', 'aria-pressed': sizeBy === item[0], onClick: () => setSize(item[0]) }, item[1]))))))),
+                style: { height: 22, padding: '0 8px', fontSize: 11 }, title: item[2], 'data-on': sizeBy === item[0] ? '1' : '0', 'aria-pressed': sizeBy === item[0], onClick: () => setSize(item[0]) }, item[1]))))))),
       h('aside', { ref: rail, className: 'stoa-box stoa-mapside', 'aria-live': 'polite' }, side),
       h('div', { className: 'stoa-mapb' },
         h('div', { className: 'stoa-mapcols' },

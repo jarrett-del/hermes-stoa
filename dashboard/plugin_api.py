@@ -818,6 +818,7 @@ def reports(period: str = "", compare: int = 1) -> dict:
     d = desk()
     out = dict(d.reports.dashboard(period, bool(compare)))
     out["rhythm"] = _reports_rhythm(d)
+    out["history"] = d.pipeline_history()        # the open pipeline at the end of each of the last six weeks, from the ledger
     return out
 
 
@@ -1034,7 +1035,8 @@ def _export(group: str, share: bool = False) -> dict:
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(header)
-    writer.writerows(rows)
+    safe = _mod("store").spreadsheet_safe
+    writer.writerows([safe(cell) for cell in row] for row in rows)        # no cell is run as a formula when the file is opened
     name = (_mod("store").slugify(label)[:60] if label else "stoa") + ("-to-share" if share else "")
     return {"filename": "%s-%s.csv" % (name, time.strftime("%Y%m%d")), "csv": out.getvalue(), "rows": len(rows), "only": label, "share": share}
 

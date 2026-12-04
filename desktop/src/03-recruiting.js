@@ -229,8 +229,8 @@ function DossierRequirements({ c, market, pipe, onVerifyCell, title }) {
             ? h('form', { className: 'sd-req-evform', onSubmit: ev => { ev.preventDefault(); updateReq(label, noteVal.trim() ? noteVal.trim() : (shown ? true : false), 'Evidence updated.') } },
               h('input', { className: 'stoa-field', autoFocus: true, maxLength: 240, value: noteVal, placeholder: 'Evidence quote or note (leave empty to clear)',
                 onChange: ev => setNoteVal(ev.target.value), onKeyDown: ev => { if (ev.key === 'Escape') setNoteFor('') } }),
-              h('button', { type: 'submit', className: 'stoa-btn', style: { height: 26, padding: '0 8px', fontSize: 11.5 }, disabled: busy }, 'Save'),
-              h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', style: { height: 26, padding: '0 7px', fontSize: 11.5 }, onClick: () => setNoteFor('') }, 'Cancel'))
+              h('button', { type: 'submit', className: 'stoa-btn', style: { height: 26, padding: '0 8px', fontSize: 11 }, disabled: busy }, 'Save'),
+              h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', style: { height: 26, padding: '0 7px', fontSize: 11 }, onClick: () => setNoteFor('') }, 'Cancel'))
             : h('span', { className: 'stoa-sub', style: { display: 'block' } },
               shown ? (evidence || 'Shown; source on map') : (checked ? 'No evidence found' : 'Not checked yet')),
           !editingNote ? h('div', { className: 'sd-req-acts' },
