@@ -5983,7 +5983,7 @@ function CreateModal({ state, openRecord, openGroup }) {
     const body = {}
     for (const key of Object.keys(dv)) {
       const val = String(dv[key] || '').trim()
-      if (val) body[key] = key === 'value' ? Number(val) || 0 : val
+      if (val) body[key] = val       // the amount goes as it was typed ("12,000", "$75k"): the desk reads it, as it does everywhere else
     }
     if (pb.group_is_company && body.group && !body.company) body.company = body.group
     if (pb.group_is_company && body.company && !body.group) body.group = body.company
