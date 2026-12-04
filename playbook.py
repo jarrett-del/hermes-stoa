@@ -7,6 +7,7 @@ directory and win over a built-in of the same name.
 """
 from __future__ import annotations
 
+import copy
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -331,6 +332,22 @@ def validate(data: Any) -> dict:
     return out
 
 
+_PARSED: dict = {}      # a playbook file's path -> (what the file was when it was read, the playbook it made)
+
+
+def _parsed(path: Path, origin: str) -> Playbook:
+    """The playbook a file makes, read and checked once for as long as the file stays as it is. The desk asks for its
+    playbook many times in one request (once for every group it adds up), and reading the YAML each time was most of
+    what a large desk waited for. Each caller is handed a copy of its own, so nothing one of them changes reaches another."""
+    stat = path.stat()
+    seen = (stat.st_mtime_ns, stat.st_size, origin)
+    kept = _PARSED.get(str(path))
+    if kept is None or kept[0] != seen:
+        kept = (seen, Playbook(_load_yaml(path.read_text(encoding="utf-8")), origin))
+        _PARSED[str(path)] = kept
+    return copy.deepcopy(kept[1])
+
+
 class Library:
     """Built-in playbooks plus the ones saved under ``<plugin data>/playbooks``."""
 
@@ -365,7 +382,7 @@ class Library:
         if entry is None:
             raise PlaybookError("no playbook named %r (have: %s)" % (name, ", ".join(self.names())))
         origin, path = entry
-        return Playbook(_load_yaml(path.read_text(encoding="utf-8")), origin)
+        return _parsed(path, origin)
 
     def load_or_default(self, name: str) -> Playbook:
         try:
@@ -391,5 +408,7 @@ class Library:
             raise PlaybookError("not valid YAML: %s" % str(exc).split("\n\nTo suppress")[0][:400])
         playbook = Playbook(data, "custom")
         self.user_dir.mkdir(parents=True, exist_ok=True)
-        (self.user_dir / (playbook.name + ".yaml")).write_text(text.rstrip() + "\n", encoding="utf-8")
+        path = self.user_dir / (playbook.name + ".yaml")
+        path.write_text(text.rstrip() + "\n", encoding="utf-8")
+        _PARSED.pop(str(path), None)       # a save in the same instant, at the same length, is still a new file
         return playbook

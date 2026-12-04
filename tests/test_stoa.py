@@ -140,6 +140,29 @@ class PlaybookTests(unittest.TestCase):
             with self.assertRaises(PlaybookError):
                 library.save("name: [unclosed")
 
+    def test_a_playbook_file_is_read_once_until_it_changes(self):
+        """The desk asks for its playbook once for every group it adds up, so the file is parsed once and kept; a
+        save, or an edit by hand, is seen on the next load, and no caller can change what the next one is handed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Library(Path(tmp))
+            text = "name: dental\ntitle: Dental supply desk\nstages:\n  - {id: lead, label: Lead}\n  - {id: trial, label: Trial order}\n"
+            library.save(text)
+            with mock.patch("stoa.playbook._load_yaml", wraps=sys.modules["stoa.playbook"]._load_yaml) as read:
+                first = Library(Path(tmp)).load("dental")
+                again = Library(Path(tmp)).load("dental")               # another Library, as the desk makes one each time
+                self.assertEqual(read.call_count, 1)
+            self.assertEqual(again.title, "Dental supply desk")
+            first.stages.append({"id": "made-up", "label": "Made up"})     # one caller's copy is its own
+            first.terms["deal"] = "patient"
+            fresh = library.load("dental")
+            self.assertEqual([s["id"] for s in fresh.stages], ["lead", "trial"])
+            self.assertEqual(fresh.terms["deal"], "deal")
+            library.save(text.replace("Dental supply desk", "Dental desk"))  # a save is seen at once
+            self.assertEqual(library.load("dental").title, "Dental desk")
+            path = Path(tmp) / "dental.yaml"                                 # and so is an edit by hand
+            path.write_text(path.read_text(encoding="utf-8").replace("Trial order", "First trial order"), encoding="utf-8")
+            self.assertEqual(library.load("dental").stages[1]["label"], "First trial order")
+
 
 class DeskTests(unittest.TestCase):
     def setUp(self):
