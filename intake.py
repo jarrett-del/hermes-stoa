@@ -90,6 +90,18 @@ def _evidence(value: Any) -> list:
     return out[:4]
 
 
+def _bullets(value: Any) -> list[str]:
+    """Up to six concise supporting facts attached to a proposal."""
+    if isinstance(value, str):
+        value = [value]
+    out: list[str] = []
+    for item in value if isinstance(value, list) else []:
+        text = _text(item, 200)
+        if text:
+            out.append(text)
+    return out[:6]
+
+
 def _person(value: Any) -> dict:
     """Someone a row would add to a record: ``{name, email, title, role}`` ({} when there is no name)."""
     if not isinstance(value, dict) or not _text(value.get("name"), 120):
@@ -398,7 +410,7 @@ class Intake:
             "canonical_fields": canonical,
         }
 
-    def _clean(self, raw: Any, playbook, mapping: Optional[dict] = None) -> tuple:
+    def _clean(self, raw: Any, playbook, mapping: Optional[dict] = None, origin: str = "list") -> tuple:
         """One row as the desk's own fields: ``(row, warnings, ignored column names)``."""
         aliases = dict(ALIASES)
         for term, key in (("group", "grp"), ("deal", "name"), ("value", "value"), ("owner", "owner"), ("company", "company")):
@@ -410,6 +422,9 @@ class Intake:
         warnings, ignored = [], []
         raw = raw if isinstance(raw, dict) else {}
         row["evidence"] = _evidence(raw.get("evidence"))
+        row["bullets"] = _bullets(raw.get("bullets"))
+        if origin == "proposal":
+            row["draft"] = _text(raw.get("draft"), 2000)
         row["case"] = _text(raw.get("why") or raw.get("because"), 300)
         row["person"] = _person(raw.get("person"))
         row["lost_reason"] = "" if "lost_reason" in mapped else playbook.reason(_text(raw.get("lost_reason"), 200))
@@ -424,7 +439,9 @@ class Intake:
         first = last = status_fallback = ""
         kept: list = []         # columns the desk has no place for: kept as a note on a new record, not dropped
         for column, value in raw.items():
-            if column is None or column in ("fields", "evidence", "why", "because", "invoice", "payment"):
+            if column is None or column in ("fields", "evidence", "why", "because", "invoice", "payment", "bullets"):
+                continue
+            if origin == "proposal" and column == "draft":
                 continue
             if column == "person" and isinstance(value, dict):
                 continue
@@ -676,11 +693,12 @@ class Intake:
                  for row in intake["rows"] if row.get("hash") and row.get("kind") in APPLICABLE and not row.get("done")} if origin == "proposal" else set()
         plan, ignored, seen = [], set(), {}
         for number, raw in enumerate(rows, start=1):
-            row, warnings, extra = self._clean(raw, playbook, mapping=mapping)
+            row, warnings, extra = self._clean(raw, playbook, mapping=mapping, origin=origin)
             ignored.update(extra)
             entry = {"n": number, "name": row["name"], "company": _text(row.get("company")), "group": _text(row.get("grp")),
                      "stage": row["stage"], "row": row, "warnings": warnings, "changes": [], "why": "", "deal": "",
-                     "evidence": row.pop("evidence"), "case": row.pop("case")}
+                     "evidence": row.pop("evidence"), "case": row.pop("case"),
+                     "bullets": row.pop("bullets", []), "draft": row.pop("draft", "")}
             plan.append(entry)
             if not row["name"] and row.get("record"):
                 known = self.store.get(str(row["record"]))
@@ -797,7 +815,8 @@ class Intake:
                 "stage": playbook.label(row["stage"] or playbook.first_stage()) if row["kind"] == "new" else "",
                 "changes": [{"field": c["field"], "from": c["from"], "to": c["to"]} for c in row["changes"]],
                 "why": row["why"], "warnings": row["warnings"], "deal": row["deal"], "applied": bool(row.get("applied")),
-                "done": row.get("done") or "", "case": row.get("case") or "", "evidence": row.get("evidence") or []}
+                "done": row.get("done") or "", "case": row.get("case") or "", "evidence": row.get("evidence") or [],
+                "bullets": row.get("bullets") or [], "draft": row.get("draft") or ""}
 
     def waiting(self) -> list:
         self.settle()

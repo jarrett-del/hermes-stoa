@@ -60,15 +60,78 @@ const STATE = ['stoa', 'state']
 const InPipe = createContext(null)
 const inPipe = pipe => (pipe ? { pipeline: pipe } : {})
 const refresh = () => queryClient.invalidateQueries({ queryKey: ['stoa'] })
-const $tab = atom('today') // the page's tab: today | pipeline | database | cash | market | reports | activity | setup
+const $tab = atom('today') // the page's pillar: today | pipeline | market | cash | reports | setup (legacy aliases: database, activity)
+const $todaySub = atom('briefing') // Today sub-view: briefing | activity
+const $cashSub = atom('overview') // Cash sub-view: overview | delivery | invoices
+const $activeDeal = atom(null) // deal currently inspected in drawer or open full-page: { id, name, company, stage_label }
+const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
+const $recents = atom([]) // recently viewed records/accounts/companies/clients
+const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
+const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
+const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
+const $callDrafts = new Map() // dealId -> persisted in-progress call scratchpad & wrap-up state
+const $savedViews = atom([]) // custom 1-click Board/Velocity views pinned in the sidebar
+const $boardPicked = atom([]) // multi-selected deal IDs on Pipeline -> Board
+const $ribbonMode = atom('value') // Live Pipeline Ribbon sizing metric: value | count | weighted
+const $ribbonConv = atom(false) // Optional inline stage-to-stage conversion drawer on Pipeline -> Board
+const ROLE_PRESETS = ['Economic Buyer', 'Champion', 'Technical Evaluator', 'Finance / Legal', 'Exec Sponsor', 'Blocker']
+function roleInfo(text) {
+  const raw = String(text || '').trim()
+  if (!raw) return null
+  const low = raw.toLowerCase()
+  if (/block|skeptic|detract|competitor/.test(low)) return { kind: 'blocker', short: 'Blocker' }
+  if (/budget|sign|economic|approv|cfo|decision|auth/.test(low)) return { kind: 'buyer', short: 'Economic Buyer' }
+  if (/champion|advocate|internal|sponsor|exec/.test(low)) return { kind: 'champion', short: 'Champion' }
+  if (/tech|eval|architect|security|infosec|\bit\b|eng|cto/.test(low)) return { kind: 'evaluator', short: 'Evaluator' }
+  if (/procure|legal|finance|counsel|purchas|vendor/.test(low)) return { kind: 'finance', short: 'Finance / Legal' }
+  return { kind: 'other', short: raw }
+}
+const plusDaysIso = days => {
+  const d = new Date(Date.now() + days * 864e5)
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+}
+const itemScope = state => (state && state.tour && state.tour.example ? 'tour:' + state.tour.example : 'own')
+const makeItemKey = (scope, pipe, kind, id) => [scope || 'own', pipe || 'main', kind, id].join(':')
+function togglePinItem(entry) {
+  if (!entry || !entry.id) return
+  const list = $pins.get()
+  const exists = list.some(x => x.key === entry.key)
+  const next = exists ? list.filter(x => x.key !== entry.key) : [entry, ...list].slice(0, 16)
+  $pins.set(next)
+  if (storage) storage.set('pins', next)
+}
+function unpinByKey(key) {
+  const next = $pins.get().filter(x => x.key !== key)
+  $pins.set(next)
+  if (storage) storage.set('pins', next)
+}
+function removeBoardView(id) {
+  const next = $savedViews.get().filter(v => v && v.id !== id)
+  $savedViews.set(next)
+  if (storage) storage.set('savedViews', next)
+}
+function pushRecentItem(entry) {
+  if (!entry || !entry.id) return
+  const list = $recents.get()
+  const next = [entry, ...list.filter(x => x.key !== entry.key)].slice(0, 12)
+  $recents.set(next)
+  if (storage) storage.set('recents', next)
+}
 const $draft = atom('') // words put in the dock for the person to finish and send
 let onPage = false // the Stoa page is what is on screen: a click that calls for writing goes to its dock
 const $onPage = atom(false) // the same, for the pane to watch: beside the open desk it shows other things
 const deskShowing = () => onPage && (typeof SDK.isDeskVisible === 'function' ? SDK.isDeskVisible() : true)
 const $want = atom('') // a record picked in the pane while the desk is open: the page opens it
-const $view = atom('board') // the pipeline tab: board | companies | groups
+const $view = atom('board') // Pipeline sub-view: board | velocity | table | clients | groups | companies
 const $pipe = atom('') // which pipeline the page is showing ('' = the first): an id from state.pipelines
 const $last = atom(null) // what was just done, while it can be taken back: { deal, name, text, op }
+const $find = atom(0) // when the caret was last asked into the search box: "/" on the page, or the app's own palette
+const $mapPick = atom(null) // someone on a map to pick out once that map is showing: { market, id, at }
+// Where the app the page is in has a search box of its own (SDK.openSearch), the page draws none and "/" opens that one.
+const HOST_SEARCH = typeof SDK.openSearch === 'function'
+const HOST_TOUR = typeof SDK.onTour === 'function'
+const HOST_NAV = typeof SDK.onNavState === 'function'
+const openSearch = () => (HOST_SEARCH ? SDK.openSearch() : $find.set(Date.now()))
 let lastTimer = 0
 
 /** Offer to take back what was just done. The offer goes away by itself. */
@@ -113,6 +176,12 @@ function money(value, currency) {
   const sign = SYMBOL[currency] ?? ''
   const text = value >= 1e6 ? (value / 1e6).toFixed(1) + 'M' : value >= 1e4 ? Math.round(value / 1e3) + 'k' : Math.round(value).toLocaleString()
   return sign ? sign + text : text + ' ' + (currency || '')
+}
+
+function moneyOrZero(value, currency) {
+  if (value) return money(value, currency)
+  const sign = SYMBOL[currency] ?? ''
+  return sign ? sign + '0' : (currency ? '0 ' + currency : '0')
 }
 
 function today() {
@@ -351,6 +420,7 @@ const PRIME_MAPS = 'This conversation is the Stoa page\'s research on market map
 // company that is open), so a message typed on the desk carries it and "this" means something to the agent.
 let seen = null
 const TAB_WORDS = { today: 'Today', market: 'GTM', pipeline: 'Pipeline', reports: 'Dashboard', database: 'Data', activity: 'Log', cash: 'Production', setup: 'Setup' }
+const marketTabLabel = shape => (shape === 'roles' ? 'Sourcing' : 'GTM')
 function onScreen() {
   if (!seen) return ''
   const page = seen, bits = ['the ' + (TAB_WORDS[page.tab] || page.tab) + ' tab']
@@ -359,6 +429,7 @@ function onScreen() {
   if (page.tab === 'market') bits.push(...gtmLooking(page.market))
   else if (pipe) bits.push('the pipeline showing is “' + pipe + '”')
   if (page.open && page.paged) bits.push('the ' + page.open.kind + ' open is “' + (page.record || page.open.id) + '”' + (page.open.kind === 'record' ? ' (id ' + page.open.id + ')' : ''))
+  else if (page.inspected) bits.push('the record open is “' + (page.inspectedName || page.inspected) + '” (id ' + page.inspected + ')')
   return bits.join('; ')
 }
 
@@ -757,34 +828,202 @@ function MapSearch({ market }) {
     now ? h('span', { className: 'stoa-sub' }, now.client ? 'for ' + now.client : 'no client on it yet') : null)
 }
 
+/** Interactive requirement list in the target dossier: 1-click verify/unverify toggle + inline note editing + rescoring. */
+function DossierRequirements({ c, market, pipe, onVerifyCell, title }) {
+  const [busyKey, setBusyKey] = useState('')
+  const [noteFor, setNoteFor] = useState('')
+  const [noteVal, setNoteVal] = useState('')
+  useEffect(() => { setNoteFor(''); setBusyKey('') }, [c.id])
+  const existing = new Map((c.requirements || []).map(req => [req.label, req]))
+  const allLabels = []
+  const seen = new Set()
+  for (const label of (market.requirements || (market.rates || []).map(r => r.label) || [])) {
+    if (!seen.has(label)) { seen.add(label); allLabels.push(label) }
+  }
+  for (const req of (c.requirements || [])) {
+    if (!seen.has(req.label)) { seen.add(req.label); allLabels.push(req.label) }
+  }
+  if (!allLabels.length) return null
+
+  const updateReq = async (label, value, okMsg) => {
+    setBusyKey(label)
+    try {
+      const res = await rest('/target/' + encodeURIComponent(c.id) + '/edit', { method: 'POST', body: { requirements: { [label]: value } }, ...inPipe(pipe) })
+      if (res && res.ok === false) throw new Error(res.error || 'Not updated')
+      refresh(); setNoteFor('')
+      if (okMsg) host.notify({ kind: 'success', message: okMsg })
+    } catch (error) { host.notifyError(error, 'Not saved') }
+    setBusyKey('')
+  }
+
+  return [
+    h('div', { key: 'h', className: 'stoa-sechead', style: { padding: '0 0 6px' } }, h('span', { className: 'stoa-eyebrow' }, title)),
+    ...allLabels.map(label => {
+      const req = existing.get(label)
+      const shown = Boolean(req && req.shown)
+      const checked = Boolean(req)
+      const evidence = (req && req.evidence) || ''
+      const editingNote = noteFor === label
+      const busy = busyKey === label
+      return h('div', { key: label, className: 'stoa-mapreq', 'data-on': shown ? '1' : '0' },
+        h('button', {
+          type: 'button',
+          className: 'sd-req-badge sd-req-toggle',
+          disabled: busy,
+          'aria-pressed': shown,
+          title: shown ? 'Click to mark not shown & rescore' : 'Click to mark verified & rescore',
+          'aria-label': label + ': ' + (shown ? 'Verified — click to unverify' : 'Not shown — click to verify'),
+          onClick: () => updateReq(label, shown ? false : (evidence || true))
+        }, shown ? '✓' : checked ? '—' : '·'),
+        h('span', null,
+          h('b', null, label),
+          editingNote
+            ? h('form', { className: 'sd-req-evform', onSubmit: ev => { ev.preventDefault(); updateReq(label, noteVal.trim() ? noteVal.trim() : (shown ? true : false), 'Evidence updated.') } },
+              h('input', { className: 'stoa-field', autoFocus: true, maxLength: 240, value: noteVal, placeholder: 'Evidence quote or note (leave empty to clear)',
+                onChange: ev => setNoteVal(ev.target.value), onKeyDown: ev => { if (ev.key === 'Escape') setNoteFor('') } }),
+              h('button', { type: 'submit', className: 'stoa-btn', style: { height: 26, padding: '0 8px', fontSize: 11.5 }, disabled: busy }, 'Save'),
+              h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', style: { height: 26, padding: '0 7px', fontSize: 11.5 }, onClick: () => setNoteFor('') }, 'Cancel'))
+            : h('span', { className: 'stoa-sub', style: { display: 'block' } },
+              shown ? (evidence || 'Shown; source on map') : (checked ? 'No evidence found' : 'Not checked yet')),
+          !editingNote ? h('div', { className: 'sd-req-acts' },
+            h('button', { type: 'button', className: 'sd-req-verify', 'data-quiet': '1',
+              onClick: () => { setNoteFor(label); setNoteVal(evidence) } }, evidence ? 'Edit note' : '+ Evidence'),
+            !shown && onVerifyCell ? h('button', { type: 'button', className: 'sd-req-verify', onClick: () => onVerifyCell(c, label) }, 'Ask Stoa to verify') : null) : null))
+    })
+  ]
+}
+
+/** Inline dossier editor for any company or candidate on the map: modifies facts directly and triggers instant rescore. */
+function TargetEditForm({ c, market, shape, who, pipe, peopleMap, onDone }) {
+  const segList = []
+  const seenSeg = new Set()
+  for (const s of (market.defined_segments || market.segments || [])) {
+    if (s.name && !seenSeg.has(s.name)) { seenSeg.add(s.name); segList.push(s.name) }
+  }
+  if (c.segment && !seenSeg.has(c.segment)) segList.push(c.segment)
+
+  const [v, setV] = useState({
+    company: c.company || '',
+    segment: c.segment || segList[0] || '',
+    fitVal: c.fit_set ? String(c.fit || 3) : 'auto',
+    size: c.size || '',
+    uses: c.uses || '',
+    domain: c.domain || '',
+    location: c.location || '',
+    buyerName: (c.buyer && c.buyer.name) || '',
+    buyerTitle: (c.buyer && c.buyer.title) || '',
+    why: c.why || '',
+    signal: c.signal || '',
+    signal_date: c.signal_date || '',
+    source: c.source || ''
+  })
+  const [busy, setBusy] = useState(false)
+  const set = key => ev => setV(now => ({ ...now, [key]: ev.target.value }))
+  const field = (labelText, key, opts = {}) => h('label', { 'data-wide': opts.wide ? '1' : '0' },
+    h('small', { className: 'stoa-eyebrow' }, labelText),
+    opts.area
+      ? h('textarea', { className: 'stoa-field sd-m-area', rows: 2, value: v[key], placeholder: opts.placeholder || '', onChange: set(key) })
+      : h('input', { className: 'stoa-field', type: opts.type || 'text', value: v[key], placeholder: opts.placeholder || '', onChange: set(key) }))
+
+  const submit = async ev => {
+    ev.preventDefault()
+    if (!v.company.trim()) return
+    setBusy(true)
+    const body = {
+      company: v.company.trim(),
+      segment: v.segment,
+      size: v.size.trim(),
+      uses: v.uses.trim(),
+      location: v.location.trim(),
+      why: v.why.trim(),
+      signal: v.signal.trim(),
+      signal_date: v.signal.trim() ? v.signal_date : '',
+      source: v.source.trim(),
+      ...(v.fitVal === 'auto' ? { fit_mode: 'auto' } : { fit: Number(v.fitVal) })
+    }
+    if (!peopleMap) {
+      body.domain = v.domain.trim()
+      body.buyer = { name: v.buyerName.trim(), title: v.buyerTitle.trim() }
+    }
+    try {
+      const res = await rest('/target/' + encodeURIComponent(c.id) + '/edit', { method: 'POST', body, ...inPipe(pipe) })
+      if (res && res.ok === false) throw new Error(res.error || 'Not saved')
+      refresh()
+      host.notify({ kind: 'success', message: 'Saved & rescored ' + v.company.trim() + '.' })
+      onDone()
+    } catch (error) { host.notifyError(error, 'Not saved') }
+    setBusy(false)
+  }
+
+  return h('form', { className: 'stoa-form sd-target-edit', onSubmit: submit },
+    field(peopleMap ? 'Candidate name' : 'Company', 'company', { wide: true }),
+    h('label', null,
+      h('small', { className: 'stoa-eyebrow' }, peopleMap ? 'Pool' : 'Segment'),
+      h('select', { className: 'stoa-field', value: v.segment, onChange: set('segment') },
+        segList.map(name => h('option', { key: name, value: name }, name)))),
+    h('label', null,
+      h('small', { className: 'stoa-eyebrow' }, 'Fit & scoring'),
+      h('select', { className: 'stoa-field', value: v.fitVal, onChange: set('fitVal') },
+        h('option', { value: 'auto' }, 'Auto from brief'),
+        h('option', { value: '5' }, '5 · Strong (100)'),
+        h('option', { value: '4' }, '4 · Good (80)'),
+        h('option', { value: '3' }, '3 · Okay (60)'),
+        h('option', { value: '2' }, '2 · Weak (40)'),
+        h('option', { value: '1' }, '1 · Poor (20)'))),
+    field(peopleMap ? 'Title' : 'Headcount / size', 'size', { placeholder: peopleMap ? 'VP Operations' : '150 people' }),
+    field(peopleMap ? 'Works at' : (shape === 'roles' ? 'Works with' : 'Uses today'), 'uses', { placeholder: peopleMap ? 'Current company' : 'Spreadsheets, Cvent…' }),
+    !peopleMap ? field('Website domain', 'domain', { placeholder: 'company.com' }) : null,
+    field('Location', 'location', { placeholder: 'City, State' }),
+    !peopleMap ? field((who && who.Cap ? who.Cap : 'Buyer') + ' name', 'buyerName') : null,
+    !peopleMap ? field((who && who.Cap ? who.Cap : 'Buyer') + ' title', 'buyerTitle') : null,
+    field(peopleMap ? 'Why they fit the role' : 'Why they fit', 'why', { wide: true, area: true }),
+    field(peopleMap ? 'Reason to move' : 'Buying signal', 'signal', { wide: true, placeholder: 'Hiring compliance team, Series B…' }),
+    field('Signal date', 'signal_date', { type: 'date' }),
+    field('Source', 'source', { placeholder: 'https://… or note' }),
+    h('div', { className: 'stoa-btns', style: { gridColumn: '1 / -1', marginTop: 4 } },
+      h(Btn, { type: 'submit', kind: 'primary', disabled: busy || !v.company.trim() }, busy ? 'Saving…' : 'Save & rescore'),
+      h(Btn, { kind: 'quiet', onClick: onDone }, 'Cancel')))
+}
+
 /** The panel beside a candidate map for the one candidate picked. The panel for a company offers to look up a buyer
     there (a paid lookup, which on a person's name finds nothing and costs a credit) and has no place for a title or
     an employer. `actions` are the map's own buttons for the row. */
-function MapPerson({ c, market, busy, actions, open, move, close }) {
+function MapPerson({ c, market, pipe, busy, actions, open, move, close, onVerifyCell, onResetFit }) {
+  const [editing, setEditing] = useState(false)
+  useEffect(() => { setEditing(false) }, [c.id])
   const fact = (label, value, link) => (value ? h('div', { key: label, style: { gridColumn: '1 / -1' } }, h('small', { className: 'stoa-eyebrow' }, label),
     link ? h('a', { className: 'stoa-alink', href: value, target: '_blank', rel: 'noreferrer', style: { display: 'block', overflowWrap: 'anywhere' } }, bareLink(value))
       : h('span', { style: { overflowWrap: 'anywhere' } }, value)) : null)
   const head = text => h('div', { className: 'stoa-sechead', style: { padding: '0 0 6px' } }, h('span', { className: 'stoa-eyebrow' }, text))
   return h('div', { className: 'stoa-mapperson' },
-    h('div', { className: 'stoa-eyebrow' }, c.segment + (c.also ? ' · also fits ' + c.also : '')),
+    h('div', { className: 'sd-dossier-head' },
+      h('div', { className: 'stoa-eyebrow' }, c.segment + (c.also ? ' · also fits ' + c.also : '')),
+      h('button', { type: 'button', className: 'sd-dossier-editbtn', onClick: () => setEditing(!editing) }, editing ? 'Done' : 'Edit')),
     h('div', { className: 'stoa-maph' }, c.company),
-    h('div', { className: 'stoa-sub' }, [c.size, c.uses ? 'at ' + c.uses : ''].filter(Boolean).join(' ') || 'Title and employer not known'),
-    c.location ? h('div', { className: 'stoa-sub' }, c.location) : null,
-    h('div', { className: 'stoa-chips' },
-      c.status === 'tracked' ? h(Chip, { tone: 'good' }, 'in your pipeline') : c.fresh ? h(Chip, { tone: 'warn' }, 'new') : h(Chip, null, 'on the map'),
-      c.signal ? h(Chip, { tone: 'warn', wrap: true }, c.signal) : null,
-      c.signal ? h('span', { className: 'stoa-sub' }, agoWords(c.days) || 'no date on it') : null),
-    h('div', { className: 'stoa-mapscore' }, h('span', { className: 'stoa-eyebrow' }, c.weighed ? 'Fit for the role, by your weights' : 'Fit for the role'), h('b', null, c.score), h(Fit, { value: squaresOf(c.score) })),
-    c.why ? h('p', { style: { margin: '10px 0' } }, c.why) : null,
-    h('div', { className: 'stoa-btns' }, open ? h(Btn, { kind: 'primary', onClick: open }, 'Open the record') : null, actions),
-    (c.requirements || []).length ? [head('Against the role'), c.requirements.map(req => h('div', { key: req.label, className: 'stoa-mapreq', 'data-on': req.shown ? '1' : '0' },
-      h('span', null, req.shown ? '[x]' : '[ ]'), h('span', null, h('b', null, req.label), h('span', { className: 'stoa-sub', style: { display: 'block' } }, req.shown ? (req.evidence || 'Shown; the source is on the map') : 'No evidence found'))))] : null,
-    head('About them'),
-    h('div', { className: 'stoa-facts', style: { marginTop: 0, paddingTop: 0, borderTop: 0 } },
-      fact('Title', c.size || 'Not known'), fact('Works at', c.uses || 'Not known'), fact('Based', c.location),
-      /^https?:\/\//.test(c.source || '') ? fact('Found on', c.source, true) : fact('Found on', c.source)),
-    c.status !== 'tracked' && market.segments.length > 1 ? [head('Adjust'), h('select', { key: 'move', className: 'stoa-select', value: c.segment, disabled: busy, 'aria-label': 'Move to another pool',
-      onChange: event => move(event.target.value) }, market.segments.map(segment => h('option', { key: segment.name, value: segment.name }, (segment.name === c.segment ? 'In ' : 'Move to ') + segment.name)))] : null,
+    editing
+      ? h(TargetEditForm, { c, market, shape: 'roles', who: null, pipe, peopleMap: true, onDone: () => setEditing(false) })
+      : [
+        h('div', { key: 'sub1', className: 'stoa-sub' }, [c.size, c.uses ? 'at ' + c.uses : ''].filter(Boolean).join(' ') || 'Title and employer not known'),
+        c.location ? h('div', { key: 'loc', className: 'stoa-sub' }, c.location) : null,
+        h('div', { key: 'chips', className: 'stoa-chips' },
+          c.status === 'tracked' ? h(Chip, { tone: 'good' }, 'in your pipeline') : c.fresh ? h(Chip, { tone: 'warn' }, 'new') : h(Chip, null, 'on the map'),
+          c.signal ? h(Chip, { tone: 'warn', wrap: true }, c.signal) : null,
+          c.signal ? h('span', { className: 'stoa-sub' }, agoWords(c.days) || 'no date on it') : null),
+        h('div', { key: 'score', className: 'stoa-mapscore' },
+          h('div', { className: 'sd-dossier-fitline' },
+            h('span', { className: 'stoa-eyebrow' }, c.weighed ? 'Fit, by your weights' : c.fit_set ? 'Fit, pinned by hand' : 'Fit for the role'),
+            c.fit_set && !c.weighed && onResetFit ? h('button', { type: 'button', className: 'sd-req-verify', onClick: onResetFit }, 'Reset to auto') : null),
+          h('b', null, c.score), h(Fit, { value: squaresOf(c.score) })),
+        c.why ? h('p', { key: 'why', style: { margin: '10px 0' } }, c.why) : null,
+        h('div', { key: 'acts', className: 'stoa-btns' }, open ? h(Btn, { kind: 'primary', onClick: open }, 'Open the record') : null, actions),
+        h(DossierRequirements, { key: 'reqs', c, market, pipe, onVerifyCell, title: 'Against the role' }),
+        h('div', { key: 'fh', className: 'stoa-sechead', style: { padding: '0 0 6px' } }, h('span', { className: 'stoa-eyebrow' }, 'About them')),
+        h('div', { key: 'facts', className: 'stoa-facts', style: { marginTop: 0, paddingTop: 0, borderTop: 0 } },
+          fact('Title', c.size || 'Not known'), fact('Works at', c.uses || 'Not known'), fact('Based', c.location),
+          /^https?:\/\//.test(c.source || '') ? fact('Found on', c.source, true) : fact('Found on', c.source)),
+        c.status !== 'tracked' && market.segments.length > 1 ? [head('Adjust'), h('select', { key: 'move', className: 'stoa-select', value: c.segment, disabled: busy, 'aria-label': 'Move to another pool',
+          onChange: event => move(event.target.value) }, market.segments.map(segment => h('option', { key: segment.name, value: segment.name }, (segment.name === c.segment ? 'In ' : 'Move to ') + segment.name)))] : null
+      ],
     h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'quiet', onClick: close }, 'Close')))
 }
 
@@ -1301,7 +1540,7 @@ function MapLegend({ shape, market }) {
     key({ 'data-tone': 'good' }, 'Good fit'), key({ 'data-tone': 'okay' }, 'Okay'), key({ 'data-tone': 'weak' }, 'Weak'),
     key({ 'data-kind': 'in' }, say.solid), key({ 'data-kind': 'sig' }, say.ring), key({ 'data-kind': 'fresh' }, 'Dashed is new since you last looked'))
 }
-  return { MapLenses, MapPicture, MapLegend, dialLayout, toneOf }
+  return { MapLenses, MapPicture, MapLegend, dialLayout, toneOf, brackets }
 })()
 const DIAL_LENSES = DIAL.MapLenses, DialPicture = DIAL.MapPicture, MapLegend = DIAL.MapLegend
 const MAP_LENSES = DIAL_LENSES
@@ -1319,6 +1558,7 @@ const GTM = (() => {
 // What the GTM tab is showing. These are shared, so the map can open a motion and a motion can open its map.
 const $gtmView = atom('maps')                 // set from what was pinned when the page starts (register)
 const $motionOpen = atom('')             // the motion that is open, by id
+const $motionAsk = atom('')              // a motion asked for from elsewhere (its map, the search box): opened once the Motions view is up
 const $motionDraft = atom(null)          // a new motion being started: { market } when it was started from a map
 
 const KEY = ['stoa', 'gtm', 'motions']        // under ['stoa']: the page's refresh reaches it
@@ -1673,8 +1913,14 @@ const Cell = ({ label, value, sub, tone }) => h('div', { className: 'sd-mo-cell'
 
 /** A motion that is running or planned: what it is, who it is for, where it stands, and what it has brought in. */
 function MotionCard({ motion, data, open, toMap }) {
+  const [expanded, setExpanded] = useState(false)
   const impact = motion.impact, cur = data.currency, live = motion.status === 'running', when = timing(motion)
   const over = impact.budget && impact.spend > impact.budget
+  const list = impact.list || {}
+  const counted = impact.counted || {}
+  const funnel = impact.funnel || []
+  const hasDetail = Boolean(list.total || counted.meetings || counted.calls || counted.emails || funnel.length)
+  const maxStage = Math.max(1, impact.won || 0, ...funnel.flatMap(g => (g.stages || []).map(s => s.count || 0)))
   return h('article', { className: 'sd-mo-card', 'data-status': motion.status, tabIndex: 0, role: 'button', 'aria-label': 'Open ' + motion.name, onClick: open,
     onKeyDown: event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); open() } } },
   h('header', null, h('span', { className: 'sd-mo-kind' }, h(KindMark, { kind: motion.kind }), [motion.kind_label, days(motion), motion.owner].filter(Boolean).join(' · ')), h(Status, { motion })),
@@ -1682,6 +1928,30 @@ function MotionCard({ motion, data, open, toMap }) {
   motion.goal ? h('p', { className: 'sd-mo-goal' }, motion.goal) : null,
   h(Aim, { motion, toMap }),
   when ? h('div', { className: 'sd-mo-when' }, when.part !== null ? h('span', { className: 'sd-mo-track', role: 'img', 'aria-label': when.words }, h('i', { style: { width: Math.round(when.part * 100) + '%' } })) : null, h('span', null, when.words)) : null,
+  hasDetail ? h('button', { type: 'button', className: 'sd-mo-inline-btn', 'aria-expanded': expanded,
+    onClick: event => { event.stopPropagation(); setExpanded(v => !v) } },
+  expanded ? 'Hide funnel & list ▴' : 'Funnel & list ▾') : null,
+  expanded ? h('div', { className: 'sd-mo-inline', onClick: event => event.stopPropagation() },
+    list.total ? h('div', { className: 'sd-mo-inline-row' },
+      h('span', null, h('b', null, String(list.total)), ' on list'),
+      h('span', null, h('b', null, String(list.reached || 0)), ' reached'),
+      h('span', null, h('b', null, String(list.replied || 0)), ' replied'),
+      h('span', null, h('b', null, String(list.meeting || 0)), ' meetings'),
+      list.won ? h('span', null, h('b', null, String(list.won)), ' won') : null) : null,
+    (counted.meetings || counted.calls || counted.emails) ? h('div', { className: 'sd-mo-inline-row' },
+      h('span', null, 'Desk activity:'),
+      h('span', null, h('b', null, String(counted.meetings || 0)), ' meetings'),
+      h('span', null, h('b', null, String(counted.calls || 0)), ' calls'),
+      h('span', null, h('b', null, String(counted.emails || 0)), ' emails')) : null,
+    funnel.length ? h('div', { className: 'sd-m-stages', style: { marginTop: 6 } },
+      funnel.flatMap(group => (group.stages || []).map(stage => h('div', { key: group.pipeline + ':' + stage.id, className: 'sd-m-stage' },
+        h('span', { className: 'stoa-eyebrow' }, stage.label),
+        h('span', { className: 'sd-m-bar' }, h('i', { style: { width: Math.round((100 * (stage.count || 0)) / maxStage) + '%' } })),
+        h('b', { className: 'stoa-num' }, String(stage.count || 0))))),
+      impact.won ? h('div', { className: 'sd-m-stage' },
+        h('span', { className: 'stoa-eyebrow' }, 'Won'),
+        h('span', { className: 'sd-m-bar' }, h('i', { style: { width: Math.round((100 * impact.won) / maxStage) + '%' }, 'data-won': '1' })),
+        h('b', { className: 'stoa-num' }, String(impact.won))) : null) : null) : null,
   live ? h('div', { className: 'sd-mo-cells' },
     h(Cell, { label: 'Sourced', value: count(impact.sourced), sub: impact.leads ? impact.leads + ' still leads' : impact.influenced ? '+' + impact.influenced + ' influenced' : '' }),
     h(Cell, { label: 'Pipeline', value: gtmMoney(impact.pipeline_value, cur), sub: impact.open ? impact.open + ' open' : '' }),
@@ -1691,9 +1961,9 @@ function MotionCard({ motion, data, open, toMap }) {
     : h('div', { className: 'sd-mo-cells' },
       h(Cell, { label: 'Budget', value: gtmMoney(motion.budget, cur) }),
       h(Cell, { label: 'Who it is for', value: impact.audience ? String(impact.audience) : '—', sub: impact.audience ? 'companies on the map' : '' }),
-      h(Cell, { label: 'On the list', value: String((impact.list || {}).total || 0), sub: (impact.list || {}).total ? 'ready to run on' : 'nobody yet' })),
-  live && (impact.list || {}).total ? h('div', { className: 'sd-mo-when' }, h('span', null, [impact.list.total + ' on the list', impact.list.reached + ' reached', impact.list.replied + ' replied',
-    plural(impact.list.meeting, 'meeting', 'meetings')].join(' · '))) : null)
+      h(Cell, { label: 'On the list', value: String(list.total || 0), sub: list.total ? 'ready to run on' : 'nobody yet' })),
+  live && list.total && !expanded ? h('div', { className: 'sd-mo-when' }, h('span', null, [list.total + ' on the list', list.reached + ' reached', list.replied + ' replied',
+    plural(list.meeting, 'meeting', 'meetings')].join(' · '))) : null)
 }
 
 /** An idea: lighter than a motion that is under way, with the one thing to do about it. */
@@ -1727,6 +1997,9 @@ function Motions({ state, open, toMap }) {
   const openId = useValue($motionOpen), draft = useValue($motionDraft)
   const [kind, setKind] = useState('')
   useEffect(() => { $motionOpen.set(''); $motionDraft.set(null) }, [Boolean(state.tour)])
+  // Asked for from elsewhere: opened here, after the line above has cleared the view as it does each time it comes up.
+  const askedFor = useValue($motionAsk)
+  useEffect(() => { if (askedFor) { $motionOpen.set(askedFor); $motionDraft.set(null); $motionAsk.set('') } }, [askedFor])
   const data = query.data
   if (!data) return h('p', { className: 'stoa-sub' }, query.error ? 'Motions could not be read: ' + String(query.error.message || query.error) : 'Opening…')
   if (openId) return h(MotionPage, { id: openId, data, state, path, back: () => $motionOpen.set(''), open, toMap })
@@ -1748,9 +2021,9 @@ function Motions({ state, open, toMap }) {
         map && !adding ? h('button', { type: 'button', className: 'stoa-btn', onClick: suggest, title: 'Hermes reads the map and proposes motions as ideas' }, 'Suggest motions') : null,
         !adding ? h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'primary', onClick: () => $motionDraft.set({}) }, '+  New motion') : null)),
     adding ? h(MotionForm, { data, path, preset: draft, done: id => { $motionDraft.set(null); if (id) $motionOpen.set(id) } }) : null,
-    data.motions.length ? h('div', { className: 'sd-mo-totals' },
-      h(Cell, { label: 'Running', value: String(totals.running), sub: 'of ' + data.motions.length + (data.motions.length === 1 ? ' motion' : ' motions') }),
-      h(Cell, { label: 'Sourced', value: count(totals.sourced), sub: [totals.leads ? totals.leads + ' still leads' : '', totals.influenced ? totals.influenced + ' influenced' : ''].filter(Boolean).join(' · ') }),
+    !adding ? h('div', { className: 'sd-mo-totals' },
+      h(Cell, { label: 'Running', value: String(totals.running || 0), sub: 'of ' + data.motions.length + (data.motions.length === 1 ? ' motion' : ' motions') }),
+      h(Cell, { label: 'Sourced', value: data.motions.length ? count(totals.sourced) : '0', sub: [totals.leads ? totals.leads + ' still leads' : '', totals.influenced ? totals.influenced + ' influenced' : ''].filter(Boolean).join(' · ') }),
       h(Cell, { label: 'In the pipeline', value: gtmMoney(totals.pipeline_value, cur) }),
       h(Cell, { label: 'Won', value: gtmMoney(totals.won_value, cur), tone: totals.won_value ? 'good' : '' }),
       h(Cell, { label: 'Spent', value: gtmMoney(spent, cur) }),
@@ -1817,30 +2090,62 @@ async function saveCopy(asset) {
 }
 const bytes = size => (size >= 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(size / 1e3)) + ' KB')
 
-function Links({ hub }) {
+const AssetFileIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+  h('path', { d: 'M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z' }),
+  h('path', { d: 'M9 2.5V6h3.5M5.5 9h5M5.5 11.5h3.2' }))
+
+const AssetLinkIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+  h('path', { d: 'M6.7 9.3a3.2 3.2 0 0 0 4.5 0l2-2a3.2 3.2 0 0 0-4.5-4.5L7.6 3.9' }),
+  h('path', { d: 'M9.3 6.7a3.2 3.2 0 0 0-4.5 0l-2 2a3.2 3.2 0 0 0 4.5 4.5l1.1-1.1' }))
+
+function Links({ hub, queryText, selectedKey, onSelect }) {
   const [adding, setAdding] = useState(false)
   const [row, setRow] = useState({ label: '', url: '' })
   const add = async () => {
-    try { queryClient.setQueryData(HUB, await api('/app/hub/links', { method: 'POST', body: row })); setRow({ label: '', url: '' }); setAdding(false) } catch (error) { host.notifyError(error, 'Not added') }
+    try {
+      const next = await api('/app/hub/links', { method: 'POST', body: row })
+      queryClient.setQueryData(HUB, next)
+      const added = (next && next.links || []).slice(-1)[0]
+      if (added && onSelect) onSelect('link:' + added.id)
+      setRow({ label: '', url: '' }); setAdding(false)
+    } catch (error) { host.notifyError(error, 'Not added') }
   }
-  const remove = async id => { try { queryClient.setQueryData(HUB, await api('/app/hub/items/' + id + '/remove', { method: 'POST', body: {} })) } catch (error) { host.notifyError(error, 'Not removed') } }
+  const q = String(queryText || '').trim().toLowerCase()
+  const items = hub.links.filter(link => !q || (link.label + ' ' + link.url).toLowerCase().includes(q))
   return h('div', { className: 'sd-hub-list' },
-    h('h3', null, 'Links'),
+    h('div', { className: 'stoa-sechead', style: { padding: '0 0 8px' } },
+      h('h3', { style: { margin: 0 } }, 'Links'),
+      h('span', { className: 'stoa-num' }, String(items.length))),
     !hub.links.length && !adding ? h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'The website, the booking page, the pricing page: one press away.') : null,
-    hub.links.map(link => h('div', { key: link.id, className: 'sd-m-line' },
-      h('a', { className: 'sd-hub-item stoa-grow', href: link.url, target: '_blank', rel: 'noopener noreferrer', title: link.url }, h('span', { className: 'stoa-name' }, link.label),
-        h('span', { className: 'stoa-sub' }, '  ' + link.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))),
-      h('button', { type: 'button', className: 'sd-m-x', title: 'Remove this link', 'aria-label': 'Remove ' + link.label, onClick: () => remove(link.id) }, '×'))),
+    hub.links.length && !items.length ? h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'No links match “' + queryText + '”.') : null,
+    items.length ? h('div', { className: 'sd-asset-group', role: 'listbox', 'aria-label': 'Links' }, items.map(link => {
+      const itemKey = 'link:' + link.id
+      const selected = selectedKey === itemKey
+      return h('button', {
+        key: link.id,
+        type: 'button',
+        className: 'sd-asset-row',
+        role: 'option',
+        'aria-selected': selected,
+        'data-asset-row': '1',
+        'data-on': selected ? '1' : '0',
+        onClick: () => onSelect && onSelect(itemKey),
+      },
+      h('div', { className: 'sd-asset-icon' }, h(AssetLinkIcon)),
+      h('div', { className: 'sd-asset-body', title: link.url },
+        h('span', { className: 'sd-asset-title stoa-name' }, link.label),
+        h('span', { className: 'sd-asset-meta' }, link.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))))
+    })) : null,
     adding ? h('div', { className: 'sd-hub-add' },
       h('input', { className: 'stoa-field', placeholder: 'Website, booking page…', value: row.label, autoFocus: true, 'aria-label': 'What the link is', onChange: event => setRow({ ...row, label: event.target.value }) }),
       h('input', { className: 'stoa-field', placeholder: 'https://', value: row.url, 'aria-label': 'The address', onChange: event => setRow({ ...row, url: event.target.value }),
         onKeyDown: event => { if (event.key === 'Enter' && row.url.trim()) add() } }),
       h('button', { type: 'button', className: 'stoa-btn', disabled: !row.url.trim(), onClick: add }, 'Add'),
       h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setAdding(false) }, 'Cancel'))
-      : h('button', { type: 'button', className: 'stoa-btn sd-hub-plus', 'data-kind': 'quiet', onClick: () => setAdding(true) }, '+  Link'))
+      : h('button', { type: 'button', className: 'stoa-btn sd-hub-plus', 'data-kind': 'quiet', style: { marginTop: 10 }, onClick: () => setAdding(true) }, '+  Link'))
 }
 
-function Assets({ hub }) {
+function Assets({ hub, queryText, selectedKey, onSelect }) {
   const [mode, setMode] = useState('')        // '' | 'link'
   const [row, setRow] = useState({ label: '', url: '', kind: 'deck' })
   const [over, setOver] = useState(false)
@@ -1860,52 +2165,245 @@ function Assets({ hub }) {
           setBusy('Keeping ' + file.name + '… ' + Math.round(100 * (from + PIECE) / file.size) + '%')
         }
         queryClient.setQueryData(HUB, answer)
+        const added = (answer && answer.assets || []).slice(-1)[0]
+        if (added && onSelect) onSelect('asset:' + added.id)
       } catch (error) { host.notifyError(error, file.name + ' was not kept') }
     }
     setBusy('')
   }
   const addLink = async () => {
-    try { queryClient.setQueryData(HUB, await api('/app/hub/assets', { method: 'POST', body: row })); setRow({ label: '', url: '', kind: 'deck' }); setMode('') } catch (error) { host.notifyError(error, 'Not added') }
+    try {
+      const next = await api('/app/hub/assets', { method: 'POST', body: row })
+      queryClient.setQueryData(HUB, next)
+      const added = (next && next.assets || []).slice(-1)[0]
+      if (added && onSelect) onSelect('asset:' + added.id)
+      setRow({ label: '', url: '', kind: 'deck' }); setMode('')
+    } catch (error) { host.notifyError(error, 'Not added') }
   }
-  // A host that can open a kept file in its own app (the Stoa Mac app does, with whatever opens a deck there) says so
-  // with window.__stoaOpenAsset; anywhere else a kept file is saved to the computer.
-  const open = asset => (asset.url ? window.open(asset.url, '_blank', 'noopener') : typeof window.__stoaOpenAsset === 'function' ? window.__stoaOpenAsset(asset.id) : saveCopy(asset))
-  const remove = async asset => { try { queryClient.setQueryData(HUB, await api('/app/hub/items/' + asset.id + '/remove', { method: 'POST', body: {} })) } catch (error) { host.notifyError(error, 'Not removed') } }
   const carrying = event => Boolean(event.dataTransfer) && [...event.dataTransfer.types].includes('Files')
+  const q = String(queryText || '').trim().toLowerCase()
+  const items = hub.assets.filter(asset => !q || [asset.label, asset.kind_label, asset.name, asset.url].filter(Boolean).join(' ').toLowerCase().includes(q))
   return h('div', { className: 'sd-hub-list', 'data-over': over ? '1' : '0',
     // A file dropped here is an asset. The page around it takes dropped files for the agent, so the drop stops here.
     onDragOver: event => { if (carrying(event)) { event.preventDefault(); event.stopPropagation(); setOver(true) } },
     onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver(false) },
     onDrop: event => { if (!carrying(event)) return; event.preventDefault(); event.stopPropagation(); setOver(false); upload(event.dataTransfer.files) } },
-  h('h3', null, 'Key assets'),
-  hub.assets.map(asset => h('div', { key: asset.id, className: 'sd-m-line' },
-    h('button', { type: 'button', className: 'sd-m-open stoa-grow', onClick: () => open(asset), title: asset.url || 'Open ' + asset.name },
-      h('span', { className: 'stoa-name' }, asset.label), h('span', { className: 'stoa-sub' }, '  ' + (asset.url ? asset.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : bytes(asset.size)))),
-    h('span', { className: 'stoa-chip' }, asset.kind_label),
-    SDK.onPreview ? h('button', { type: 'button', className: 'sd-m-x', title: 'Preview in Stoa', 'aria-label': 'Preview ' + asset.label,
-      onClick: () => SDK.onPreview(asset.url ? { kind: 'url', url: asset.url, name: asset.label } : { kind: 'asset', id: asset.id, name: asset.label, file: asset.name }) }, '◉') : null,
-    asset.file ? h('button', { type: 'button', className: 'sd-m-x', title: 'Save a copy', 'aria-label': 'Save a copy of ' + asset.label, onClick: () => saveCopy(asset) }, '↓') : null,
-    h('button', { type: 'button', className: 'sd-m-x', title: 'Remove it from the desk', 'aria-label': 'Remove ' + asset.label, onClick: () => remove(asset) }, '×'))),
+  h('div', { className: 'stoa-sechead', style: { padding: '0 0 8px' } },
+    h('h3', { style: { margin: 0 } }, 'Key assets'),
+    h('span', { className: 'stoa-num' }, String(items.length))),
+  items.length ? h('div', { className: 'sd-asset-group', role: 'listbox', 'aria-label': 'Key assets' }, items.map(asset => {
+    const where = asset.url ? asset.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : bytes(asset.size)
+    const meta = [asset.kind_label, where, asset.added ? 'Added ' + shortDate(asset.added) : ''].filter(Boolean).join(' · ')
+    const itemKey = 'asset:' + asset.id
+    const selected = selectedKey === itemKey
+    return h('button', {
+      key: asset.id,
+      type: 'button',
+      className: 'sd-asset-row',
+      role: 'option',
+      'aria-selected': selected,
+      'data-asset-row': '1',
+      'data-on': selected ? '1' : '0',
+      onClick: () => onSelect && onSelect(itemKey),
+    },
+    h('div', { className: 'sd-asset-icon' }, asset.url ? h(AssetLinkIcon) : h(AssetFileIcon)),
+    h('div', { className: 'sd-asset-body', title: asset.url || asset.name },
+      h('span', { className: 'sd-asset-title stoa-name' }, asset.label),
+      h('span', { className: 'sd-asset-meta' }, meta)))
+  })) : null,
   !hub.assets.length && !mode ? h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'The pitch deck, a one-pager, a case study. Drop a file here, or link to where it lives.') : null,
+  hub.assets.length && !items.length ? h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'No assets match “' + queryText + '”.') : null,
   busy ? h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, busy) : null,
-  mode === 'link' ? h('div', { className: 'sd-hub-add', style: { gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) 118px auto auto' } },
+  mode === 'link' ? h('div', { className: 'sd-hub-add sd-hub-add-asset', style: { marginTop: 10 } },
     h('input', { className: 'stoa-field', placeholder: 'Pitch deck, autumn', value: row.label, autoFocus: true, 'aria-label': 'What the asset is', onChange: event => setRow({ ...row, label: event.target.value }) }),
     h('input', { className: 'stoa-field', placeholder: 'https://', value: row.url, 'aria-label': 'Where it lives', onChange: event => setRow({ ...row, url: event.target.value }) }),
     h('select', { className: 'stoa-field', value: row.kind, 'aria-label': 'What kind of asset', onChange: event => setRow({ ...row, kind: event.target.value }) },
       Object.entries(hub.kinds).map(([id, text]) => h('option', { key: id, value: id }, text))),
     h('button', { type: 'button', className: 'stoa-btn', disabled: !row.label.trim() || !row.url.trim(), onClick: addLink }, 'Add'),
     h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setMode('') }, 'Cancel'))
-    : h('div', { className: 'sd-hub-plus' },
+    : h('div', { className: 'sd-hub-plus', style: { marginTop: 10 } },
       h('input', { ref: picker, type: 'file', multiple: true, hidden: true, onChange: event => { upload(event.target.files); event.target.value = '' } }),
       h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => picker.current && picker.current.click() }, '+  File'),
       h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setMode('link') }, '+  Link to one')))
 }
 
+const ASSET_PREVIEW_MAX = 4 * 1024 * 1024
+const assetExt = name => {
+  const m = String(name || '').toLowerCase().match(/\.([a-z0-9]{1,8})$/)
+  return m ? m[1] : ''
+}
+const assetPreviewKind = name => {
+  const ext = assetExt(name)
+  if (ext === 'html' || ext === 'htm') return 'html'
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return 'image'
+  if (ext === 'pdf') return 'pdf'
+  if (['md', 'markdown', 'txt', 'csv', 'tsv', 'json', 'yml', 'yaml', 'log'].includes(ext)) return 'text'
+  return ''
+}
+const assetMime = ext => ({
+  html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
+  pdf: 'application/pdf', md: 'text/plain; charset=utf-8', txt: 'text/plain; charset=utf-8',
+  csv: 'text/csv; charset=utf-8', json: 'application/json; charset=utf-8'
+}[ext] || 'application/octet-stream')
+
+function AssetPreview({ entry, openAsset, onRemove }) {
+  const [state, setState] = useState({ status: 'idle', kind: '', url: '', text: '', error: '' })
+  const [copied, setCopied] = useState(false)
+  const it = entry ? entry.item : null
+  const isAsset = Boolean(entry && entry.kind === 'asset')
+  const isUrl = Boolean(it && it.url)
+  const fileKey = it && isAsset && !isUrl && it.file ? (it.id + ':' + (it.name || '') + ':' + (it.size || 0)) : ''
+
+  useEffect(() => { setCopied(false) }, [entry && entry.key])
+
+  useEffect(() => {
+    if (!it || !isAsset || isUrl || !it.file) {
+      setState({ status: 'idle', kind: '', url: '', text: '', error: '' })
+      return undefined
+    }
+    const kind = assetPreviewKind(it.name || it.label)
+    if (!kind) {
+      setState({ status: 'unsupported', kind: '', url: '', text: '', error: '' })
+      return undefined
+    }
+    if (it.size && it.size > ASSET_PREVIEW_MAX) {
+      setState({ status: 'large', kind, url: '', text: '', error: '' })
+      return undefined
+    }
+    let alive = true
+    let blobUrl = ''
+    setState({ status: 'loading', kind, url: '', text: '', error: '' })
+    ;(async () => {
+      try {
+        const pieces = []
+        let parts = 1
+        for (let part = 0; part < parts; part++) {
+          const got = await api('/app/hub/assets/' + it.id + '/file?part=' + part)
+          if (!alive) return
+          parts = got.parts || 1
+          pieces.push(Uint8Array.from(atob(got.data || ''), ch => ch.charCodeAt(0)))
+        }
+        const blob = new Blob(pieces, { type: assetMime(assetExt(it.name || it.label)) })
+        if (kind === 'html' || kind === 'text') {
+          const raw = await blob.text()
+          if (!alive) return
+          setState({ status: 'ready', kind, url: '', text: kind === 'text' ? raw.slice(0, 40000) : raw, error: '' })
+        } else {
+          blobUrl = URL.createObjectURL(blob)
+          if (!alive) { URL.revokeObjectURL(blobUrl); return }
+          setState({ status: 'ready', kind, url: blobUrl, text: '', error: '' })
+        }
+      } catch (error) {
+        if (!alive) return
+        setState({ status: 'error', kind, url: '', text: '', error: why(error) })
+      }
+    })()
+    return () => {
+      alive = false
+      if (blobUrl) URL.revokeObjectURL(blobUrl)
+    }
+  }, [fileKey])
+
+  if (!entry || !it) {
+    return h('aside', { className: 'sd-asset-preview', 'data-preview': '1', 'aria-label': 'Asset preview' },
+      h('div', { className: 'sd-asset-pvempty' },
+        h('div', { className: 'stoa-eyebrow' }, 'Preview'),
+        h('h4', { className: 'sd-asset-pvtitle' }, 'Select an asset or link'),
+        h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'Choose a file or link on the left to inspect it inline, open it, or hand it to Stoa.')))
+  }
+
+  const hostLabel = isUrl ? it.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : ''
+  const kindLabel = isAsset ? (it.kind_label || 'Asset') : 'Link'
+  const subBits = [
+    kindLabel,
+    isUrl ? hostLabel : (it.size ? bytes(it.size) : ''),
+    it.added ? 'Added ' + shortDate(it.added) : ''
+  ].filter(Boolean).join(' · ')
+  const previewTarget = isAsset
+    ? (it.url ? { kind: 'url', url: it.url, name: it.label } : { kind: 'asset', id: it.id, name: it.label, file: it.name })
+    : { kind: 'url', url: it.url, name: it.label }
+  const copyLink = () => {
+    if (!it.url) return
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(it.url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800) }).catch(() => {})
+    }
+  }
+  const askAbout = () => {
+    const ref = isUrl ? (it.label + ' (' + it.url + ')') : (it.label + (it.name ? ' (' + it.name + ')' : ''))
+    $draft.set('Using ' + ref + ': ')
+    setTimeout(() => { const el = document.querySelector('.stoa-composer'); if (el) el.focus() }, 20)
+  }
+
+  return h('aside', { className: 'sd-asset-preview', 'data-preview': '1', 'aria-label': 'Asset preview' },
+    h('div', { className: 'sd-asset-pvtop' },
+      h('div', { className: 'sd-asset-pvhead' },
+        h('div', { className: 'sd-asset-pvicon' }, isUrl ? h(AssetLinkIcon) : h(AssetFileIcon)),
+        h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+          h('h4', { className: 'sd-asset-pvtitle' }, it.label),
+          subBits ? h('div', { className: 'sd-asset-pvsub' }, subBits) : null)),
+      h('div', { className: 'sd-asset-pvacts' },
+        isUrl
+          ? h('a', { className: 'stoa-btn', 'data-kind': 'primary', href: it.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ↗')
+          : h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'primary', onClick: () => openAsset(it) }, 'Open'),
+        SDK.onPreview ? h(Btn, { title: 'Open in full preview', 'aria-label': 'Preview ' + it.label, onClick: () => SDK.onPreview(previewTarget) }, 'Expand') : null,
+        isUrl ? h(Btn, { kind: 'quiet', onClick: copyLink }, copied ? 'Copied ✓' : 'Copy link') : null,
+        isAsset && it.file ? h(Btn, { kind: 'quiet', title: 'Save a copy', 'aria-label': 'Save a copy of ' + it.label, onClick: () => saveCopy(it) }, 'Save') : null,
+        h(Btn, { kind: 'quiet', title: 'Reference in the composer', onClick: askAbout }, 'Ask Stoa'),
+        h(Btn, { kind: 'quiet', title: 'Remove', 'aria-label': 'Remove ' + it.label, onClick: () => onRemove(it.id) }, 'Remove'))),
+
+    isUrl ? h('div', { className: 'sd-asset-pvlink' },
+      h('a', { href: it.url, target: '_blank', rel: 'noopener noreferrer', className: 'sd-asset-pvurl' }, it.url),
+      h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'Stoa keeps this link to hand when drafting follow-ups and proposals.')) : null,
+
+    !isUrl && state.status === 'loading' ? h('div', { className: 'sd-asset-stage sd-asset-stage-msg' }, 'Loading preview…') : null,
+    !isUrl && state.status === 'ready' && state.kind === 'html' ? h('div', { className: 'sd-asset-stage' },
+      h('iframe', { className: 'sd-asset-frame', sandbox: '', srcDoc: state.text, title: it.label })) : null,
+    !isUrl && state.status === 'ready' && state.kind === 'image' ? h('div', { className: 'sd-asset-stage sd-asset-stage-img' },
+      h('img', { className: 'sd-asset-img', src: state.url, alt: it.label })) : null,
+    !isUrl && state.status === 'ready' && state.kind === 'pdf' ? h('div', { className: 'sd-asset-stage' },
+      h('iframe', { className: 'sd-asset-frame', src: state.url, title: it.label })) : null,
+    !isUrl && state.status === 'ready' && state.kind === 'text' ? h('div', { className: 'sd-asset-stage' },
+      h('pre', { className: 'sd-asset-text' }, state.text)) : null,
+    !isUrl && state.status === 'large' ? h('div', { className: 'sd-asset-stage sd-asset-stage-msg' },
+      'Too large for inline preview (' + bytes(it.size) + '). Use Open or Save above.') : null,
+    !isUrl && state.status === 'unsupported' ? h('div', { className: 'sd-asset-stage sd-asset-stage-msg' },
+      (it.name || it.label) + ' · Stored with your desk. Use Open or Save above to view in its native app.') : null,
+    !isUrl && state.status === 'error' ? h('div', { className: 'sd-asset-stage sd-asset-stage-msg' },
+      'Preview unavailable (' + state.error + '). Use Open or Save above.') : null)
+}
+
 /** The Assets view of the GTM tab: what the person reaches for when they sell. Files kept with the desk, and links. */
 function AssetsView() {
   const hub = useHub().data
+  const [queryText, setQueryText] = useState('')
+  const [selectedKey, setSelectedKey] = useState('')
   if (!hub) return h('p', { className: 'stoa-sub' }, 'Opening…')
-  return h('div', { className: 'sd-assets' }, h(Assets, { hub }), h(Links, { hub }))
+  const q = String(queryText || '').trim().toLowerCase()
+  const filteredAssets = hub.assets.filter(asset => !q || [asset.label, asset.kind_label, asset.name, asset.url].filter(Boolean).join(' ').toLowerCase().includes(q))
+  const filteredLinks = hub.links.filter(link => !q || (link.label + ' ' + link.url).toLowerCase().includes(q))
+  const allItems = [
+    ...filteredAssets.map(asset => ({ kind: 'asset', key: 'asset:' + asset.id, item: asset })),
+    ...filteredLinks.map(link => ({ kind: 'link', key: 'link:' + link.id, item: link })),
+  ]
+  const activeEntry = allItems.find(entry => entry.key === selectedKey) || allItems[0] || null
+  const activeKey = activeEntry ? activeEntry.key : ''
+  // A host that can open a kept file in its own app (the Stoa Mac app does, with whatever opens a deck there) says so
+  // with window.__stoaOpenAsset; anywhere else a kept file is saved to the computer.
+  const openAsset = asset => (asset.url ? window.open(asset.url, '_blank', 'noopener') : typeof window.__stoaOpenAsset === 'function' ? window.__stoaOpenAsset(asset.id) : saveCopy(asset))
+  const removeItem = async id => {
+    try { queryClient.setQueryData(HUB, await api('/app/hub/items/' + id + '/remove', { method: 'POST', body: {} })) } catch (error) { host.notifyError(error, 'Not removed') }
+  }
+  const total = hub.assets.length + hub.links.length
+  return h('div', null,
+    total > 3 ? h('div', { className: 'stoa-filters', style: { marginBottom: 14, maxWidth: 340 } },
+      h('input', { className: 'stoa-input', type: 'search', value: queryText, placeholder: 'Filter assets & links…', 'aria-label': 'Filter assets and links',
+        onChange: event => setQueryText(event.target.value) })) : null,
+    h('div', { className: 'sd-assets' },
+      h('div', { className: 'sd-assets-lists' },
+        h(Assets, { hub, queryText, selectedKey: activeKey, onSelect: setSelectedKey, onRemove: removeItem }),
+        h(Links, { hub, queryText, selectedKey: activeKey, onSelect: setSelectedKey, onRemove: removeItem })),
+      h(AssetPreview, { entry: activeEntry, openAsset, onRemove: removeItem })))
 }
 
 // -- above the map: the three answers a map gives ------------------------------------------------------------------
@@ -1955,39 +2453,130 @@ function MapNotes({ market, mapKey, words: say }) {
 /** Where we play, how we win, and what has to be true, read off the map the page is showing. Pressing a row that
     names a group of companies lights them up on the dial below (the page's own way of doing that: `setFacet`).
     On a recruiting pipeline the same three are where to look, how to pitch the role, and what the role needs. */
-function MapStrategy({ market, list, facet, setFacet, shape }) {
+function MapStrategy({ market, list, facet, setFacet, shape, pipe }) {
   const say = gtmWords(shape, market)
   const motions = useMotions().data
+  const [editCol, setEditCol] = useState('')   // '' | 'segs' | 'win' | 'reqs'
+  const [saving, setSaving] = useState(false)
+  const [segDraft, setSegDraft] = useState([])
+  const [winDraft, setWinDraft] = useState({ implications: [], reading: '' })
+  const [reqDraft, setReqDraft] = useState([])
+  useEffect(() => { setEditCol('') }, [market.id])
+
   const lit = (kind, value) => Boolean(facet) && facet.kind === kind && facet.value === value
   const light = (kind, value, label) => setFacet(lit(kind, value) ? null : { kind, value, label })
-  const segments = (market.segments || []).map(segment => {
+  const segDefs = (market.defined_segments && market.defined_segments.length)
+    ? market.defined_segments
+    : (market.segments || []).map(s => ({ name: s.name, description: s.description || '' }))
+  const segments = []
+  const seenSeg = new Set()
+  for (const segment of segDefs) {
     const here = list.filter(c => c.segment === segment.name)
-    return { name: segment.name, about: segment.description || '', count: here.length, fit: here.length ? here.reduce((sum, c) => sum + c.score, 0) / here.length / 20 : 0, now: here.filter(c => c.rank >= 75 && c.status !== 'tracked').length }
-  }).filter(segment => segment.count)
+    seenSeg.add(segment.name)
+    segments.push({ name: segment.name, about: segment.description || '', count: here.length, fit: here.length ? here.reduce((sum, c) => sum + c.score, 0) / here.length / 20 : 0, now: here.filter(c => c.rank >= 75 && c.status !== 'tracked').length })
+  }
+  for (const segment of (market.segments || [])) {
+    if (seenSeg.has(segment.name)) continue
+    const here = list.filter(c => c.segment === segment.name)
+    if (!here.length) continue
+    segments.push({ name: segment.name, about: segment.description || '', count: here.length, fit: here.reduce((sum, c) => sum + c.score, 0) / here.length / 20, now: here.filter(c => c.rank >= 75 && c.status !== 'tracked').length })
+  }
   const aimed = motions ? motions.motions.filter(motion => motion.market === market.id && motion.status !== 'stopped') : []
   const mapKey = motions ? (motions.maps.find(one => one.id === market.id) || {}).key || '' : ''
-  const implications = (market.implications || []).slice(0, 4)
+  const implications = (market.implications || []).slice(0, 5)
   const reading = String(market.reading || '').split('\n').filter(Boolean)[0] || ''
   const holds = (market.holds || []).slice(0, 5)
     // Where candidates work is worth a line only where two or more of them share an employer; eight employers of one each is the list again.
     .filter(hold => !say.people || hold.count > 1)
   const rates = market.rates || []
+  const reqLabels = (market.requirements && market.requirements.length) ? market.requirements : rates.map(r => r.label)
   const read = () => askStoa(say.readAsk(market.name), 'Hermes is reading the map. What it finds appears here; the talk box shows it working.')
-  const toMotion = id => { $motionOpen.set(id); $motionDraft.set(null); $gtmView.set('motions') }
+  const toMotion = id => { $motionAsk.set(id); $gtmView.set('motions') }
   const planOne = () => { $motionOpen.set(''); $motionDraft.set({ market: mapKey }); $gtmView.set('motions') }
   const toWeights = () => { const el = document.querySelector('.sd-maps .stoa-mapcols'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
+
+  const saveEdit = async (payload, okMsg) => {
+    setSaving(true)
+    try {
+      const res = await rest('/market/' + encodeURIComponent(market.id) + '/edit', { method: 'POST', body: payload, ...inPipe(pipe) })
+      if (res && res.ok === false) throw new Error(res.error || 'Not saved')
+      refresh(); mapsAgain(); setEditCol('')
+      if (okMsg) host.notify({ kind: 'success', message: okMsg })
+    } catch (error) { host.notifyError(error, 'Not saved') }
+    setSaving(false)
+  }
+
+  const openSegEdit = () => {
+    setSegDraft(segDefs.length ? segDefs.map(s => ({ from: s.name, name: s.name, description: s.description || '' })) : [{ from: '', name: '', description: '' }])
+    setEditCol('segs')
+  }
+  const openWinEdit = () => {
+    setWinDraft({ implications: implications.length ? implications.slice() : [''], reading: String(market.reading || '') })
+    setEditCol('win')
+  }
+  const openReqEdit = () => {
+    setReqDraft(reqLabels.length ? reqLabels.map(lbl => ({ from: lbl, label: lbl })) : [{ from: '', label: '' }])
+    setEditCol('reqs')
+  }
+  const moveReq = (idx, dir) => {
+    const j = idx + dir
+    if (j < 0 || j >= reqDraft.length) return
+    const copy = reqDraft.slice(); const tmp = copy[idx]; copy[idx] = copy[j]; copy[j] = tmp
+    setReqDraft(copy)
+  }
+
   return h('section', { className: 'sd-strat', 'aria-label': 'What this map says' },
     h('div', { className: 'sd-strat-col' },
-      h('div', { className: 'sd-strat-n' }, '01'), h('h3', null, say.play),
+      h('div', { className: 'sd-strat-n' }, '01'),
+      h('div', { className: 'sd-strat-colhead' }, h('h3', null, say.play)),
       h(MapNotes, { market, mapKey, words: say }),
-      segments.map(segment => h('div', { key: segment.name, className: 'sd-strat-row sd-strat-seg' }, h('span', null, segment.name, segment.about ? h('small', null, segment.about) : null),
-        segment.now ? h('em', null, say.now(segment.now)) : h('em', null), h('b', { title: segment.count + ' ' + (segment.count === 1 ? say.thing : say.things) }, segment.count), squares(segment.fit)))),
+      h('div', { className: 'sd-strat-subhead' },
+        h('span', { className: 'sd-strat-sub', style: { margin: 0 } }, shape === 'roles' ? 'Pools' : 'Segments'),
+        editCol !== 'segs' ? h('button', { type: 'button', className: 'sd-strat-edit', onClick: openSegEdit }, 'Edit') : null),
+      editCol === 'segs' ? h('div', { className: 'sd-strat-editor' },
+        segDraft.map((row, idx) => h('div', { key: idx, className: 'sd-strat-erow' },
+          h('div', { className: 'sd-strat-eseg' },
+            h('input', { className: 'stoa-field', value: row.name, maxLength: 80, placeholder: shape === 'roles' ? 'Pool name' : 'Segment name', 'aria-label': (shape === 'roles' ? 'Pool ' : 'Segment ') + (idx + 1) + ' name',
+              onChange: ev => setSegDraft(cur => cur.map((x, i) => i === idx ? { ...x, name: ev.target.value } : x)) }),
+            h('input', { className: 'stoa-field', value: row.description, maxLength: 240, placeholder: 'Short description (optional)', 'aria-label': (shape === 'roles' ? 'Pool ' : 'Segment ') + (idx + 1) + ' description',
+              onChange: ev => setSegDraft(cur => cur.map((x, i) => i === idx ? { ...x, description: ev.target.value } : x)) })),
+          h('div', { className: 'sd-strat-eacts' },
+            h('button', { type: 'button', className: 'sd-strat-eico', 'data-danger': '1', disabled: segDraft.length <= 1, title: 'Remove', 'aria-label': 'Remove segment',
+              onClick: () => setSegDraft(cur => cur.filter((_, i) => i !== idx)) }, '×')))),
+        h('button', { type: 'button', className: 'sd-strat-link', style: { marginTop: 2 }, disabled: segDraft.length >= 12,
+          onClick: () => setSegDraft(cur => cur.concat([{ from: '', name: '', description: '' }])) }, shape === 'roles' ? '+ Add pool' : '+ Add segment'),
+        h('div', { className: 'stoa-btns', style: { marginTop: 6 } },
+          h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'primary', disabled: saving || !segDraft.some(s => s.name.trim()),
+            onClick: () => saveEdit({ segments: segDraft.filter(s => s.name.trim()).map(s => ({ from: s.from, name: s.name.trim(), description: s.description.trim() })) }, shape === 'roles' ? 'Pools saved.' : 'Segments saved.') }, saving ? 'Saving…' : 'Save'),
+          h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setEditCol('') }, 'Cancel')))
+        : segments.map(segment => h('div', { key: segment.name, className: 'sd-strat-row sd-strat-seg' }, h('span', null, segment.name, segment.about ? h('small', null, segment.about) : null),
+          segment.now ? h('em', null, say.now(segment.now)) : h('em', null), h('b', { title: segment.count + ' ' + (segment.count === 1 ? say.thing : say.things) }, segment.count), segment.count ? squares(segment.fit) : null))),
     h('div', { className: 'sd-strat-col' },
-      h('div', { className: 'sd-strat-n' }, '02'), h('h3', null, say.win),
-      implications.length ? h('ol', null, implications.map((text, index) => h('li', { key: index }, text)))
-        : reading ? h('p', { className: 'sd-strat-lead', title: reading }, reading)
-          : h('div', null, h('p', { className: 'sd-strat-lead', 'data-empty': '1' }, say.noWin),
-            h('button', { type: 'button', className: 'stoa-btn', onClick: read }, 'Ask Hermes to read the map')),
+      h('div', { className: 'sd-strat-n' }, '02'),
+      h('div', { className: 'sd-strat-colhead' },
+        h('h3', null, say.win),
+        editCol !== 'win' ? h('button', { type: 'button', className: 'sd-strat-edit', onClick: openWinEdit }, 'Edit') : null),
+      editCol === 'win' ? h('div', { className: 'sd-strat-editor' },
+        winDraft.implications.map((text, idx) => h('div', { key: idx, className: 'sd-strat-erow' },
+          h('input', { className: 'stoa-field', value: text, maxLength: 320, placeholder: 'Point ' + (idx + 1) + '…', 'aria-label': 'Point ' + (idx + 1),
+            onChange: ev => setWinDraft(cur => ({ ...cur, implications: cur.implications.map((x, i) => i === idx ? ev.target.value : x) })) }),
+          h('div', { className: 'sd-strat-eacts' },
+            h('button', { type: 'button', className: 'sd-strat-eico', 'data-danger': '1', title: 'Remove point', 'aria-label': 'Remove point',
+              onClick: () => setWinDraft(cur => ({ ...cur, implications: cur.implications.length > 1 ? cur.implications.filter((_, i) => i !== idx) : [''] })) }, '×')))),
+        winDraft.implications.length < 5 ? h('button', { type: 'button', className: 'sd-strat-link', style: { marginTop: 2 },
+          onClick: () => setWinDraft(cur => ({ ...cur, implications: cur.implications.concat(['']) })) }, '+ Add point') : null,
+        h('label', { style: { marginTop: 4 } },
+          h('small', { className: 'stoa-eyebrow' }, 'Summary reading'),
+          h('textarea', { className: 'stoa-field sd-m-area', rows: 3, maxLength: 1600, value: winDraft.reading, placeholder: 'What the map says overall about how to win this market.',
+            onChange: ev => setWinDraft(cur => ({ ...cur, reading: ev.target.value })) })),
+        h('div', { className: 'stoa-btns', style: { marginTop: 4 } },
+          h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'primary', disabled: saving,
+            onClick: () => saveEdit({ implications: winDraft.implications.map(x => x.trim()).filter(Boolean), reading: winDraft.reading.trim() }, 'How to win saved.') }, saving ? 'Saving…' : 'Save'),
+          h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setEditCol('') }, 'Cancel')))
+        : (implications.length ? h('ol', null, implications.map((text, index) => h('li', { key: index }, text)))
+          : reading ? h('p', { className: 'sd-strat-lead', title: reading }, reading)
+            : h('div', null, h('p', { className: 'sd-strat-lead', 'data-empty': '1' }, say.noWin),
+              h('button', { type: 'button', className: 'stoa-btn', onClick: read }, 'Ask Hermes to read the map'))),
       holds.length ? [h('div', { key: 'h', className: 'sd-strat-sub' }, say.uses),
         h('div', { key: 'c', className: 'sd-strat-chips' }, holds.map(hold => h('button', { type: 'button', key: hold.name, 'aria-pressed': lit('uses', hold.name), title: say.usesTitle(hold.count, market.holds_of),
           onClick: () => light('uses', hold.name, (say.people ? 'Works at: ' : 'Uses: ') + hold.name) }, hold.name, h('small', null, hold.share + '%'))))] : null,
@@ -1997,13 +2586,32 @@ function MapStrategy({ market, list, facet, setFacet, shape }) {
         h('span', null, motion.name), h('em', { 'data-status': motion.status }, motion.status_label), h('b', null, motion.impact.sourced ? motion.impact.sourced + ' sourced' : '›'))),
       say.motions ? h('button', { type: 'button', className: 'sd-strat-link', onClick: planOne }, aimed.length ? '+  Plan another motion' : '+  Plan a motion for this map') : null),
     h('div', { className: 'sd-strat-col' },
-      h('div', { className: 'sd-strat-n' }, '03'), h('h3', null, say.needs),
-      rates.length ? [h('p', { key: 'p', className: 'sd-strat-lead' }, say.needsLead),
-        rates.map(rate => h('button', { type: 'button', key: rate.label, className: 'sd-strat-row sd-strat-rate', 'aria-pressed': lit('req', rate.label),
-          title: (rate.of ? rate.shown + ' of ' + rate.of + ' companies show it. ' : 'Not checked yet. ') + 'Press to light them up on the map.', onClick: () => light('req', rate.label, 'Shows: ' + rate.label) },
-        h('span', null, rate.label), h('i', { className: 'sd-strat-meter' }, h('i', { style: { width: Math.max(2, rate.rate) + '%' } })), h('b', null, rate.of ? rate.rate + '%' : '—'))),
-        h('button', { key: 'w', type: 'button', className: 'sd-strat-link', onClick: toWeights }, 'Change how much each one counts  ↓')]
-        : h('p', { className: 'sd-strat-lead', 'data-empty': '1' }, say.noNeeds)),
+      h('div', { className: 'sd-strat-n' }, '03'),
+      h('div', { className: 'sd-strat-colhead' },
+        h('h3', null, say.needs),
+        editCol !== 'reqs' ? h('button', { type: 'button', className: 'sd-strat-edit', onClick: openReqEdit }, 'Edit') : null),
+      editCol === 'reqs' ? h('div', { className: 'sd-strat-editor' },
+        reqDraft.map((row, idx) => h('div', { key: idx, className: 'sd-strat-erow' },
+          h('input', { className: 'stoa-field', value: row.label, maxLength: 80, placeholder: 'Requirement ' + (idx + 1), 'aria-label': 'Requirement ' + (idx + 1),
+            onChange: ev => setReqDraft(cur => cur.map((x, i) => i === idx ? { ...x, label: ev.target.value } : x)) }),
+          h('div', { className: 'sd-strat-eacts' },
+            h('button', { type: 'button', className: 'sd-strat-eico', disabled: idx === 0, title: 'Move up', 'aria-label': 'Move up', onClick: () => moveReq(idx, -1) }, '↑'),
+            h('button', { type: 'button', className: 'sd-strat-eico', disabled: idx === reqDraft.length - 1, title: 'Move down', 'aria-label': 'Move down', onClick: () => moveReq(idx, 1) }, '↓'),
+            h('button', { type: 'button', className: 'sd-strat-eico', 'data-danger': '1', title: 'Remove requirement', 'aria-label': 'Remove requirement',
+              onClick: () => setReqDraft(cur => cur.filter((_, i) => i !== idx)) }, '×')))),
+        reqDraft.length < 8 ? h('button', { type: 'button', className: 'sd-strat-link', style: { marginTop: 2 },
+          onClick: () => setReqDraft(cur => cur.concat([{ from: '', label: '' }])) }, '+ Add requirement') : null,
+        h('p', { className: 'sd-strat-shared' }, 'Renaming keeps existing checks. Targets with automatic fit re-score immediately.'),
+        h('div', { className: 'stoa-btns', style: { marginTop: 4 } },
+          h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'primary', disabled: saving,
+            onClick: () => saveEdit({ requirements: reqDraft.filter(r => r.label.trim()).map(r => ({ from: r.from, label: r.label.trim() })) }, 'Requirements saved & map rescored.') }, saving ? 'Saving…' : 'Save & rescore'),
+          h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setEditCol('') }, 'Cancel')))
+        : (rates.length ? [h('p', { key: 'p', className: 'sd-strat-lead' }, say.needsLead),
+          rates.map(rate => h('button', { type: 'button', key: rate.label, className: 'sd-strat-row sd-strat-rate', 'aria-pressed': lit('req', rate.label),
+            title: (rate.of ? rate.shown + ' of ' + rate.of + ' companies show it. ' : 'Not checked yet. ') + 'Press to light them up on the map.', onClick: () => light('req', rate.label, 'Shows: ' + rate.label) },
+          h('span', null, rate.label), h('i', { className: 'sd-strat-meter' }, h('i', { style: { width: Math.max(2, rate.rate) + '%' } })), h('b', null, rate.of ? rate.rate + '%' : '—'))),
+          h('button', { key: 'w', type: 'button', className: 'sd-strat-link', onClick: toWeights }, 'Change how much each one counts  ↓')]
+          : h('p', { className: 'sd-strat-lead', 'data-empty': '1' }, say.noNeeds))),
     // A map is something people send on, and the plugin prints these on it. Say so where they are read and written.
     h('p', { className: 'sd-strat-shared sd-strat-foot' }, say.foot))
 }
@@ -2087,18 +2695,16 @@ function GtmTab({ state, openRecord, showPipe, children }) {
   }
   const pin = () => { setPinned(view); try { storage.set('gtm.view', view) } catch { /* no storage: it opens on Maps */ } }
   const pipes = state.pipelines || []
-  const counts = { maps: (state.markets || []).length, motions: motions ? motions.motions.length : 0, assets: hub ? hub.assets.length + hub.links.length : 0 }
   const now = VIEWS.find(item => item[0] === view) || VIEWS[0]
   const shape = (state.playbook || {}).shape
+  const tabName = marketTabLabel(shape)
   return h('div', { className: 'sd-gtm' },
-    h('div', { className: 'sd-gtm-bar' },
-      h('div', { className: 'sd-gtm-views', role: 'tablist', 'aria-label': 'What the GTM tab shows' }, VIEWS.map(item =>
-        h('button', { type: 'button', key: item[0], role: 'tab', id: 'sd-gtm-' + item[0], className: 'sd-gtm-view', 'aria-selected': view === item[0], onClick: () => $gtmView.set(item[0]) }, item[1], counts[item[0]] ? h('sup', null, counts[item[0]]) : null))),
+    h('div', { className: 'sd-gtm-meta' },
+      h('p', { className: 'sd-gtm-what' }, view === 'maps' ? gtmWords(shape).tab : now[2]),
       h('button', { type: 'button', className: 'sd-gtm-pin', 'aria-pressed': pinned === view, disabled: pinned === view, onClick: pin,
-        title: pinned === view ? 'The GTM tab opens on ' + now[1] : 'Make ' + now[1] + ' the view the GTM tab opens on' },
-      h('svg', { width: 13, height: 13, viewBox: '0 0 14 14', 'aria-hidden': 'true' }, h('path', { d: 'M5 1.8h4l-.5 4 2 2.2v1H3.5V8l2-2.2zM7 9v3.6' })),
-      pinned === view ? 'Opens here' : 'Pin as the opening view')),
-    h('p', { className: 'sd-gtm-what' }, view === 'maps' ? gtmWords(shape).tab : now[2]),
+        title: pinned === view ? tabName + ' opens on ' + now[1] : 'Make ' + now[1] + ' the view ' + tabName + ' opens on' },
+      h('svg', { width: 12, height: 12, viewBox: '0 0 14 14', 'aria-hidden': 'true' }, h('path', { d: 'M5 1.8h4l-.5 4 2 2.2v1H3.5V8l2-2.2zM7 9v3.6' })),
+      pinned === view ? 'Opens here' : 'Pin as opening view')),
     view === 'maps' ? h('div', { className: 'sd-maps', role: 'tabpanel', 'aria-labelledby': 'sd-gtm-maps' },
       // A market map is kept with the pipeline it was made in. With several pipelines, say which one's maps these are.
       pipes.length > 1 && showPipe ? h('div', { className: 'sd-gtm-pipes' }, h('span', { className: 'stoa-sub' }, 'Maps are kept with a pipeline, and “Add to pipeline” adds to that one. Showing:'),
@@ -2160,7 +2766,7 @@ function Drop({ label, sub, title, on, name, children }) {
   useEffect(() => {
     if (!open) return undefined
     const away = event => { if (box.current && !box.current.contains(event.target)) setOpen(false) }
-    const key = event => { if (event.key === 'Escape') setOpen(false) }
+    const key = event => { if (event.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') setOpen(false) }
     document.addEventListener('pointerdown', away)
     document.addEventListener('keydown', key)
     return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', key) }
@@ -2335,7 +2941,7 @@ function NewPipeline({ start, done }) {
 }
 
 /** What the Stoa page draws at the head of its Pipeline tab in this app. The page's own funnel and board follow it. */
-function PipelinesHead({ state, showPipe, filter, openGroup }) {
+function PipelinesHead({ state, showPipe, filter, openGroup, hideFigures }) {
   const query = useQuery({ queryKey: PKEY, queryFn: () => api('/app/pipelines/overview'), staleTime: 1500, refetchInterval: 30000 })
   const [adding, setAdding] = useState(false)
   const f = filter ? filter.use(filter.store) : null
@@ -2346,12 +2952,17 @@ function PipelinesHead({ state, showPipe, filter, openGroup }) {
   if (!card) return null
   const terms = (state.playbook || {}).terms || {}, one = terms.group || 'group', many = terms.groups || 'groups'
   const narrowed = f && f.group ? (state.groups || []).find(group => same(group.name, f.group)) : null
-  return h('div', { className: 'sd-p', 'data-narrowed': narrowed ? '1' : '0' },
-    h('div', { className: 'sd-pp-bar' },
-      h('span', { className: 'stoa-eyebrow sd-pp-label' }, cards.length > 1 ? 'Pipelines' : 'Pipeline'),
-      h(Picker, { cards, showing: card.id, pick: showPipe }),
-      filter && state.playbook ? h(GroupPick, { state, filter, openGroup, won: card.won_label, billing: card.billing, currency: card.currency }) : null,
-      data.tour || adding ? null : h('button', { type: 'button', className: 'stoa-btn sd-p-add', onClick: () => setAdding(true) }, '+  New pipeline')),
+  const multi = cards.length > 1
+  const canAddPipe = !data.tour && !adding
+  const hasGroupPick = Boolean(filter && state.playbook)
+  const showBar = multi || hasGroupPick || canAddPipe
+  const hidingFigures = Boolean(hideFigures && !narrowed && !(card.kind === 'lead' && !data.tour))
+  return h('div', { className: 'sd-p', 'data-narrowed': narrowed ? '1' : '0', 'data-compact-head': hidingFigures ? '1' : '0' },
+    showBar ? h('div', { className: 'sd-pp-bar', 'data-compact': multi ? '0' : '1' },
+      multi ? h('span', { className: 'stoa-eyebrow sd-pp-label' }, 'Pipelines') : null,
+      multi ? h(Picker, { cards, showing: card.id, pick: showPipe }) : null,
+      hasGroupPick ? h(GroupPick, { state, filter, openGroup, won: card.won_label, billing: card.billing, currency: card.currency }) : null,
+      canAddPipe ? h('button', { type: 'button', className: 'stoa-btn sd-p-add', onClick: () => setAdding(true) }, '+  New pipeline') : null) : null,
     narrowed ? h('p', { className: 'sd-gtm-what sd-p-one' },
       h('b', null, narrowed.name), narrowed.client ? ' · for ' + narrowed.client : ' · no client on it yet', narrowed.status === 'open' ? '' : ' · ' + narrowed.status_label.toLowerCase(), ' ',
       openGroup ? h('button', { type: 'button', className: 'stoa-btn', onClick: () => openGroup(narrowed.name) }, 'Open the ' + one + '’s page') : null,
@@ -2364,11 +2975,11 @@ function PipelinesHead({ state, showPipe, filter, openGroup }) {
           } },
           [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => h('option', { key: n, value: String(n) }, String(n))))) : null,
       h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => filter.set({ group: '' }) }, 'Show all ' + many))
-      : h('p', { className: 'sd-gtm-what' }, FOR[card.shape] || FOR.deals),
+      : null,
     card.billing ? h(Billing, { key: card.id, state }) : null,
     adding ? h(NewPipeline, { start: card.shape in FOR ? card.shape : 'deals',
       done: id => { setAdding(false); if (id) showPipe(id) } }) : null,
-    narrowed ? h(GroupFigures, { group: narrowed, card, one }) : h(Figures, { card, data }))
+    narrowed ? h(GroupFigures, { group: narrowed, card, one }) : (hidingFigures ? null : h(Figures, { card, data })))
 }
   /** What the GTM tab is showing, in words for the agent: the view, and the map or motion that is open. */
   function gtmLooking(market) {
@@ -2381,164 +2992,172 @@ function PipelinesHead({ state, showPipe, filter, openGroup }) {
     }
     return bits
   }
-  return { $gtmView, GtmTab, MapStrategy, MapNumbers, MapArchive, PipelinesHead, gtmLooking, AddToMotion, RecordMotions }
+  return { $gtmView, $motionAsk, GtmTab, MapStrategy, MapNumbers, MapArchive, PipelinesHead, gtmLooking, AddToMotion, RecordMotions }
 })()
-const { $gtmView, GtmTab, MapStrategy, MapNumbers, MapArchive, PipelinesHead, gtmLooking, AddToMotion, RecordMotions } = GTM
+const { $gtmView, $motionAsk, GtmTab, MapStrategy, MapNumbers, MapArchive, PipelinesHead, gtmLooking, AddToMotion, RecordMotions } = GTM
 
 const CSS = `
-/* The look. Surfaces, words and lines are the app's theme (--ui-*), so every theme carries it.
-   Labels, figures and anything you press are set in the app's mono face; sentences stay in its text face.
-   Corners are square and lines are hairlines. A quantity is drawn as dots, never as a smooth bar.
-   Heat (--stoa-h1 to h7) is the one set of colours Stoa brings: the ramp its artwork is drawn in, cold to hot. */
-.stoa { font-size: 13px; line-height: 1.45; color: var(--ui-text-primary);
-  --stoa-mono: var(--font-mono, "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace);
+/* The look. Surfaces, words and lines inherit the host's theme (--ui-*), so both Hermes Desktop and StoaDesk stay
+   cohesive in Light and Dark. Clean native Apple radii, hairlines, SF Pro UI typography, and tabular mono figures.
+   Heat (--stoa-h1 to h7) is the ramp Stoa's data visuals draw in, cold to hot. */
+.stoa { font-size: 13.5px; line-height: 1.46; color: var(--ui-text-primary);
+  --stoa-sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif);
+  --stoa-mono: var(--font-mono, ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace);
   --stoa-accent: var(--ui-accent);
   --stoa-on-accent: var(--dt-midground-foreground, #fff);
-  --stoa-accent-text: color-mix(in oklab, var(--ui-accent) 58%, var(--ui-text-primary));
-  --stoa-accent-soft: color-mix(in srgb, var(--ui-accent) 16%, transparent);
-  --stoa-accent-line: color-mix(in srgb, var(--ui-accent) 58%, transparent);
-  --stoa-h1: #2150cc; --stoa-h2: #2c86d9; --stoa-h3: #30b4c4; --stoa-h4: #48c78c; --stoa-h5: #f2b24c; --stoa-h6: #f4967e; --stoa-h7: #f3a9c0;
+  --stoa-accent-text: color-mix(in oklab, var(--ui-accent) 82%, var(--ui-text-primary));
+  --stoa-accent-soft: var(--sd-accent-soft, color-mix(in srgb, var(--ui-accent) 8%, transparent));
+  --stoa-accent-line: color-mix(in srgb, var(--ui-accent) 26%, transparent);
+  --stoa-h1: #27272A; --stoa-h2: #4B5563; --stoa-h3: #3D6A78; --stoa-h4: #296E47; --stoa-h5: #A86214; --stoa-h6: #B8523A; --stoa-h7: #B3392E;
   --stoa-heat: linear-gradient(90deg, var(--stoa-h1), var(--stoa-h2), var(--stoa-h3), var(--stoa-h4), var(--stoa-h5), var(--stoa-h6), var(--stoa-h7));
-  --stoa-bar: linear-gradient(90deg, var(--stoa-h1), var(--stoa-h2) 46%, var(--ui-text-primary));      /* the quiet one: blue to the colour of the words */
-  --stoa-r: 2px;
+  --stoa-bar: linear-gradient(90deg, var(--stoa-h1), var(--stoa-h2) 46%, var(--ui-text-primary));
+  --stoa-r: 8px;
+  --stoa-r-lg: 12px;
+  --stoa-ease: var(--sd-ease, cubic-bezier(0.22, 1, 0.36, 1));
   --stoa-page: var(--background, #0d1015);
+  --stoa-card-bg: var(--ui-bg-elevated, var(--ui-bg-card));
+  --stoa-card-shadow: var(--sd-shadow-card, 0 1px 2px rgba(0, 0, 0, .04));
+  --stoa-select-chevron: var(--sd-select-chevron, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1.25 1.25L5 4.75L8.75 1.25' stroke='%23888890' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"));
   /* Two sets of stripes that cross: what is left is a grid of 2px dots, 4px apart. Used as a mask. */
   --stoa-grid: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px), repeating-linear-gradient(0deg, #000 0 2px, transparent 2px 4px); }
 .stoa *, .stoa *::before, .stoa *::after { box-sizing: border-box; }
 /* The app turns text selection off for the whole window and back on for its own messages. The desk's text (a name, an
    email, a note, an answer) is the person's to select and copy. A card that is dragged, and a button, stay as they were. */
-.stoa { -webkit-user-select: text; user-select: text; }
+.stoa { -webkit-user-select: text; user-select: text; font-family: var(--stoa-sans); }
 .stoa [draggable="true"], .stoa [draggable="true"] *, .stoa button, .stoa [role="button"], .stoa summary { -webkit-user-select: none; user-select: none; }
 .stoa button.stoa-proplink, .stoa input, .stoa textarea { -webkit-user-select: text; user-select: text; }
 .stoa-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .stoa-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 12px 18px; }
-.stoa-page { height: 100%; overflow: auto; padding: 24px 34px 0; }
-.stoa-wrap { max-width: 1320px; margin: 0 auto; container-type: inline-size; }
-.stoa-eyebrow { font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--ui-text-tertiary); }
-.stoa-figure { display: flex; align-items: flex-end; gap: 10px; margin-top: 6px; font-family: var(--stoa-mono); font-size: 30px; font-weight: 600; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.stoa-figure small { font-size: 11.5px; font-weight: 400; letter-spacing: .02em; color: var(--ui-text-tertiary); padding-bottom: 3px; }
-.stoa-page .stoa-figure { font-size: 44px; }
-.stoa-page .stoa-figure small { padding-bottom: 1px; }
+.stoa-page { height: 100%; overflow: auto; padding: 14px 28px 0; }
+.stoa-wrap { max-width: 1280px; margin: 0 auto; padding-bottom: 84px; container-type: inline-size; }
+.stoa-eyebrow { font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-figure { display: flex; align-items: flex-end; gap: 10px; margin-top: 6px; font-family: var(--stoa-sans); font-size: 30px; font-weight: 700; letter-spacing: -.03em; line-height: 1.08; font-variant-numeric: tabular-nums; }
+.stoa-figure small { font-size: 12.5px; font-weight: 400; letter-spacing: 0; color: var(--ui-text-tertiary); padding-bottom: 3px; }
+.stoa-page .stoa-figure { margin-top: 0; font-size: 22px; align-items: baseline; gap: 7px; }
+.stoa-page .stoa-figure small { padding-bottom: 0; font-size: 12px; }
 /* The figure that matters, set in dots. */
-.stoa-dotfig { display: block; height: 28px; width: auto; overflow: visible; }
-.stoa-page .stoa-dotfig { height: 42px; }
+.stoa-dotfig { display: block; height: 26px; width: auto; overflow: visible; }
+.stoa-page .stoa-dotfig { height: 20px; }
 .stoa-dotfig rect { fill: var(--ui-text-primary); }
-/* The line under the header: one row of dots, blue running to white. */
-.stoa-rule { height: 2px; margin: 14px 0 4px; background: var(--stoa-bar); -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px); mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px); }
-.stoa-sub { color: var(--ui-text-tertiary); font-size: 12px; }
+/* Clean hairline divider beneath the header. */
+.stoa-rule { height: 1px; margin: 6px 0 0; background: var(--ui-stroke-secondary); }
+.stoa-sub { color: var(--ui-text-tertiary); font-size: 12.5px; }
 .stoa-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stoa-sec { margin-top: 16px; }
-.stoa-sechead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 8px 4px; }
-/* A section opens with three shades of block, light to dark: the same dots, at the size of a letter. */
-.stoa-sechead > .stoa-eyebrow:first-child::before, .stoa-rpsechead h3::before { content: "░▒▓"; margin-right: 8px; letter-spacing: 0; font-family: var(--stoa-mono); font-weight: 400;
-  background: var(--stoa-bar); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.stoa-row { display: flex; gap: 8px; align-items: flex-start; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stoa-sec { margin-top: 18px; }
+.stoa-sechead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 6px 6px; }
+.stoa-sechead > .stoa-eyebrow:first-child::before, .stoa-rpsechead h3::before { content: none; }
+.stoa-row { display: flex; gap: 8px; align-items: flex-start; width: 100%; padding: 7px 9px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .14s ease; }
 .stoa-row:hover { background: var(--ui-row-hover-background); }
-.stoa-row[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2px 0 0 var(--stoa-accent); }
-.stoa-dot { flex: none; width: 6px; height: 6px; margin-top: 6px; background: var(--ui-text-quaternary); }
+.stoa-row[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
+.stoa-dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--ui-text-quaternary); }
 .stoa-dot[data-tone="bad"] { background: var(--ui-red); }
 .stoa-dot[data-tone="warn"] { background: var(--ui-orange); }
 .stoa-dot[data-tone="good"] { background: var(--stoa-accent); }
 .stoa-grow { flex: 1; min-width: 0; }
 .stoa-name { font-weight: 550; }
-.stoa-num { flex: none; font-family: var(--stoa-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); white-space: nowrap; }
-.stoa-num[data-tone="bad"] { color: var(--ui-red); }
-.stoa-num[data-tone="warn"] { color: var(--ui-orange); }
-.stoa-box { padding: 12px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); }
-.stoa-detail { margin: 2px 0 10px; }
+.stoa-num { flex: none; font-family: var(--stoa-sans); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); white-space: nowrap; }
+.stoa-num[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-num[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-box { padding: 14px 16px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-detail { margin: 4px 0 12px; }
 .stoa-inchat { max-width: 460px; margin: 6px 0; }
 .stoa-chatwide { max-width: 640px; margin: 6px 0; container-type: inline-size; }
 .stoa-chathead { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; margin-bottom: 8px; }
 .stoa-chatlist { margin-top: 10px; }
-.stoa-chatlisthead { display: flex; gap: 8px; align-items: baseline; padding: 0 0 3px; }
+.stoa-chatlisthead { display: flex; gap: 8px; align-items: baseline; padding: 0 0 4px; }
 .stoa-chatday .stoa-trow { grid-template-columns: minmax(0, 1fr) auto; }
 .stoa-chatday .stoa-trow > .stoa-tacts { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; padding: 0 0 8px 23px; }
 .stoa-chatrec { grid-column: 1 / -1; padding: 0 0 10px 8px; }
-.stoa-chatfoot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; margin-top: 12px; padding-top: 10px; border-top: 1px dotted var(--ui-stroke-primary); }
-/* Every bar is a row or two of dots: lit as far as it is filled. */
+.stoa-chatfoot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--ui-stroke-secondary); }
+/* Meters and progress bars */
 .stoa-meter, .stoa-weight, .stoa-rate u, .stoa-fc u, .stoa-billbar, .stoa-path > *::after { -webkit-mask-image: var(--stoa-grid); mask-image: var(--stoa-grid); -webkit-mask-composite: source-in; mask-composite: intersect; }
 .stoa-meter { display: flex; margin: 8px 0 4px; }
 .stoa-meter i { flex: 1; height: 4px; background: var(--ui-stroke-primary); }
-/* Lit dots take their colour from the heat ramp: --pos is where along it this piece sits, --size how many pieces share it. */
 .stoa-meter i[data-on="1"], .stoa-weight i, .stoa-path > [data-state="done"]::after, .stoa-path > [data-state="now"]::after, .stoa-path > [data-state="won"]::after { background: var(--stoa-heat); background-size: var(--size, 100%) 100%; background-position: var(--pos, 0) 0; }
-.stoa-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin: 14px 0 2px; padding-top: 12px; border-top: 1px dotted var(--ui-stroke-primary); }
+.stoa-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin: 14px 0 2px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-facts span { display: block; overflow-wrap: anywhere; }
 .stoa-next { margin-top: 10px; }
-.stoa-log { margin-top: 10px; padding-top: 8px; border-top: 1px dotted var(--ui-stroke-primary); }
-.stoa-log p { margin: 0 0 5px; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-log { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-log p { margin: 0 0 5px; font-size: 12.5px; color: var(--ui-text-secondary); }
 .stoa-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
-.stoa-btn, .stoa-select { height: 28px; padding: 0 11px; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary); font-family: var(--stoa-mono); font-size: 11.5px; cursor: pointer; }
-.stoa-btn, .stoa-select { transition: background .15s ease, opacity .15s ease; }
-.stoa-btn:hover, .stoa-select:hover { background: var(--ui-control-hover-background); }
-.stoa-btn[data-kind="primary"]:hover { background: var(--stoa-accent); opacity: .88; }
+.stoa-btn, .stoa-select { height: 30px; padding: 0 12px; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background-color: var(--ui-bg-elevated, transparent); color: var(--ui-text-primary); font-family: var(--stoa-sans); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.stoa-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; line-height: 1; white-space: nowrap; flex-shrink: 0; }
+.stoa-select { -webkit-appearance: none; appearance: none; display: inline-flex; align-items: center; line-height: normal; padding: 0 28px 0 10px; background-image: var(--stoa-select-chevron); background-repeat: no-repeat; background-position: right 9px center; background-size: 10px 6px; vertical-align: middle; text-overflow: ellipsis; }
+.stoa-select::picker-icon, select.stoa-field::picker-icon { display: none; }
+.stoa-btn, .stoa-select { transition: background-color .15s var(--stoa-ease), border-color .15s ease, color .15s ease, opacity .15s ease, box-shadow .15s ease; }
+.stoa-btn:hover, .stoa-select:hover { background-color: var(--ui-row-hover-background); }
 .stoa-btn[data-kind="primary"] { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent); font-weight: 600; }
-.stoa-btn[data-kind="quiet"] { border-color: transparent; color: var(--ui-text-secondary); }
-.stoa-btn:disabled, .stoa-select:disabled { opacity: .5; cursor: default; }
-/* A tag is a word in square brackets, with no box round it. */
-.stoa-chip { display: inline-block; font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--ui-text-tertiary); white-space: nowrap; }
-.stoa-chip::before { content: "["; margin-right: 2px; opacity: .55; }
-.stoa-chip::after { content: "]"; margin-left: 1px; opacity: .55; }
-.stoa-chip[data-tone="bad"] { color: var(--ui-red); }
-.stoa-chip[data-tone="warn"] { color: var(--ui-orange); }
-.stoa-chip[data-tone="good"] { color: var(--stoa-accent-text); }
-.stoa-chip[data-wrap="1"] { white-space: normal; overflow-wrap: anywhere; }
-.stoa-chips { display: flex; flex-wrap: wrap; gap: 5px 9px; margin-top: 7px; }
+.stoa-btn[data-kind="primary"]:hover { background: var(--ui-accent-hover, var(--stoa-accent)); border-color: var(--ui-accent-hover, var(--stoa-accent)); opacity: 1; }
+.stoa-btn[data-kind="quiet"] { border-color: transparent; background: transparent; color: var(--ui-text-secondary); }
+.stoa-btn[data-kind="quiet"]:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.stoa-btn:disabled, .stoa-select:disabled { opacity: .45; cursor: default; }
+/* Clean soft macOS status pill (replaces terminal [BRACKETED] tags) */
+.stoa-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--ui-control-hover-background); font-family: var(--stoa-sans); font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ui-text-secondary); white-space: nowrap; }
+.stoa-chip[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); background: color-mix(in srgb, var(--ui-red) 11%, transparent); }
+.stoa-chip[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); background: color-mix(in srgb, var(--ui-orange) 13%, transparent); }
+.stoa-chip[data-tone="good"] { color: var(--stoa-accent-text); background: var(--stoa-accent-soft); }
+.stoa-chip[data-wrap="1"] { white-space: normal; overflow-wrap: anywhere; border-radius: 8px; }
+.stoa-chips { display: flex; flex-wrap: wrap; gap: 5px 7px; margin-top: 7px; }
 .stoa-chips > * { min-width: 0; }
-.stoa-foot { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px dotted var(--ui-stroke-primary); }
-/* Tabs: a strip of cells. Where you are is shown the way a terminal shows it, light on dark turned round. */
-.stoa-tabs { display: inline-flex; margin: 18px 0 18px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); }
-.stoa-tab { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 14px; border: 0; border-radius: 0; background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-mono); font-size: 12px; cursor: pointer; outline: none; transition: background .15s ease, color .15s ease; }
-.stoa-tab + .stoa-tab { border-left: 1px solid var(--ui-stroke-tertiary); }
-.stoa-tab:hover { color: var(--ui-text-primary); background: var(--ui-control-hover-background); }
-.stoa-tab[data-on="1"], .stoa-tab[data-on="1"]:hover { background: var(--ui-text-primary); color: var(--stoa-page); font-weight: 600; }
-.stoa-tab small { font-size: 10px; opacity: .6; }
-.stoa-tab[data-on="1"] small { opacity: .75; }
+.stoa-foot { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--ui-stroke-secondary); }
+/* Tabs: authentic macOS Sequoia Segmented Control */
+.stoa-tabs { display: inline-flex; align-items: center; gap: 2px; margin: 18px 0 18px; padding: 3px; border: 0; border-radius: 10px; background: var(--sd-seg-bg, var(--ui-control-hover-background)); box-shadow: var(--sd-track-inset, inset 0 0.5px 1.5px rgba(0, 0, 0, .06)); }
+.stoa-tab { position: relative; flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border: 0; border-radius: 7px; background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 12.5px; font-weight: 500; cursor: pointer; outline: none; transition: background .18s var(--stoa-ease), color .15s ease, box-shadow .18s var(--stoa-ease); }
+.stoa-tab:hover { color: var(--ui-text-primary); }
+.stoa-tab[data-on="1"], .stoa-tab[data-on="1"]:hover { background: var(--sd-seg-thumb, var(--ui-bg-elevated, var(--stoa-page))); color: var(--ui-text-primary); font-weight: 600; box-shadow: var(--sd-seg-shadow, 0 1px 3px rgba(0, 0, 0, .1)); }
+.stoa-tab small { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, var(--ui-text-primary) 7%, transparent); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); opacity: 1; }
+.stoa-tab[data-on="1"] small { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); opacity: 1; }
+.stoa-tab[data-kbd]::after { content: attr(data-kbd); position: absolute; top: calc(100% + 7px); left: 50%; transform: translate(-50%, -2px); padding: 2px 6px; border-radius: 5px; background: var(--sd-toast-bg, var(--ui-text-primary)); color: var(--sd-toast-ink, var(--stoa-page)); border: 1px solid var(--sd-glass-border, var(--ui-stroke-primary)); font-size: 10.5px; font-weight: 550; letter-spacing: .02em; line-height: 1.3; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .16s ease .28s, transform .18s var(--stoa-ease) .28s; box-shadow: 0 4px 12px rgba(0, 0, 0, .14); z-index: 50; }
+.stoa-tab[data-kbd]:hover::after, .stoa-tab[data-kbd]:focus-visible::after { opacity: .94; transform: translate(-50%, 0); }
 .stoa button:focus-visible, .stoa select:focus-visible, .stoa input:focus-visible { outline: 2px solid var(--stoa-accent-line); outline-offset: 2px; }
-.stoa-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px 36px; align-items: start; }
+.stoa select.stoa-select:focus-visible, .stoa select.stoa-field:focus-visible { outline: none; border-color: var(--stoa-accent-line); box-shadow: 0 0 0 3px var(--stoa-accent-soft); }
+.stoa-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px 32px; align-items: start; }
 .stoa-split[data-side="1"] { grid-template-columns: minmax(0, 1fr) 340px; }
-.stoa-split > .stoa-box { position: sticky; top: 0; max-height: calc(100vh - 235px); overflow-y: auto; }   /* it ends above the dock */
-.stoa-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(176px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 8px; }
-.stoa-colhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 2px 8px; }
-.stoa-card { display: block; width: 100%; margin-bottom: 8px; padding: 10px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.stoa-card { transition: border-color .15s ease, transform .15s ease; }
-.stoa-card:hover, .stoa-card[data-open="1"] { border-color: var(--ui-stroke-primary); }
-.stoa-card:hover { transform: translateY(-1px); }
-.stoa-card[data-open="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); }
+.stoa-split > .stoa-box { position: sticky; top: 0; max-height: calc(100vh - 185px); overflow-y: auto; }
+@container (max-width: 920px) {
+  .stoa-split[data-side="1"] { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .stoa-split > .stoa-box { position: static; max-height: none; }
+}
+.stoa-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(182px, 1fr); gap: 10px; overflow-x: auto; padding-bottom: 10px; }
+.stoa-colhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 4px 8px; }
+.stoa-card { display: block; width: 100%; margin-bottom: 8px; padding: 11px 12px; border: 0; border-radius: 10px; background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stoa-card { transition: box-shadow .18s var(--stoa-ease), transform .18s var(--stoa-ease), background .15s ease; }
+.stoa-card:hover { box-shadow: var(--sd-shadow-card-hover, 0 6px 18px rgba(0, 0, 0, .08), 0 0 0 1px var(--ui-stroke-primary)); transform: translateY(-1px); }
+.stoa-card[data-open="1"] { box-shadow: 0 0 0 1.5px var(--stoa-accent), var(--stoa-card-shadow); background: color-mix(in srgb, var(--stoa-accent) 4%, var(--stoa-card-bg)); }
 .stoa-cardfoot { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; margin-top: 6px; font-size: 12px; }
-.stoa-cardfoot em { flex: none; font-style: normal; font-family: var(--stoa-mono); font-size: 10.5px; color: var(--ui-text-tertiary); }
-.stoa-card h5 { display: flex; justify-content: space-between; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; }
-.stoa-card[data-tone="bad"] { box-shadow: inset 2px 0 0 var(--ui-red); }
-.stoa-card[data-tone="warn"] { box-shadow: inset 2px 0 0 var(--ui-orange); }
-.stoa-cardwho { margin-top: 1px; font-size: 12px; color: var(--ui-text-tertiary); }
+.stoa-cardfoot em { flex: none; font-style: normal; font-size: 11px; color: var(--ui-text-tertiary); }
+.stoa-card h5 { display: flex; justify-content: space-between; gap: 8px; margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
+.stoa-card[data-tone="bad"] { box-shadow: inset 3px 0 0 var(--ui-red), var(--stoa-card-shadow); }
+.stoa-card[data-tone="warn"] { box-shadow: inset 3px 0 0 var(--ui-orange), var(--stoa-card-shadow); }
+.stoa-cardwho { margin-top: 2px; font-size: 12px; color: var(--ui-text-tertiary); }
 .stoa-cardwho[data-none="1"] { color: var(--ui-text-quaternary); }
-.stoa-cardnext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 7px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.stoa-cardnext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 7px; font-size: 12.5px; line-height: 1.42; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
 .stoa-cardnext[data-none="1"] { color: var(--ui-text-quaternary); }
-.stoa-cardmeta { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 8px; padding-top: 7px; border-top: 1px dotted var(--ui-stroke-secondary); }
-.stoa-cardmeta em { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; font-family: var(--stoa-mono); font-size: 10.5px; color: var(--ui-text-tertiary); }
-.stoa-cardfacts { display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; }
-.stoa-cardfact { font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); white-space: nowrap; }
-.stoa-cardfact[data-tone="bad"] { color: var(--ui-red); }
-.stoa-cardfact[data-tone="warn"] { color: var(--ui-orange); }
-.stoa-cardfact[data-tone="good"] { color: var(--stoa-accent-text); }
+.stoa-cardmeta { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-cardmeta em { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; font-size: 11px; color: var(--ui-text-tertiary); }
+.stoa-cardfacts { display: flex; flex-wrap: wrap; gap: 3px 8px; min-width: 0; }
+.stoa-cardfact { font-family: var(--stoa-sans); font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ui-text-tertiary); white-space: nowrap; }
+.stoa-cardfact[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); font-weight: 600; }
+.stoa-cardfact[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); font-weight: 600; }
+.stoa-cardfact[data-tone="good"] { color: var(--stoa-accent-text); font-weight: 600; }
 .stoa-boardwrap { position: relative; }
-.stoa-peek { position: absolute; z-index: 40; padding: 12px 14px 10px; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background: var(--stoa-page); box-shadow: 0 10px 34px rgba(0, 0, 0, .22); font-size: 12.5px; pointer-events: none; animation: stoa-peekin .14s ease both; }
-@keyframes stoa-peekin { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+.stoa-peek { position: absolute; z-index: 40; padding: 14px 16px 12px; border: 1px solid var(--ui-stroke-primary); border-radius: 13px; background: var(--sd-glass-strong, var(--stoa-page)); -webkit-backdrop-filter: saturate(180%) blur(22px); backdrop-filter: saturate(180%) blur(22px); box-shadow: var(--sd-shadow-sheet, 0 16px 42px rgba(0, 0, 0, .18)); font-size: 12.5px; pointer-events: none; animation: stoa-peekin .16s var(--stoa-ease) both; }
+@keyframes stoa-peekin { from { opacity: 0; transform: translateY(4px) scale(.985); } to { opacity: 1; transform: none; } }
 .stoa-peekhead b { display: block; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
-.stoa-peekhead .stoa-sub { display: block; margin-top: 2px; font-family: var(--stoa-mono); font-size: 10.5px; }
-.stoa-peeksec { margin-top: 10px; padding-top: 9px; border-top: 1px dotted var(--ui-stroke-secondary); }
+.stoa-peekhead .stoa-sub { display: block; margin-top: 2px; font-size: 11.5px; }
+.stoa-peeksec { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-peeksec > small { display: block; margin-bottom: 3px; }
 .stoa-peektext { overflow-wrap: anywhere; }
 .stoa-peeklog { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; margin-top: 4px; }
 .stoa-peeklog:first-of-type { margin-top: 0; }
-.stoa-peekkind { font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-peekkind { font-family: var(--stoa-sans); font-size: 10.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .stoa-peeklog .stoa-peektext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.stoa-peekfoot { margin-top: 10px; padding-top: 8px; border-top: 1px dotted var(--ui-stroke-secondary); font-size: 11px; }
+.stoa-peekfoot { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-secondary); font-size: 11.5px; }
 @media (prefers-reduced-motion: reduce) { .stoa-peek { animation: none; } }
-.stoa-empty { padding: 10px 2px; color: var(--ui-text-quaternary); }
+.stoa-empty { padding: 10px 4px; color: var(--ui-text-quaternary); font-size: 12.5px; }
 .stoa-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
-/* A column is as wide as its share and no wider: whatever is in it folds, so one long word or tag cannot push a card past its edge. */
 .stoa-cols > * { min-width: 0; }
-.stoa-company { padding: 10px 0; border-top: 1px dotted var(--ui-stroke-primary); overflow-wrap: anywhere; }
+.stoa-company { padding: 10px 0; border-top: 1px solid var(--ui-stroke-secondary); overflow-wrap: anywhere; }
 .stoa-company:first-of-type { border-top: 0; }
 /* Fit is heat: a better fit is a hotter mark. */
 .stoa-fit { font-family: var(--stoa-mono); font-size: 9px; letter-spacing: 2px; color: var(--stoa-h4); white-space: nowrap; }
@@ -2548,65 +3167,170 @@ const CSS = `
 .stoa-rate u { display: block; height: 4px; background: var(--ui-stroke-primary); overflow: hidden; }
 .stoa-rate u i { display: block; height: 100%; background: var(--ui-text-primary); }
 .stoa-reading { max-width: 70ch; margin: 8px 0 0; color: var(--ui-text-secondary); white-space: pre-line; }
-.stoa-h2 { margin: 26px 0 8px; font-size: 15px; font-weight: 600; }
+.stoa-h2 { margin: 26px 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -.015em; }
 .stoa-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.stoa-filters .stoa-input { flex: 1 1 120px; min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary); font: inherit; font-size: 12px; outline: none; }
-.stoa-filters .stoa-input:focus { border-color: var(--ui-stroke-primary); }
+.stoa-filters .stoa-input { flex: 1 1 140px; min-width: 0; height: 30px; padding: 0 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); color: var(--ui-text-primary); font: inherit; font-size: 12.5px; outline: none; transition: border-color .15s ease, background .15s ease; }
+.stoa-filters .stoa-input:focus { border-color: var(--stoa-accent); background: var(--stoa-card-bg); }
 .stoa-filters .stoa-input::placeholder { color: var(--ui-text-quaternary); }
-.stoa-filters .stoa-select { max-width: 150px; }
-.stoa-toggle { height: 28px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-mono); font-size: 11.5px; cursor: pointer; }
-.stoa-toggle[data-on="1"] { border-color: var(--stoa-accent-line); color: var(--ui-text-primary); background: var(--stoa-accent-soft); }
-/* The funnel: each stage a block of dots, cold where records come in and hot where they are won. */
-.stoa-funnel { margin: 0 0 20px; padding: 16px 18px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); }
+.stoa-filters .stoa-select { max-width: 155px; }
+.stoa-toggle { height: 30px; padding: 0 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--stoa-card-bg); color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
+.stoa-toggle:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-toggle[data-on="1"] { border-color: var(--stoa-accent-line); color: var(--stoa-accent-text); background: var(--stoa-accent-soft); font-weight: 600; }
+/* The funnel: Apple-native tapering SVG flow aligned 1:1 with the board columns */
+.stoa-funnel { margin: 0 0 18px; padding: 14px 16px 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
 .stoa-funnel svg { display: block; width: 100%; height: auto; overflow: visible; }
-.stoa-funnel text { font-family: var(--stoa-mono); }
-.stoa-fn-block { fill: var(--stoa-h3); }
-.stoa-fn-step[data-heat="1"] .stoa-fn-block { fill: var(--stoa-h1); } .stoa-fn-step[data-heat="2"] .stoa-fn-block { fill: var(--stoa-h2); }
-.stoa-fn-step[data-heat="4"] .stoa-fn-block { fill: var(--stoa-h4); } .stoa-fn-step[data-heat="5"] .stoa-fn-block { fill: var(--stoa-h5); }
-.stoa-fn-step[data-heat="6"] .stoa-fn-block { fill: var(--stoa-h6); }
-/* Where a record is won is not one more colour on the ramp: it is white, and it glows. */
-.stoa-fn-won { fill: var(--ui-text-primary); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--ui-text-primary) 70%, transparent)) drop-shadow(0 0 16px color-mix(in srgb, var(--stoa-h7) 60%, transparent)); }
-.stoa-fn-block, .stoa-fn-won { transform-box: fill-box; transform-origin: center; animation: stoa-rise .7s cubic-bezier(.2, .7, .2, 1) both; transition: filter .15s ease; }
-.stoa-fn-won { animation: stoa-rise .7s cubic-bezier(.2, .7, .2, 1) both, stoa-glow 3.6s ease-in-out 1s infinite; }
-.stoa-fn-step:last-child .stoa-fn-label, .stoa-fn-step:last-child .stoa-fn-num { fill: var(--ui-text-primary); }
-.stoa-fn-unit { font-family: var(--stoa-mono); font-size: 9.5px; font-weight: 400; letter-spacing: .08em; text-transform: uppercase; fill: var(--ui-text-tertiary); }
-.stoa-fn-link { fill: var(--ui-text-primary); opacity: .17; }
-.stoa-fn-pill { fill: var(--stoa-page); stroke: var(--ui-stroke-secondary); }
-.stoa-fn-hit { fill: transparent; }
-.stoa-fn-step[data-press="1"] { cursor: pointer; }
-.stoa-fn-step[data-press="1"]:hover .stoa-fn-block { filter: brightness(1.25); }
-.stoa-fn-step[data-on="1"] .stoa-fn-label { fill: var(--ui-text-primary); font-weight: 700; }
-.stoa-fn-step[data-dim="1"] .stoa-fn-block { opacity: .35; }
-.stoa-fn-label { font-size: 9.5px; letter-spacing: .12em; fill: var(--ui-text-tertiary); }
-.stoa-fn-num { font-size: 15px; font-weight: 600; fill: var(--ui-text-primary); }
-.stoa-fn-pct { font-size: 10.5px; fill: var(--ui-text-primary); }
-.stoa-fn-sub { font-size: 9px; letter-spacing: .06em; fill: var(--ui-text-tertiary); }
-.stoa-funnel-foot { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 6px; font-size: 12px; color: var(--ui-text-tertiary); }
-.stoa-funnel-foot b { font-family: var(--stoa-mono); color: var(--ui-text-primary); font-weight: 600; }
+.stoa-funnel text { font-family: var(--stoa-sans); }
+.stoa-fn-block { fill: var(--stoa-accent); opacity: .72; transform-box: fill-box; transform-origin: center; animation: stoa-rise .55s cubic-bezier(.2, .7, .2, 1) both; transition: opacity .18s ease, filter .15s ease; }
+.stoa-fn-step[data-tone="0"] .stoa-fn-block { opacity: .34; }
+.stoa-fn-step[data-tone="1"] .stoa-fn-block { opacity: .50; }
+.stoa-fn-step[data-tone="2"] .stoa-fn-block { opacity: .66; }
+.stoa-fn-step[data-tone="3"] .stoa-fn-block { opacity: .82; }
+.stoa-fn-step[data-tone="4"] .stoa-fn-block, .stoa-fn-step[data-tone="5"] .stoa-fn-block { opacity: .96; }
+.stoa-fn-won { fill: var(--ui-green-bright, #34C759); opacity: .92; transform-box: fill-box; transform-origin: center; animation: stoa-rise .55s cubic-bezier(.2, .7, .2, 1) both; transition: opacity .18s ease, filter .15s ease; }
+.stoa-fn-link { fill: var(--stoa-accent); opacity: .10; transition: opacity .18s ease; }
+.stoa-fn-link[data-won="1"] { fill: var(--ui-green-bright, #34C759); opacity: .12; }
+.stoa-fn-link[data-dim="1"] { opacity: .04; }
+.stoa-fn-pill { fill: var(--stoa-card-bg); stroke: var(--ui-stroke-secondary); stroke-width: 1; }
+.stoa-fn-hit { fill: transparent; stroke: transparent; stroke-width: 1; transition: fill .15s ease, stroke .15s ease; }
+.stoa-fn-step[data-press="1"] { cursor: pointer; outline: none; }
+.stoa-fn-step[data-press="1"]:hover .stoa-fn-hit, .stoa-fn-step[data-press="1"]:focus-visible .stoa-fn-hit { fill: var(--ui-row-hover-background); stroke: var(--ui-stroke-secondary); }
+.stoa-fn-step[data-press="1"]:hover .stoa-fn-block { filter: brightness(1.06); }
+.stoa-fn-step[data-on="1"] .stoa-fn-hit { fill: var(--stoa-accent-soft); stroke: var(--stoa-accent-line); }
+.stoa-fn-step[data-on="1"] .stoa-fn-block { opacity: 1 !important; }
+.stoa-fn-step[data-on="1"] .stoa-fn-label { fill: var(--stoa-accent-text); font-weight: 700; }
+.stoa-fn-step[data-dim="1"] { opacity: .36; }
+.stoa-fn-dot { fill: var(--stoa-accent); }
+.stoa-fn-dot[data-won="1"] { fill: var(--ui-green-bright, #34C759); }
+.stoa-fn-label { font-size: 11px; font-weight: 600; fill: var(--ui-text-primary); }
+.stoa-fn-num { font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; fill: var(--ui-text-tertiary); }
+.stoa-fn-pct { font-size: 10px; font-weight: 650; font-variant-numeric: tabular-nums; fill: var(--ui-text-secondary); }
+.stoa-fn-sub { font-size: 10.5px; font-variant-numeric: tabular-nums; fill: var(--ui-text-secondary); }
+.stoa-fn-sub2 { font-size: 9.8px; font-variant-numeric: tabular-nums; fill: var(--ui-text-tertiary); }
+.stoa-funnel-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-tertiary); font-size: 11.5px; color: var(--ui-text-tertiary); }
+.stoa-funnel-foot b { font-family: var(--stoa-sans); font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); font-weight: 600; }
+/* Live Pipeline Ribbon: dynamic proportional stage bar + optional inline conversion drawer */
+.stoa-ribbon { position: relative; margin: 0 0 13px; padding: 12px 15px 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-rb-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 10px; }
+.stoa-rb-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; font-size: 12.5px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.stoa-rb-stat { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.stoa-rb-stat b { font-size: 13.5px; font-weight: 650; letter-spacing: -.015em; color: var(--ui-text-primary); }
+.stoa-rb-muted { color: var(--ui-text-tertiary); }
+.stoa-rb-muted b { color: var(--ui-text-secondary); font-weight: 600; font-size: 12.5px; }
+.stoa-rb-won { color: var(--ui-green-text, var(--ui-green)); }
+.stoa-rb-won b { color: var(--ui-green-text, var(--ui-green)); font-size: 12.5px; font-weight: 600; }
+.stoa-rb-sep { color: var(--ui-text-quaternary); user-select: none; }
+.stoa-rb-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid transparent; border-radius: 999px; background: color-mix(in srgb, var(--ui-text-primary) 4.5%, transparent); color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; transition: background-color .14s ease, border-color .14s ease, color .14s ease; }
+.stoa-rb-pill b { font-weight: 650; color: var(--ui-text-primary); }
+.stoa-rb-pill:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.stoa-rb-pdot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--ui-text-tertiary); }
+.stoa-rb-pill[data-tone="warn"] .stoa-rb-pdot { background: var(--ui-orange); }
+.stoa-rb-pill[data-tone="warn"] b { color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-rb-pill[data-tone="warn"][data-on="1"] { background: color-mix(in srgb, var(--ui-orange) 13%, transparent); border-color: color-mix(in srgb, var(--ui-orange) 34%, transparent); color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-rb-pill[data-tone="bad"] .stoa-rb-pdot { background: var(--ui-red); }
+.stoa-rb-pill[data-tone="bad"] b { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-rb-pill[data-tone="bad"][data-on="1"] { background: color-mix(in srgb, var(--ui-red) 12%, transparent); border-color: color-mix(in srgb, var(--ui-red) 32%, transparent); color: var(--ui-red-text, var(--ui-red)); }
+.stoa-rb-ctrls { display: flex; align-items: center; gap: 7px; flex: none; }
+.stoa-rb-seg { display: inline-flex; align-items: center; gap: 1px; padding: 2px; border-radius: 8px; background: var(--sd-seg-bg, var(--ui-control-hover-background)); box-shadow: var(--sd-track-inset, inset 0 0.5px 1.5px rgba(0, 0, 0, .06)); }
+.stoa-rb-segbtn { height: 22px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 500; cursor: pointer; transition: background-color .16s var(--stoa-ease), color .14s ease, box-shadow .16s var(--stoa-ease); }
+.stoa-rb-segbtn:hover { color: var(--ui-text-primary); }
+.stoa-rb-segbtn[data-on="1"] { background: var(--sd-seg-thumb, var(--ui-bg-elevated, var(--stoa-page))); color: var(--ui-text-primary); font-weight: 600; box-shadow: var(--sd-seg-shadow, 0 1px 2px rgba(0, 0, 0, .08)); }
+.stoa-rb-convbtn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: 7px; background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; transition: background-color .14s ease, border-color .14s ease, color .14s ease; }
+.stoa-rb-convbtn small { font-size: 11px; font-weight: 600; color: var(--ui-text-tertiary); }
+.stoa-rb-convbtn:hover { background: var(--ui-row-hover-background); border-color: var(--ui-stroke-primary); color: var(--ui-text-primary); }
+.stoa-rb-convbtn[data-on="1"] { background: var(--stoa-accent-soft); border-color: var(--stoa-accent-line); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-rb-convbtn[data-on="1"] small { color: var(--stoa-accent-text); }
+.stoa-rb-caret { font-size: 10px; opacity: .75; line-height: 1; }
+.stoa-rb-barwrap { position: relative; }
+.stoa-rb-track { display: flex; align-items: stretch; gap: 3px; width: 100%; height: 12px; }
+.stoa-rb-segbar { flex: 1 1 0%; min-width: 22px; height: 100%; padding: 0; border: 0; border-radius: 5px; cursor: pointer; transition: flex-grow .38s var(--stoa-ease), opacity .16s ease, transform .16s var(--stoa-ease), box-shadow .16s ease; }
+.stoa-rb-segbar[data-empty="1"] { flex: 0 0 14px; min-width: 14px; background: color-mix(in srgb, var(--ui-text-primary) 7%, transparent) !important; }
+.stoa-rb-segbar[data-zero="1"] { flex: 0 0 22px; min-width: 22px; background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--stoa-accent) 16%, transparent) 0 3px, transparent 3px 6px) !important; box-shadow: inset 0 0 0 1px var(--ui-stroke-secondary); }
+.stoa-rb-segbar[data-tone="0"], .stoa-rb-dot[data-tone="0"], .stoa-rb-fnbar i[data-tone="0"] { background: color-mix(in srgb, var(--stoa-accent) 26%, var(--ui-stroke-primary)); }
+.stoa-rb-segbar[data-tone="1"], .stoa-rb-dot[data-tone="1"], .stoa-rb-fnbar i[data-tone="1"] { background: color-mix(in srgb, var(--stoa-accent) 44%, var(--ui-stroke-primary)); }
+.stoa-rb-segbar[data-tone="2"], .stoa-rb-dot[data-tone="2"], .stoa-rb-fnbar i[data-tone="2"] { background: color-mix(in srgb, var(--stoa-accent) 62%, var(--ui-stroke-primary)); }
+.stoa-rb-segbar[data-tone="3"], .stoa-rb-dot[data-tone="3"], .stoa-rb-fnbar i[data-tone="3"] { background: color-mix(in srgb, var(--stoa-accent) 80%, var(--ui-stroke-primary)); }
+.stoa-rb-segbar[data-tone="4"], .stoa-rb-dot[data-tone="4"], .stoa-rb-fnbar i[data-tone="4"] { background: var(--stoa-accent); }
+.stoa-rb-segbar[data-hover="1"], .stoa-rb-segbar:hover { transform: scaleY(1.24); }
+.stoa-rb-segbar[data-on="1"] { transform: scaleY(1.24); box-shadow: 0 0 0 2px var(--stoa-card-bg), 0 0 0 3.5px var(--stoa-accent-line); opacity: 1 !important; }
+.stoa-rb-segbar[data-dim="1"] { opacity: .28; }
+.stoa-rb-empty { display: flex; align-items: center; justify-content: center; height: 24px; border: 1px dashed var(--ui-stroke-primary); border-radius: 6px; font-size: 11.5px; color: var(--ui-text-tertiary); }
+.stoa-rb-peek { position: absolute; top: calc(100% + 10px); z-index: 26; width: max-content; min-width: 240px; max-width: min(320px, 100%); padding: 10px 12px; border: 1px solid var(--sd-glass-border, var(--ui-stroke-primary)); border-radius: 11px; background: var(--sd-glass-strong, var(--ui-bg-elevated, var(--stoa-page))); -webkit-backdrop-filter: saturate(180%) blur(22px); backdrop-filter: saturate(180%) blur(22px); box-shadow: var(--sd-shadow-sheet, 0 12px 30px rgba(0, 0, 0, .14)); pointer-events: none; animation: stoa-peekin .12s ease both; }
+@keyframes stoa-peekin { from { opacity: 0; } to { opacity: 1; } }
+.stoa-rb-peek-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 5px; }
+.stoa-rb-peek-name { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 650; color: var(--ui-text-primary); }
+.stoa-rb-peek-share { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.stoa-rb-peek-grid { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); }
+.stoa-rb-peek-grid b { color: var(--ui-text-primary); font-weight: 600; }
+.stoa-rb-peek-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 5px; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.stoa-rb-peek-warn { color: var(--ui-orange-text, var(--ui-orange)); font-weight: 600; }
+.stoa-rb-peek-bad { color: var(--ui-red-text, var(--ui-red)); font-weight: 600; }
+.stoa-rb-peek-conv { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--ui-stroke-tertiary); font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); }
+.stoa-rb-peek-conv b { color: var(--ui-text-primary); font-weight: 600; }
+.stoa-rb-peek-hint { margin-top: 4px; font-size: 10.5px; color: var(--ui-text-quaternary); }
+.stoa-rb-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 9px; }
+.stoa-rb-item { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; transition: background-color .14s ease, border-color .14s ease, color .14s ease, opacity .14s ease; }
+.stoa-rb-item:hover, .stoa-rb-item[data-hover="1"] { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-rb-item[data-on="1"] { background: var(--stoa-accent-soft); border-color: var(--stoa-accent-line); color: var(--stoa-accent-text); }
+.stoa-rb-item[data-dim="1"] { opacity: .44; }
+.stoa-rb-item[data-empty="1"] { opacity: .55; }
+.stoa-rb-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.stoa-rb-iname { font-weight: 500; color: inherit; }
+.stoa-rb-item[data-on="1"] .stoa-rb-iname { font-weight: 600; }
+.stoa-rb-ival { font-weight: 650; color: var(--ui-text-primary); }
+.stoa-rb-item[data-on="1"] .stoa-rb-ival { color: var(--stoa-accent-text); }
+.stoa-rb-isub { font-size: 11px; color: var(--ui-text-tertiary); }
+.stoa-rb-flag { width: 5px; height: 5px; border-radius: 50%; flex: none; background: var(--ui-orange); }
+.stoa-rb-flag[data-tone="bad"] { background: var(--ui-red); }
+.stoa-rb-clear { margin-left: auto; height: 24px; padding: 0 8px; border: 1px solid var(--stoa-accent-line); border-radius: 999px; background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+/* Collapsible inline Conversion Flow drawer */
+.stoa-rb-conv { margin-top: 11px; padding-top: 11px; border-top: 1px solid var(--ui-stroke-tertiary); animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-rb-flow { display: flex; align-items: center; gap: 4px; overflow-x: auto; padding-bottom: 2px; }
+.stoa-rb-fnode { flex: 1 1 110px; min-width: 102px; display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border: 1px solid var(--ui-stroke-tertiary); border-radius: 8px; background: color-mix(in srgb, var(--ui-text-primary) 2.2%, transparent); color: inherit; font-family: var(--stoa-sans); text-align: left; cursor: pointer; transition: background-color .14s ease, border-color .14s ease, opacity .14s ease; }
+.stoa-rb-fnode:hover:not(:disabled) { background: var(--ui-row-hover-background); border-color: var(--ui-stroke-primary); }
+.stoa-rb-fnode:disabled { cursor: default; }
+.stoa-rb-fnode[data-on="1"] { background: var(--stoa-accent-soft); border-color: var(--stoa-accent-line); }
+.stoa-rb-fnode[data-dim="1"] { opacity: .42; }
+.stoa-rb-fnhead { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 11.5px; }
+.stoa-rb-fnlabel { font-weight: 600; color: var(--ui-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-rb-fnhead b { font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); }
+.stoa-rb-fnbar { display: block; width: 100%; height: 4px; border-radius: 999px; background: var(--ui-stroke-tertiary); overflow: hidden; }
+.stoa-rb-fnbar i { display: block; height: 100%; border-radius: 999px; transition: width .32s var(--stoa-ease); }
+.stoa-rb-fnbar i[data-won="1"] { background: var(--ui-green-bright, var(--ui-green)); }
+.stoa-rb-fnsub { font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stoa-rb-fstep { flex: none; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; min-width: 36px; padding: 2px 3px; border-radius: 6px; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.stoa-rb-fpct { font-size: 10.5px; font-weight: 650; color: var(--ui-text-secondary); line-height: 1.1; }
+.stoa-rb-farr { font-size: 10px; line-height: 1; opacity: .55; margin-top: 1px; }
+.stoa-rb-fstep[data-drop="1"] { background: color-mix(in srgb, var(--ui-orange) 11%, transparent); }
+.stoa-rb-fstep[data-drop="1"] .stoa-rb-fpct { color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-rb-convfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin-top: 9px; font-size: 11.5px; color: var(--ui-text-tertiary); }
+.stoa-rb-velbtn { padding: 2px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 600; cursor: pointer; transition: background-color .14s ease, color .14s ease; }
+.stoa-rb-velbtn:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
 .stoa-list { max-height: 340px; overflow-y: auto; margin-top: 10px; }
-.stoa-pick { display: flex; gap: 9px; align-items: flex-start; padding: 7px 0; border-top: 1px dotted var(--ui-stroke-primary); cursor: pointer; }
+.stoa-pick { display: flex; gap: 9px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--ui-stroke-secondary); cursor: pointer; }
 .stoa-pick:first-child { border-top: 0; }
 .stoa-pick input { flex: none; margin-top: 3px; accent-color: var(--stoa-accent); }
 .stoa-pick[data-off="1"] .stoa-grow { opacity: .5; }
-.stoa-rest { margin-top: 10px; font-size: 12px; color: var(--ui-text-tertiary); }
+.stoa-rest { margin-top: 10px; font-size: 12.5px; color: var(--ui-text-tertiary); }
 .stoa-rest summary { cursor: pointer; }
 .stoa-rest p { margin: 4px 0 0 14px; }
 .stoa-reply { margin-top: 10px; overflow-wrap: anywhere; }
 .stoa-reply p { margin: 0 0 8px; }
 .stoa-reply p:last-child { margin-bottom: 0; }
-.stoa-reply-app { font-size: 13.5px; line-height: 1.55; }
+.stoa-reply-app { font-size: 13.5px; line-height: 1.58; }
 .stoa-reply-app table { display: block; max-width: 100%; overflow-x: auto; }
-/* The dock floats at the foot of the page; the board fades out beneath it instead of running into it. */
-.stoa-dockzone { position: sticky; bottom: 0; z-index: 6; margin: 26px -34px 0; padding: 54px 34px 16px; background: linear-gradient(to top, var(--stoa-page) 46%, transparent); pointer-events: none; }
-.stoa-dock { width: min(780px, 100%); margin: 0 auto; pointer-events: auto; }
-.stoa-glass { border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background: color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 88%, transparent); -webkit-backdrop-filter: blur(18px) saturate(1.2); backdrop-filter: blur(18px) saturate(1.2); box-shadow: 0 18px 50px -14px rgba(0, 0, 0, .6), 0 2px 8px rgba(0, 0, 0, .22); }
-.stoa-sheet { margin-bottom: 8px; padding: 10px 14px 14px; max-height: min(46vh, 430px); overflow-y: auto; animation: stoa-lift .2s ease both; }
-.stoa-sheethead { position: sticky; top: -10px; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: -10px -14px 8px; padding: 6px 8px 6px 14px; background: var(--ui-bg-elevated, var(--stoa-page)); border-bottom: 1px dotted var(--ui-stroke-primary); }
+/* Floating frosted Spotlight Talk Capsule at the foot of the page */
+.stoa-dockzone { position: sticky; bottom: 0; z-index: 18; margin: 10px -28px 0; padding: 30px 28px 12px; background: linear-gradient(to top, var(--stoa-page) 52%, color-mix(in srgb, var(--stoa-page) 70%, transparent) 76%, transparent); pointer-events: none; transition: padding-right .2s var(--stoa-ease); }
+@media (min-width: 980px) { .stoa-page:has(.stoa-insp) .stoa-dockzone { padding-right: 520px; } }
+.stoa-dock { width: min(660px, 100%); margin: 0 auto; pointer-events: auto; }
+.stoa-glass { border: 1px solid var(--ui-stroke-primary); border-radius: 18px; background: var(--sd-glass-strong, color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 90%, transparent)); -webkit-backdrop-filter: saturate(190%) blur(26px); backdrop-filter: saturate(190%) blur(26px); box-shadow: var(--sd-shadow-float, 0 14px 40px -10px rgba(0, 0, 0, .28), 0 2px 8px rgba(0, 0, 0, .08)); }
+.stoa-sheet { margin-bottom: 10px; padding: 12px 16px 16px; max-height: min(46vh, 430px); overflow-y: auto; animation: stoa-lift .2s var(--stoa-ease) both; }
+.stoa-sheethead { position: sticky; top: -12px; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: -12px -16px 10px; padding: 8px 10px 8px 16px; background: var(--ui-bg-elevated, var(--stoa-page)); border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-sheethead .stoa-btn { display: inline-flex; align-items: center; gap: 5px; }
-.stoa-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; padding: 10px 12px; }
+.stoa-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; padding: 10px 14px; }
 .stoa-askwords { flex: 1 1 100%; overflow-wrap: anywhere; }
-.stoa-composerfoot { display: flex; align-items: center; gap: 6px; margin-top: 2px; padding: 3px 2px 0; border-top: 1px dotted var(--ui-stroke-secondary, var(--ui-stroke-primary)); }
-.stoa-footbtn { max-width: 100%; height: 24px; padding: 0 7px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-mono); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.stoa-composerfoot { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 5px 4px 1px; border-top: 1px solid var(--ui-stroke-tertiary); max-height: 44px; opacity: 1; transition: max-height .2s var(--stoa-ease), opacity .16s ease, margin .2s var(--stoa-ease), padding .2s var(--stoa-ease), border-color .16s ease; }
+.stoa-composer[data-expanded="0"] .stoa-composerfoot { max-height: 0; opacity: 0; margin-top: 0; padding-top: 0; padding-bottom: 0; border-top-color: transparent; overflow: hidden; pointer-events: none; }
+.stoa-footbtn { max-width: 100%; height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .stoa-footbtn:hover, .stoa-footbtn[aria-expanded="true"] { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
 .stoa-footbtn:focus-visible { outline: 2px solid var(--stoa-accent); outline-offset: -2px; }
 .stoa-footbtn:disabled { opacity: .45; cursor: default; }
@@ -2615,216 +3339,416 @@ const CSS = `
 .stoa-footbtn .stoa-menucaret { font-size: 11px; }
 .stoa-appmenurow { display: block; }
 .stoa-appmenurow small { display: block; font-size: 11.5px; opacity: .7; }
-.stoa-turn + .stoa-turn { margin-top: 14px; padding-top: 14px; border-top: 1px dotted var(--ui-stroke-primary); }
+.stoa-turn + .stoa-turn { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-youline { display: flex; justify-content: flex-end; }
-.stoa-you { max-width: 86%; padding: 6px 12px; border-radius: var(--stoa-r); background: var(--stoa-accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stoa-accent) 24%, transparent); overflow-wrap: anywhere; white-space: pre-wrap; }
+.stoa-you { max-width: 86%; padding: 8px 13px; border-radius: 14px 14px 4px 14px; background: var(--stoa-accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stoa-accent) 18%, transparent); overflow-wrap: anywhere; white-space: pre-wrap; }
 .stoa-you small { display: block; margin-top: 2px; font-size: 11px; color: var(--ui-text-tertiary); }
 .stoa-working { display: inline-flex; align-items: center; gap: 8px; }
-.stoa-working::before { content: ""; width: 7px; height: 13px; background: var(--stoa-accent); animation: stoa-blink 1s steps(1) infinite; }
-.stoa-composer { padding: 7px; transition: border-color .15s ease, box-shadow .15s ease; }
-.stoa-composer:focus-within { border-color: var(--stoa-accent-line); box-shadow: 0 18px 50px -14px rgba(0, 0, 0, .6), 0 0 0 1px var(--stoa-accent-line); }
-.stoa-composerrow { display: flex; align-items: flex-end; gap: 3px; }
-/* The talk box is a prompt: a mark, then what you type, in the mono face. */
-.stoa-prompt { flex: none; align-self: flex-start; padding: 6px 0 0 5px; font-family: var(--stoa-mono); font-size: 15px; font-weight: 700; line-height: 22px; color: var(--stoa-accent-text); user-select: none; }
-.stoa-composer textarea { flex: 1; min-width: 0; min-height: 34px; max-height: 132px; padding: 8px 6px 6px; border: 0; background: transparent; color: var(--ui-text-primary); font-family: var(--stoa-mono); font-size: 13px; line-height: 1.5; resize: none; }
+.stoa-working::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--stoa-accent); animation: stoa-blink 1s ease-in-out infinite; }
+.stoa-composer { padding: 5px 8px; border-radius: 22px; transition: border-color .16s ease, box-shadow .18s var(--stoa-ease), border-radius .2s var(--stoa-ease), padding .2s var(--stoa-ease); }
+.stoa-composer[data-expanded="1"] { padding: 8px 10px; border-radius: 18px; }
+.stoa-composer:focus-within { border-color: var(--stoa-accent-line); box-shadow: var(--sd-shadow-float, 0 14px 40px rgba(0, 0, 0, .14)), 0 0 0 3px color-mix(in srgb, var(--stoa-accent) 12%, transparent); }
+.stoa-composerrow { display: flex; align-items: center; gap: 4px; }
+.stoa-composer[data-expanded="1"] .stoa-composerrow { align-items: flex-end; }
+.stoa-dockscope { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 175px; height: 24px; margin-left: 2px; padding: 0 9px; border-radius: 999px; background: var(--stoa-accent-soft); border: 1px solid color-mix(in srgb, var(--stoa-accent) 24%, transparent); color: var(--stoa-accent-text); font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stoa-dockscope i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--stoa-accent); }
+.stoa-dockscope span { overflow: hidden; text-overflow: ellipsis; }
+.stoa-prompt { flex: none; align-self: center; padding: 0 0 0 4px; font-family: var(--stoa-sans); font-size: 15px; font-weight: 600; line-height: 22px; color: var(--stoa-accent-text); user-select: none; opacity: .75; }
+.stoa-composer[data-expanded="1"] .stoa-prompt { align-self: flex-start; padding-top: 6px; }
+.stoa-composer textarea { flex: 1; min-width: 0; min-height: 30px; max-height: 132px; padding: 5px 6px; border: 0; background: transparent; color: var(--ui-text-primary); font-family: var(--stoa-sans); font-size: 13.5px; line-height: 1.45; resize: none; }
 .stoa .stoa-composer textarea, .stoa .stoa-composer textarea:focus-visible { outline: none; }
-.stoa-composer textarea::placeholder { color: var(--ui-text-quaternary); }
-.stoa-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-secondary); cursor: pointer; transition: background .15s ease, color .15s ease, opacity .15s ease; }
+.stoa-composer textarea::placeholder { color: var(--ui-text-tertiary); }
+.stoa-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--ui-text-secondary); cursor: pointer; transition: background .15s ease, color .15s ease, opacity .15s ease; }
 .stoa-icon:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
-.stoa-icon:disabled { opacity: .4; cursor: default; }
-.stoa-icon[data-kind="send"] { margin-left: 3px; background: var(--stoa-accent); color: var(--stoa-on-accent); }
-.stoa-icon[data-kind="send"]:hover { background: var(--stoa-accent); opacity: .88; }
-.stoa-icon[data-kind="send"]:disabled { opacity: .32; }
-.stoa-icon[data-on="1"] { color: var(--ui-red); background: color-mix(in srgb, var(--ui-red) 14%, transparent); animation: stoa-pulse 1.4s ease-in-out infinite; }
-.stoa-turninstant { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 10px; font: 10.5px var(--stoa-mono); letter-spacing: .06em; color: var(--ui-text-tertiary); }
+.stoa-icon:disabled { opacity: .38; cursor: default; }
+.stoa-icon[data-kind="send"] { margin-left: 2px; border-radius: 50%; background: var(--stoa-accent); color: var(--stoa-on-accent); }
+.stoa-icon[data-kind="send"]:hover { background: var(--ui-accent-hover, var(--stoa-accent)); opacity: 1; }
+.stoa-icon[data-kind="send"]:disabled { opacity: .28; }
+.stoa-icon[data-on="1"] { color: var(--ui-red); background: color-mix(in srgb, var(--ui-red) 13%, transparent); animation: stoa-pulse 1.4s ease-in-out infinite; }
+.stoa-turninstant { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 10px; font: 500 11.5px var(--stoa-sans); color: var(--ui-text-tertiary); }
 .stoa-turninstant .stoa-linkbtn { font: inherit; letter-spacing: inherit; }
-.stoa-turnhint { margin-top: 10px; padding: 8px 10px; border: 1px dotted var(--ui-stroke-primary); border-radius: var(--stoa-r); color: var(--ui-text-primary); font-size: 13px; }
-.stoa-filechips { display: flex; flex-wrap: wrap; gap: 0 2px; }
-.stoa-filechip { display: inline-flex; align-items: center; gap: 6px; margin: 1px 0 6px 4px; padding: 2px 3px 2px 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); font-family: var(--stoa-mono); font-size: 11.5px; color: var(--ui-text-secondary); }
-.stoa-hints { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-bottom: 8px; }
-.stoa-hint { height: 28px; padding: 0 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 86%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: var(--ui-text-secondary); font-family: var(--stoa-mono); font-size: 11.5px; cursor: pointer; transition: color .15s ease, border-color .15s ease; }
-.stoa-hint:hover { color: var(--ui-text-primary); border-color: var(--ui-stroke-primary); }
-.stoa-hint:disabled { opacity: .5; cursor: default; }
-.stoa-dropnote { position: sticky; top: 0; z-index: 7; width: fit-content; margin: 0 auto 12px; padding: 8px 18px; border: 1px dashed var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); font-size: 13px; }
+.stoa-turnhint { margin-top: 10px; padding: 9px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: 10px; background: var(--ui-bg-card); color: var(--ui-text-primary); font-size: 13px; }
+.stoa-filechips { display: flex; flex-wrap: wrap; gap: 0 4px; }
+.stoa-filechip { display: inline-flex; align-items: center; gap: 6px; margin: 1px 0 6px 4px; padding: 3px 5px 3px 10px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-card); font-family: var(--stoa-sans); font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-hints { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; margin-bottom: 6px; }
+.stoa-hints[data-suggest="1"] { max-height: 0; margin-bottom: 0; opacity: 0; overflow: hidden; transform: translateY(4px); pointer-events: none; transition: opacity .18s ease, transform .2s var(--stoa-ease), max-height .2s var(--stoa-ease), margin .2s var(--stoa-ease); }
+.stoa-dock:hover .stoa-hints[data-suggest="1"], .stoa-dock:focus-within .stoa-hints[data-suggest="1"], .stoa-dock[data-active="1"] .stoa-hints[data-suggest="1"] { max-height: 64px; margin-bottom: 6px; opacity: 1; transform: translateY(0); pointer-events: auto; }
+.stoa-hint { height: 24px; padding: 0 10px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--sd-glass-strong, color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 88%, transparent)); -webkit-backdrop-filter: saturate(180%) blur(18px); backdrop-filter: saturate(180%) blur(18px); box-shadow: 0 1px 4px rgba(0, 0, 0, .05); color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: color .15s ease, border-color .15s ease, background .15s ease; }
+.stoa-hint:hover { color: var(--stoa-accent-text); border-color: var(--stoa-accent-line); }
+.stoa-hint:disabled { opacity: .45; cursor: default; }
+.stoa-dropnote { position: sticky; top: 0; z-index: 7; width: fit-content; margin: 0 auto 12px; padding: 8px 18px; border: 1.5px dashed var(--stoa-accent-line); border-radius: 12px; background: var(--stoa-accent-soft); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); font-size: 13px; font-weight: 500; }
 .stoa-page[data-drop="1"] { box-shadow: inset 0 0 0 2px var(--stoa-accent-line); }
-/* The head of the page is two columns. The figure and its counts take the room they need; the picture (the stoa,
-   or your name in its place) has what is left, so it is cropped or made smaller and never runs under the figures.
-   Where too little is left, the picture goes: a name then sits above the figures instead. */
-.stoa-head { position: relative; display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 14px 44px; align-items: end; min-height: 124px; }
-.stoa-head > * { position: relative; }
-.stoa-headmain { grid-column: 1; grid-row: 1; min-width: 0; }
-.stoa-headstats { grid-column: 1; grid-row: 2; }
-.stoa-headart { grid-column: 2; grid-row: 1 / span 2; align-self: stretch; min-width: 0; pointer-events: none; -webkit-mask-image: linear-gradient(90deg, transparent, #000 90px); mask-image: linear-gradient(90deg, transparent, #000 90px); }
-.stoa-headart > canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
-.stoa-art { display: block; width: 100%; height: 100%; }
-.stoa-nameart { font-family: var(--stoa-mono); }
-.stoa-headname { height: 56px; width: min(100%, 700px); margin: 0 0 12px -3px; }
-.stoa-headname[data-narrow="1"] { display: none; }
-.stoa-head[data-sign="art"] > .stoa-headart { -webkit-mask-image: none; mask-image: none; }
-.stoa-head[data-sign="art"] > .stoa-headart > canvas { top: 4px; height: calc(100% - 8px); }
-@container (max-width: 980px) {
-  .stoa-head[data-sign="art"] > .stoa-headart { display: none; }
-  .stoa-headname[data-narrow="1"] { display: block; }
-}
-@container (max-width: 860px) { .stoa-headart { display: none; } .stoa-head { min-height: 0; } }
-.stoa-headstats { display: flex; flex-wrap: wrap; gap: 10px 32px; }
-.stoa-headstats b { display: block; margin-top: 3px; font-family: var(--stoa-mono); font-size: 18px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.stoa-tabsrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
-.stoa-col { min-width: 0; border-radius: var(--stoa-r); transition: opacity .2s ease, background .15s ease; }
+/* Unified 44px View Header — consistent title, nested sub-view segmented control, and primary CTA across all 5 pillars */
+.stoa-vhead { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; min-height: 44px; padding: 2px 0 12px; margin: 0 0 16px; border-bottom: 1px solid var(--ui-stroke-tertiary); }
+.stoa-vhead-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; }
+.stoa-vhead-title { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.022em; line-height: 1.2; color: var(--ui-text-primary); white-space: nowrap; }
+.stoa-vhead-seg { margin: 0; }
+.stoa-vhead-meta { font-size: 12.5px; color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stoa-vhead-right { display: flex; flex: 0 1 auto; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; margin-left: auto; }
+.stoa-vhead-right > button, .stoa-vhead-right > .stoa-btn { flex: none; white-space: nowrap; }
+.stoa-vhead-railbtn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--ui-text-secondary); cursor: pointer; transition: background .14s ease, color .14s ease; }
+.stoa-vhead-railbtn:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+/* Standalone Hermes Desktop collapsible left sidebar rail (active when !HOST_NAV) */
+.stoa-page[data-shell="1"] { position: relative; display: flex; padding: 0; overflow: hidden; }
+.stoa-rail { flex: none; width: 228px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--ui-stroke-secondary); background: var(--ui-bg-card); transition: width .2s var(--stoa-ease); }
+.stoa-rail[data-open="0"] { width: 0; border-right: 0; overflow: hidden; }
+.stoa-rail-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--ui-stroke-tertiary); }
+.stoa-rail-head b { display: block; font-size: 13.5px; font-weight: 650; letter-spacing: -.015em; color: var(--ui-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stoa-rail-head span { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stoa-rail-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; }
+.stoa-rail-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 9px; border: 0; border-radius: 8px; background: transparent; color: var(--ui-text-secondary); font: 500 13px/1 var(--stoa-sans); text-align: left; cursor: pointer; transition: background .14s ease, color .14s ease; }
+.stoa-rail-item:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-rail-item[data-on="1"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-rail-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-rail-item small { flex: none; padding: 1px 6px; border-radius: 999px; background: var(--ui-control-hover-background); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); }
+.stoa-rail-item[data-on="1"] small { background: color-mix(in srgb, var(--stoa-accent) 16%, transparent); color: var(--stoa-accent-text); }
+.stoa-rail-subs { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 5px 18px; padding-left: 10px; border-left: 1px solid var(--ui-stroke-tertiary); }
+.stoa-rail-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--ui-text-tertiary); font: 500 12.5px/1 var(--stoa-sans); text-align: left; cursor: pointer; transition: background .14s ease, color .14s ease; }
+.stoa-rail-sub:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-rail-sub[data-on="1"] { color: var(--ui-text-primary); font-weight: 600; background: var(--ui-control-hover-background); }
+.stoa-rail-foot { padding: 8px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-shell-main { flex: 1; min-width: 0; height: 100%; overflow: auto; padding: 14px 28px 0; }
+.sd-gtm-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin: -4px 0 16px; }
+.sd-gtm-meta .sd-gtm-what { margin: 0; }
+/* The search box beside controls (shown when inside Hermes Desktop) */
+.stoa-find { flex: 0 1 240px; min-width: 140px; }
+.stoa-findbox { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px 0 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-card); color: var(--ui-text-tertiary); cursor: text; transition: border-color .15s ease, color .15s ease, background .15s ease; }
+.stoa-findbox:hover { border-color: var(--ui-stroke-primary); }
+.stoa-findbox:focus-within { border-color: var(--stoa-accent); background: var(--stoa-card-bg); color: var(--ui-text-secondary); }
+.stoa-findbox svg { flex: none; }
+.stoa-findbox input { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; color: var(--ui-text-primary); font: inherit; font-size: 12.5px; outline: none; }
+.stoa .stoa-findbox input:focus-visible { outline: none; }
+.stoa-findbox input::placeholder { color: var(--ui-text-quaternary); }
+.stoa-key { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border: 0; border-radius: 5px; background: var(--ui-control-hover-background); font-family: var(--stoa-sans); font-size: 10.5px; font-weight: 600; line-height: 18px; text-align: center; color: var(--ui-text-tertiary); }
+.stoa-findbox:focus-within .stoa-key { visibility: hidden; }
+.stoa-findclear { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ui-text-tertiary); cursor: pointer; }
+.stoa-findclear:hover { color: var(--ui-text-primary); background: var(--ui-control-hover-background); }
+.stoa-findlist { position: absolute; z-index: 35; top: calc(100% + 4px); right: 0; width: min(580px, 100%); max-height: 470px; overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--ui-stroke-primary); border-radius: 14px; background: var(--sd-glass-strong, var(--stoa-page)); -webkit-backdrop-filter: saturate(190%) blur(24px); backdrop-filter: saturate(190%) blur(24px); box-shadow: var(--sd-shadow-sheet, 0 18px 48px rgba(0, 0, 0, .24)); }
+.stoa-findnote { margin: 0; padding: 10px 12px; font-size: 12.5px; color: var(--ui-text-tertiary); }
+.stoa-findrow { display: grid; grid-template-columns: 96px minmax(0, 1fr) 14px; align-items: baseline; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary); font: inherit; text-align: left; cursor: pointer; }
+.stoa-findrow[data-on="1"] { background: var(--stoa-accent-soft); }
+.stoa-findrow .stoa-chip { overflow: hidden; text-overflow: ellipsis; }
+.stoa-findmain { min-width: 0; }
+.stoa-findmain b, .stoa-findmain small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-findmain b { font-weight: 550; }
+.stoa-findmain small { margin-top: 1px; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-findrow[data-kind="note"] .stoa-findmain small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+.stoa-findmain mark { background: transparent; color: inherit; box-shadow: inset 0 -2px 0 var(--stoa-accent-line); }
+.stoa-findgo { font-family: var(--stoa-sans); font-size: 11.5px; color: var(--ui-text-tertiary); visibility: hidden; }
+.stoa-findrow[data-on="1"] .stoa-findgo { visibility: visible; }
+.stoa-findfoot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; margin-top: 4px; padding: 7px 10px 4px; border-top: 1px solid var(--ui-stroke-secondary); font-family: var(--stoa-sans); font-size: 11px; color: var(--ui-text-tertiary); }
+@container (max-width: 720px) { .stoa-vhead { gap: 8px 10px; } .stoa-vhead-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; } .stoa-vhead-seg::-webkit-scrollbar { display: none; } .stoa-vhead-meta { display: none; } .stoa-tab[data-kbd]::after { display: none; } .stoa-hints[data-suggest="1"] { display: none; } .stoa-composer textarea { font-size: 13px; min-height: 30px; padding: 5px 4px; } }
+@container (max-width: 620px) { .stoa-vhead-right { flex-wrap: wrap; } .stoa-find { flex: 1 1 100%; } .stoa-findrow { grid-template-columns: 74px minmax(0, 1fr) 14px; } .stoa-findfoot span + span { display: none; } }
+/* Clean Apple Kanban columns */
+.stoa-col { min-width: 0; padding: 10px 9px 4px; border-radius: var(--stoa-r-lg); background: var(--ui-bg-card); border: 1px solid var(--ui-stroke-tertiary); transition: opacity .2s ease, background .15s ease, box-shadow .15s ease; }
 .stoa-col[data-dim="1"] { opacity: .45; }
-.stoa-col[data-dim="1"]:hover { opacity: .8; }
+.stoa-col[data-dim="1"]:hover { opacity: .82; }
 .stoa-col[data-spot="1"] .stoa-colhead .stoa-eyebrow { color: var(--ui-text-primary); }
-.stoa-col[data-over="1"] { background: var(--stoa-accent-soft); box-shadow: inset 0 0 0 1px var(--stoa-accent-line); }   /* inset: the board clips anything drawn outside a column */
-.stoa-weight { height: 4px; margin: 0 2px 9px; background: var(--ui-stroke-primary); }
-.stoa-weight i { display: block; height: 100%; transition: width .4s ease; }
-.stoa-weight[data-won="1"] i { background: var(--ui-text-primary); }
+.stoa-col[data-over="1"] { background: var(--stoa-accent-soft); box-shadow: inset 0 0 0 1.5px var(--stoa-accent-line); }
+.stoa-weight { height: 3px; margin: 0 3px 9px; border-radius: 999px; background: var(--ui-stroke-secondary); overflow: hidden; -webkit-mask-image: none; mask-image: none; }
+.stoa-weight i { display: block; height: 100%; border-radius: 999px; transition: width .4s var(--stoa-ease); }
+.stoa-weight[data-won="1"] i { background: var(--ui-green-bright, #34C759); }
 .stoa-col:has(.stoa-weight[data-won="1"]) .stoa-colhead .stoa-eyebrow { color: var(--ui-text-primary); }
 .stoa-card[draggable="true"] { cursor: grab; }
 .stoa-card[draggable="true"]:active { cursor: grabbing; }
-.stoa-split > .stoa-box { animation: stoa-slide .22s ease both; }
+.stoa-split > .stoa-box { animation: stoa-slide .2s var(--stoa-ease) both; }
 @keyframes stoa-rise { from { transform: scaleY(.12); opacity: 0; } }
-@keyframes stoa-lift { from { transform: translateY(8px); opacity: 0; } }
-@keyframes stoa-slide { from { transform: translateX(10px); opacity: 0; } }
-@keyframes stoa-blink { 50% { opacity: 0; } }
-@keyframes stoa-glow { 50% { filter: drop-shadow(0 0 9px color-mix(in srgb, var(--ui-text-primary) 92%, transparent)) drop-shadow(0 0 28px color-mix(in srgb, var(--stoa-h7) 80%, transparent)); } }
+@keyframes stoa-lift { from { transform: translateY(6px); opacity: 0; } }
+@keyframes stoa-slide { from { transform: translateX(8px); opacity: 0; } }
+@keyframes stoa-blink { 50% { opacity: .25; } }
 @keyframes stoa-pulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--ui-red) 16%, transparent); } }
-@media (prefers-reduced-motion: reduce) { .stoa *, .stoa *::before { animation: none !important; transition: none !important; } }
-.stoa-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-top: 12px; }
+@media (prefers-reduced-motion: reduce) { .stoa *, .stoa *::before, .stoa *::after { animation: none !important; transition: none !important; } }
+.stoa-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 12px; }
 .stoa-form label { display: block; min-width: 0; }
 .stoa-form label[data-wide="1"] { grid-column: 1 / -1; }
-.stoa-field { display: block; width: 100%; height: 28px; margin-top: 3px; padding: 0 8px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary); font: inherit; font-size: 12px; outline: none; }
-.stoa-field:focus { border-color: var(--ui-stroke-primary); }
+.stoa-field { display: block; width: 100%; height: 32px; margin-top: 4px; padding: 0 10px; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background-color: var(--stoa-page); color: var(--ui-text-primary); font: inherit; font-size: 13px; outline: none; transition: border-color .15s ease, box-shadow .15s ease; }
+select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; align-items: center; padding: 0 30px 0 10px; line-height: normal; background-image: var(--stoa-select-chevron); background-repeat: no-repeat; background-position: right 10px center; background-size: 10px 6px; cursor: pointer; }
+.stoa-field:focus { border-color: var(--stoa-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--stoa-accent) 14%, transparent); }
 .stoa-field::placeholder { color: var(--ui-text-quaternary); }
-.stoa-edit { margin-top: 12px; padding-top: 2px; border-top: 1px dotted var(--ui-stroke-primary); }
-/* Sample data on show: said plainly, on every surface, with the way back beside it. */
-.stoa-tour { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; margin: -6px 0 18px; padding: 8px 10px 8px 14px; border: 1px dashed var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); }
-.stoa-tourline { margin-bottom: 10px; padding: 4px 8px; border: 1px dashed var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); font-size: 11px; }
+.stoa-edit { margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--ui-stroke-secondary); }
+/* Sample data banner */
+.stoa-tour { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; margin: -4px 0 18px; padding: 9px 12px 9px 16px; border: 1px solid color-mix(in srgb, var(--stoa-accent) 26%, transparent); border-radius: 11px; background: var(--stoa-accent-soft); }
+.stoa-tourline { margin-bottom: 10px; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--stoa-accent) 26%, transparent); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); font-size: 12px; }
 .stoa-stat { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: default; }
 .stoa-stat[data-press="1"] { cursor: pointer; }
+.stoa-headstats .stoa-stat[data-press="1"]:hover { background: var(--ui-row-hover-background); }
 .stoa-stat[data-press="1"]:hover b { color: var(--stoa-accent-text); }
-/* Today: a greeting, then each kind of thing that wants you as a group that opens. Closed, a group is one calm line. */
+/* Today */
 .stoa-today { min-width: 0; }
-.stoa-todayhead { margin: 6px 0 20px; }
-.stoa-hello { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.015em; line-height: 1.2; }
-.stoa-todayhead .stoa-sub { margin: 6px 0 0; font-size: 13px; }
-.stoa-folds { border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-todayhead { margin: 2px 0 0; }
+.stoa-hello { margin: 0; font-size: 23px; font-weight: 700; letter-spacing: -.022em; line-height: 1.18; }
+.stoa-todaymeta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-top: 4px; font-size: 13px; color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; }
+/* Today 3-column hairline Pulse Strip */
+.stoa-pulse { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 0; border-bottom: 1px solid var(--ui-stroke-secondary); margin: -6px 0 16px; }
+.stoa-pulse-col { position: relative; display: flex; flex-direction: column; align-items: flex-start; min-width: 0; padding: 12px 16px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .15s var(--stoa-ease); }
+.stoa-pulse-col:first-child { padding-left: 2px; }
+.stoa-pulse-col:last-child { padding-right: 2px; }
+.stoa-pulse-col + .stoa-pulse-col::before { content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; width: 1px; background: var(--ui-stroke-secondary); pointer-events: none; }
+.stoa-pulse-col:hover { background: var(--ui-row-hover-background); }
+.stoa-pulse-col[data-open="1"] { background: var(--stoa-accent-soft); }
+.stoa-pulse-col[data-open="1"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: 2px; background: var(--stoa-accent); }
+.stoa-pulse-ringwrap { display: flex; align-items: center; gap: 11px; width: 100%; min-width: 0; }
+.stoa-pulse-ring { width: 28px; height: 28px; flex: none; transform: rotate(-90deg); }
+.stoa-pulse-track { fill: none; stroke: var(--ui-stroke-primary); stroke-width: 2.6; }
+.stoa-pulse-fill { fill: none; stroke: var(--stoa-accent); stroke-width: 2.6; stroke-linecap: round; transition: stroke-dashoffset .35s var(--stoa-ease), stroke .25s ease; }
+.stoa-pulse-fill[data-done="1"] { stroke: var(--ui-green, #248A3D); }
+.stoa-pulse-body { min-width: 0; flex: 1; }
+.stoa-pulse-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-pulse-sdot { width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--ui-green, #248A3D); flex: none; }
+.stoa-pulse-sdot[data-tone="warn"] { background: var(--ui-orange, #FF9500); }
+.stoa-pulse-sdot[data-tone="bad"] { background: var(--ui-red, #FF3B30); }
+.stoa-pulse-val { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-top: 3px; font-size: 16px; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); }
+.stoa-pulse-val [data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); font-size: 13.5px; font-weight: 600; }
+.stoa-pulse-val [data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-pulse-val [data-tone="good"] { color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
+.stoa-pulse-bar { display: flex; gap: 2px; width: 100%; max-width: 180px; height: 4px; margin-top: 7px; border-radius: 999px; background: var(--ui-stroke-tertiary); overflow: hidden; }
+.stoa-pulse-seg { height: 100%; border-radius: 999px; transition: flex-grow .3s var(--stoa-ease); }
+.stoa-pulse-seg[data-k="ok"] { background: var(--ui-green, #248A3D); }
+.stoa-pulse-seg[data-k="quiet"] { background: var(--ui-orange, #FF9500); }
+.stoa-pulse-sub { margin-top: 4px; font-size: 12px; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; font-variant-numeric: tabular-nums; }
+.stoa-pulse-sub[data-accent="1"] { color: var(--stoa-accent-text); font-weight: 500; }
+/* Toggleable quiet-deals callout */
+.stoa-quiet-callout { display: flex; flex-direction: column; gap: 8px; margin: -6px 0 16px; padding: 11px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: 11px; background: var(--ui-bg-card); animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-quiet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; font-weight: 600; color: var(--ui-text-secondary); }
+.stoa-quiet-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-quiet-main { min-width: 0; }
+.stoa-quiet-title { font-size: 13.5px; font-weight: 550; color: var(--ui-text-primary); font-variant-numeric: tabular-nums; }
+.stoa-quiet-meta { margin-top: 1px; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-quiet-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.stoa-quiet-foot { display: flex; justify-content: flex-end; padding-top: 6px; border-top: 1px solid var(--ui-stroke-tertiary); }
+/* Calm 2-line Hermes brief */
+.stoa-brief { max-width: 680px; margin: 0 0 18px; padding: 2px 0 2px 14px; border-left: 2px solid var(--stoa-accent-line); font-size: 13.5px; line-height: 1.54; color: var(--ui-text-secondary); }
+.stoa-brief-link { padding: 0 2px; border: 0; background: none; color: var(--stoa-accent-text); font: inherit; font-weight: 550; cursor: pointer; }
+.stoa-brief-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+@container (max-width: 680px) {
+  .stoa-pulse { grid-template-columns: minmax(0, 1fr); }
+  .stoa-pulse-col, .stoa-pulse-col:first-child, .stoa-pulse-col:last-child { padding: 11px 4px; }
+  .stoa-pulse-col + .stoa-pulse-col::before { left: 0; right: 0; top: 0; bottom: auto; width: auto; height: 1px; }
+  .stoa-quiet-row { flex-wrap: wrap; }
+  .stoa-quiet-acts { width: 100%; justify-content: flex-end; }
+}
+.stoa-folds { border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-folds:empty { display: none; }
-.stoa-fold { border-top: 1px dotted var(--ui-stroke-primary); }
+.stoa-fold { border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-foldhead { display: flex; align-items: center; gap: 10px; }
-.stoa-foldmain { flex: 1; min-width: 0; display: grid; grid-template-columns: auto 28px 196px minmax(0, 1fr); gap: 0 12px; align-items: baseline; padding: 16px 8px 15px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .15s ease; }
+.stoa-foldmain { flex: 1; min-width: 0; display: grid; grid-template-columns: 14px auto auto minmax(0, 1fr); gap: 0 9px; align-items: center; padding: 13px 8px 13px 4px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .14s ease; }
 .stoa-foldmain:hover { background: var(--ui-row-hover-background); }
-.stoa-foldmark { font-family: var(--stoa-mono); font-size: 11px; color: var(--ui-text-tertiary); }
+.stoa-foldmark { display: inline-grid; place-items: center; width: 14px; height: 14px; color: var(--ui-text-tertiary); transition: transform .18s var(--stoa-ease), color .14s ease; }
+.stoa-fold[data-open="1"] .stoa-foldmark { transform: rotate(90deg); }
 .stoa-foldmain:hover .stoa-foldmark, .stoa-fold[data-open="1"] .stoa-foldmark { color: var(--ui-text-primary); }
-.stoa-foldcount { font-family: var(--stoa-mono); font-size: 15px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); }
-.stoa-foldcount[data-tone="bad"] { color: var(--ui-red); }
-.stoa-foldcount[data-tone="warn"] { color: var(--ui-orange); }
-.stoa-foldcount[data-tone="good"] { color: var(--stoa-accent-text); }
-.stoa-foldtitle { font-size: 14px; font-weight: 600; white-space: nowrap; }
-.stoa-foldsum { padding-left: 6px; font-size: 12.5px; color: var(--ui-text-tertiary); }
+.stoa-foldcount { display: inline-flex; align-items: center; gap: 5px; min-width: 22px; height: 20px; padding: 0 7px; border-radius: 999px; background: var(--ui-control-hover-background); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); }
+.stoa-foldcount[data-tone]:not([data-tone=""])::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--ui-text-tertiary); }
+.stoa-foldcount[data-tone="bad"]::before { background: var(--ui-red, #FF3B30); }
+.stoa-foldcount[data-tone="warn"]::before { background: var(--ui-orange, #FF9500); }
+.stoa-foldcount[data-tone="good"]::before { background: var(--stoa-accent); }
+.stoa-foldtitle { font-size: 14.5px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; color: var(--ui-text-primary); }
+.stoa-foldsum { padding-left: 4px; font-size: 13px; color: var(--ui-text-tertiary); }
 .stoa-foldaside { flex: none; padding-right: 6px; }
-.stoa-foldbody { padding: 0 0 18px 44px; animation: stoa-lift .16s ease both; }
-.stoa-foldbody > .stoa-trow:first-child, .stoa-foldbody > .stoa-irow:first-child { border-top: 0; }
-.stoa-foldbody > .stoa-proposal:last-child { margin-bottom: 0; }
-@container (max-width: 760px) { .stoa-foldmain { grid-template-columns: auto 28px minmax(0, 1fr); } .stoa-foldsum { display: none; } .stoa-foldbody { padding-left: 8px; } }
-.stoa-trow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 12px; align-items: center; padding: 2px 6px 2px 0; border-top: 1px dotted var(--ui-stroke-primary); border-radius: 0; transition: background .15s ease; }
-.stoa-trow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2px 0 0 var(--stoa-accent); }
+.stoa-foldbody { padding: 0 0 14px 22px; animation: stoa-lift .16s var(--stoa-ease) both; }
+.stoa-foldbody > .stoa-trow:first-child, .stoa-foldbody > .stoa-irow:first-child, .stoa-foldbody > .stoa-crow:first-child { border-top: 0; }
+.stoa-foldbody > .stoa-proplist:last-child { margin-bottom: 0; }
+@container (max-width: 760px) { .stoa-foldmain { grid-template-columns: 14px auto auto minmax(0, 1fr); } .stoa-foldsum { display: none; } .stoa-foldbody { padding-left: 4px; } }
+/* Calm Today: one sentence, three quiet numbers, intent groups, quiet rows */
+.stoa-vhead-title[data-calm="1"] { font-weight: 600; letter-spacing: -.024em; }
+.stoa-focus-launch { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 30px; padding: 0 9px 0 13px; border: 0; border-radius: var(--stoa-r); background: var(--stoa-accent); color: var(--stoa-on-accent, #fff); font: 600 12.5px/1 var(--stoa-sans); white-space: nowrap; cursor: pointer; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); transition: filter .15s ease, transform .1s ease; }
+.stoa-focus-launch:hover { filter: brightness(1.06); }
+.stoa-focus-launch:active { transform: scale(.98); }
+.stoa-focus-launch kbd { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, currentColor 16%, transparent); font: 600 10.5px/1 var(--stoa-sans); color: inherit; }
+.stoa-calm { max-width: 780px; }
+.stoa-calm-intro { margin: 4px 0 0; animation: stoa-lift .24s var(--stoa-ease) both; }
+.stoa-calm-lede { max-width: 640px; margin: 0; font-size: 21px; font-weight: 500; letter-spacing: -.02em; line-height: 1.34; color: var(--ui-text-primary); text-wrap: balance; }
+.stoa-calm-sub { margin: 6px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--ui-text-tertiary); }
+.stoa-calm-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 18px 0 26px -9px; animation: stoa-lift .28s var(--stoa-ease) both; }
+.stoa-calm-stat { position: relative; display: inline-flex; align-items: baseline; gap: 4px; height: 30px; padding: 0 10px 0 9px; border: 0; border-radius: 999px; background: transparent; color: var(--ui-text-secondary); font: 450 13px/30px var(--stoa-sans); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; transition: background .14s ease, color .14s ease; }
+.stoa-calm-stat + .stoa-calm-stat::before { content: ""; position: absolute; left: -4px; top: 9px; bottom: 9px; width: 1px; background: var(--ui-stroke-secondary); }
+.stoa-calm-stat:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-calm-stat b { font-weight: 600; color: var(--ui-text-primary); }
+.stoa-calm-stat > i { align-self: center; width: 6px; height: 6px; margin-right: 3px; border-radius: 50%; background: var(--ui-text-quaternary); }
+.stoa-calm-stat > i[data-tone="good"] { background: var(--ui-green-bright, #34C759); }
+.stoa-calm-stat > i[data-tone="warn"] { background: var(--ui-orange, #FF9500); }
+.stoa-calm-stat > i[data-tone="bad"] { background: var(--ui-red, #FF3B30); }
+.stoa-calm-statsub { color: var(--ui-text-tertiary); }
+.stoa-calm-groups { border-bottom: 0; }
+.stoa-calm-groups .stoa-fold:first-child { border-top: 0; }
+.stoa-crow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 0 4px 0 0; border-top: 1px solid var(--ui-stroke-tertiary); border-radius: var(--stoa-r); transition: background .14s ease, opacity .22s ease, transform .22s var(--stoa-ease); }
+.stoa-crow:hover, .stoa-crow:focus-within { background: var(--ui-row-hover-background); border-top-color: transparent; }
+.stoa-crow:hover + .stoa-crow, .stoa-crow:focus-within + .stoa-crow { border-top-color: transparent; }
+.stoa-crow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
+.stoa-crow[data-leaving="1"], .stoa-propitem[data-leaving="1"] { opacity: 0; transform: translateX(10px); pointer-events: none; }
+.stoa-propitem { transition: opacity .22s ease, transform .22s var(--stoa-ease); }
+.stoa-crow-main { display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 46px; padding: 6px 8px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stoa-crow-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-text-quaternary); opacity: .7; }
+.stoa-crow-dot[data-tone="bad"] { background: var(--ui-red, #FF3B30); opacity: 1; }
+.stoa-crow-dot[data-tone="warn"] { background: var(--ui-orange, #FF9500); opacity: 1; }
+.stoa-crow-dot[data-tone="good"] { background: var(--stoa-accent); opacity: 1; }
+.stoa-crow-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.stoa-crow-name { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: 13.5px; font-weight: 550; color: var(--ui-text-primary); }
+.stoa-crow-val { flex: none; font-size: 12px; font-weight: 450; color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; }
+.stoa-crow-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--ui-text-secondary); }
+.stoa-crow-side { display: flex; align-items: center; justify-content: flex-end; min-height: 32px; }
+.stoa-crow-tag { font-size: 12px; font-weight: 500; color: var(--ui-text-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stoa-crow-tag[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-crow-acts { display: none; align-items: center; gap: 4px; flex: none; }
+.stoa-crow-acts > *, .stoa-propacts > * { flex: none; white-space: nowrap; }
+.stoa-crow-side { flex: none; min-width: max-content; }
+.stoa-crow-acts .stoa-btn, .stoa-crow-acts .stoa-select { height: 28px; font-size: 12px; }
+.stoa-crow-acts .stoa-select { padding: 0 26px 0 9px; background-position: right 8px center; }
+.stoa-crow:hover .stoa-crow-acts, .stoa-crow:focus-within .stoa-crow-acts, .stoa-crow[data-open="1"] .stoa-crow-acts, .stoa-crow[data-form="1"] .stoa-crow-acts { display: inline-flex; animation: stoa-fadein .14s ease both; }
+.stoa-crow:hover .stoa-crow-tag, .stoa-crow:focus-within .stoa-crow-tag, .stoa-crow[data-open="1"] .stoa-crow-tag, .stoa-crow[data-form="1"] .stoa-crow-tag { display: none; }
+.stoa-crow > .stoa-nextform { grid-column: 1 / -1; }
+@keyframes stoa-fadein { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: none; } }
+@media (hover: none) { .stoa-crow-acts, .stoa-propacts { display: inline-flex !important; } .stoa-crow-tag, .stoa-proptime { display: none !important; } }
+.stoa-calm-clear { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 9vh 16px 28px; animation: stoa-lift .3s var(--stoa-ease) both; }
+.stoa-calm-mark { color: color-mix(in srgb, var(--stoa-accent) 70%, var(--ui-text-tertiary)); opacity: .85; margin-bottom: 18px; }
+.stoa-calm-clear h2 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -.024em; color: var(--ui-text-primary); }
+.stoa-calm-clear p { max-width: 440px; margin: 8px 0 0; font-size: 14px; line-height: 1.55; color: var(--ui-text-secondary); }
+.stoa-calm-clear + .stoa-calm-stats { justify-content: center; margin-left: 0; }
+.stoa-trow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 12px; align-items: center; padding: 3px 6px 3px 0; border-top: 1px solid var(--ui-stroke-tertiary); border-radius: var(--stoa-r); transition: background .14s ease; }
+.stoa-trow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
 .stoa-tmain { display: flex; gap: 9px; align-items: flex-start; min-width: 0; padding: 7px 8px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .stoa-tmain:hover { background: var(--ui-row-hover-background); }
 .stoa-tacts { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
 .stoa-tacts:empty { display: none; }
-.stoa-nextform { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 150px auto auto; gap: 6px 8px; align-items: center; padding: 2px 8px 10px 23px; animation: stoa-lift .18s ease both; }
+.stoa-nextform { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 150px auto auto; gap: 6px 8px; align-items: center; padding: 4px 8px 10px 23px; animation: stoa-lift .18s var(--stoa-ease) both; }
 .stoa-nextform .stoa-field, .stoa-pickdate .stoa-field { margin-top: 0; }
 .stoa-box .stoa-nextform { grid-template-columns: minmax(0, 1fr) 132px; padding: 12px 0 0; }
 .stoa-box .stoa-nextform .stoa-btn { justify-self: start; }
 .stoa-pickdate { display: inline-flex; gap: 4px; align-items: center; }
 .stoa-pickdate .stoa-field { width: 138px; }
-.stoa-pace { margin: -4px 2px 9px; font-family: var(--stoa-mono); font-size: 10px; color: var(--ui-text-quaternary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Cash: the strip, the forecast, what has been billed, and invoices */
+.stoa-pace { margin: -3px 4px 10px; font-family: var(--stoa-sans); font-size: 11px; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Cash / Production */
 .stoa-cash { min-width: 0; }
 .stoa-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; }
-.stoa-tile { padding: 12px 14px 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); }
-.stoa-tile b { display: block; margin: 5px 0 1px; font-family: var(--stoa-mono); font-size: 22px; font-weight: 600; letter-spacing: -.015em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.stoa-tile[data-tone="bad"] b { color: var(--ui-red); }
-.stoa-tile[data-tone="warn"] b { color: var(--ui-orange); }
-.stoa-tile[data-tone="good"] b { color: var(--stoa-accent-text); }
-.stoa-fc { display: grid; grid-template-columns: 120px minmax(0, 1fr) 200px; gap: 12px; align-items: center; padding: 5px 0; }
-.stoa-fc u { position: relative; display: block; height: 8px; background: var(--ui-stroke-primary); text-decoration: none; overflow: hidden; }
-.stoa-fc u i, .stoa-fc u b { position: absolute; top: 0; bottom: 0; left: 0; transition: width .4s ease; }
-.stoa-fc u i { background: color-mix(in srgb, var(--ui-text-primary) 46%, transparent); }
+.stoa-tile { padding: 14px 16px 13px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-tile b { display: block; margin: 6px 0 2px; font-family: var(--stoa-sans); font-size: 24px; font-weight: 700; letter-spacing: -.025em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.stoa-tile[data-tone="bad"] b { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-tile[data-tone="warn"] b { color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-tile[data-tone="good"] b { color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
+.stoa-fc { display: grid; grid-template-columns: 120px minmax(0, 1fr) 200px; gap: 12px; align-items: center; padding: 6px 0; }
+.stoa-fc u { position: relative; display: block; height: 8px; border-radius: 999px; background: var(--ui-stroke-secondary); text-decoration: none; overflow: hidden; -webkit-mask-image: none; mask-image: none; }
+.stoa-fc u i, .stoa-fc u b { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 999px; transition: width .4s var(--stoa-ease); }
+.stoa-fc u i { background: color-mix(in srgb, var(--stoa-accent) 24%, transparent); }
 .stoa-fc u b { background: var(--stoa-accent); }
-.stoa-fc[data-key="past"] > span:first-child { color: var(--ui-orange); }
-.stoa-fc[data-key="none"] u b { background: color-mix(in srgb, var(--stoa-accent) 55%, transparent); }
+.stoa-fc[data-key="past"] > span:first-child { color: var(--ui-orange-text, var(--ui-orange)); font-weight: 500; }
+.stoa-fc[data-key="none"] u b { background: color-mix(in srgb, var(--stoa-accent) 50%, transparent); }
 .stoa-fc .stoa-num { text-align: right; }
-.stoa-billbar { position: relative; height: 4px; margin: 8px 0 2px; background: var(--ui-stroke-primary); overflow: hidden; }
-.stoa-billbar i { position: absolute; top: 0; bottom: 0; left: 0; transition: width .4s ease; }
-.stoa-billbar i[data-kind="invoiced"] { background: color-mix(in srgb, var(--ui-text-primary) 46%, transparent); }
-.stoa-billbar i[data-kind="paid"] { background: var(--stoa-accent); }
-.stoa-irow { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 0; border-top: 1px dotted var(--ui-stroke-primary); }
-.stoa-irow > .stoa-grow { flex: 1 1 200px; }      /* in a narrow panel the moves drop to a second line; the words are never squeezed */
+.stoa-billbar { position: relative; height: 5px; margin: 8px 0 2px; border-radius: 999px; background: var(--ui-stroke-secondary); overflow: hidden; -webkit-mask-image: none; mask-image: none; }
+.stoa-billbar i { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 999px; transition: width .4s var(--stoa-ease); }
+.stoa-billbar i[data-kind="invoiced"] { background: color-mix(in srgb, var(--stoa-accent) 30%, transparent); }
+.stoa-billbar i[data-kind="paid"] { background: var(--ui-green-bright, var(--stoa-accent)); }
+.stoa-irow { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-irow > .stoa-grow { flex: 1 1 200px; }
 .stoa-irow > .stoa-tacts { margin-left: auto; }
 .stoa-irow[data-state="void"] { opacity: .5; }
 .stoa-log > .stoa-irow:first-of-type { border-top: 0; }
 /* Approvals, undo, people and companies */
-.stoa-proposal { margin-bottom: 10px; padding: 11px 14px 12px; border: 1px solid var(--ui-stroke-secondary); border-left: 2px solid var(--stoa-accent); border-radius: var(--stoa-r); background: var(--ui-bg-card); animation: stoa-lift .2s ease both; }
-.stoa-prophead { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.stoa-proplist { display: flex; flex-direction: column; }
+.stoa-propitem { position: relative; animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-propitem::after { content: ""; position: absolute; left: 32px; right: 0; bottom: 0; height: 1px; background: var(--ui-stroke-tertiary); pointer-events: none; }
+.stoa-propitem:last-child::after { opacity: 0; }
+.stoa-propitem[data-follow="1"] { margin-left: 16px; }
+.stoa-proprow { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 11px 8px; margin: 0 -8px; border-radius: 10px; transition: background .14s ease; }
+.stoa-proprow:hover { background: var(--ui-row-hover-background); }
+.stoa-propcheck { width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1.5px solid var(--ui-text-quaternary); background: transparent; display: inline-flex; align-items: center; justify-content: center; color: transparent; cursor: pointer; transition: border-color .15s ease, background .15s ease, color .14s ease, transform .15s var(--stoa-ease); }
+.stoa-propcheck:hover:not(:disabled) { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); transform: scale(1.06); }
+.stoa-propcheck:disabled { opacity: .45; cursor: default; }
+.stoa-propbody { min-width: 0; cursor: pointer; border-radius: 6px; }
+.stoa-prophead { display: flex; align-items: baseline; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
 .stoa-proplink { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.stoa-proplink.stoa-sub { color: var(--ui-text-tertiary); font-size: 12px; }
+.stoa-proplink.stoa-sub { color: var(--ui-text-tertiary); font-size: 12.5px; }
 .stoa-proplink.stoa-name { font-weight: 600; }
 .stoa-proplink:hover { color: var(--stoa-accent-text); }
-.stoa-propchange { margin-top: 5px; font-size: 14px; font-weight: 550; overflow-wrap: anywhere; }
-.stoa-evidence { margin: 9px 0 0; padding: 2px 0 2px 11px; border-left: 2px dotted var(--ui-text-tertiary); color: var(--ui-text-secondary); }
-.stoa-evidence small { display: block; margin-bottom: 2px; }
-.stoa-evidence span { display: block; overflow-wrap: anywhere; }
-.stoa-undobar { display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; margin: 0 auto 8px; padding: 4px 5px 4px 13px; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background: color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 92%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: 0 12px 34px -14px rgba(0, 0, 0, .65); font-size: 12.5px; animation: stoa-lift .2s ease both; }
+.stoa-propchange { margin-top: 2px; font-size: 13.5px; font-weight: 500; color: var(--ui-text-secondary); overflow-wrap: anywhere; outline: none; border-radius: 4px; }
+.stoa-propitem:not([data-open="1"]) .stoa-propchange { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.stoa-proptag { flex: none; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--ui-red, #FF3B30) 9%, transparent); font-size: 11px; font-weight: 550; color: var(--ui-red-text, var(--ui-red)); white-space: nowrap; }
+.stoa-propside { display: flex; align-items: center; justify-content: flex-end; min-height: 32px; flex-shrink: 0; }
+.stoa-proptime { font-size: 12px; color: var(--ui-text-tertiary); white-space: nowrap; }
+.stoa-propitem .stoa-propacts { display: none; }
+.stoa-propitem:hover .stoa-propacts, .stoa-propitem:focus-within .stoa-propacts, .stoa-propitem[data-open="1"] .stoa-propacts { display: flex; animation: stoa-fadein .14s ease both; }
+.stoa-propitem:hover .stoa-proptime, .stoa-propitem:focus-within .stoa-proptime, .stoa-propitem[data-open="1"] .stoa-proptime { display: none; }
+.stoa-propitem[data-leaving="1"] .stoa-propcheck { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent, #fff); }
+.stoa-propchange:focus-visible { outline: 2px solid var(--stoa-accent-line); outline-offset: 2px; }
+.stoa-propacts { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.stoa-ev-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--ui-text-secondary); font: 500 12px var(--stoa-sans); cursor: pointer; transition: background .14s ease, color .14s ease; }
+.stoa-ev-btn:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.stoa-propitem[data-open="1"] .stoa-ev-btn { color: var(--stoa-accent-text); background: var(--stoa-accent-soft); }
+.stoa-ev-btn svg { transition: transform .18s var(--stoa-ease); }
+.stoa-propitem[data-open="1"] .stoa-ev-btn svg { transform: rotate(180deg); }
+.stoa-ev-drawer { margin: 2px 0 12px 32px; padding: 13px 15px; border: 1px solid var(--ui-stroke-secondary); border-radius: 11px; background: var(--ui-bg-card); animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-ev-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.stoa-ev-src { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ui-text-secondary); }
+.stoa-ev-src svg { color: var(--stoa-accent); flex: none; }
+.stoa-ev-case { margin-bottom: 8px; font-size: 13px; font-weight: 550; color: var(--ui-text-primary); }
+.stoa-ev-entry + .stoa-ev-entry { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-ev-meta { margin-bottom: 4px; font-size: 11.5px; color: var(--ui-text-tertiary); }
+.stoa-ev-quote { margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--ui-stroke-primary); font-size: 13px; line-height: 1.52; color: var(--ui-text-primary); overflow-wrap: anywhere; }
+.stoa-ev-bullets { margin: 8px 0 0; padding-left: 16px; font-size: 12.5px; color: var(--ui-text-secondary); }
+.stoa-ev-bullets li + li { margin-top: 3px; }
+.stoa-ev-draftblock { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-ev-drafthead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-ev-draft { width: 100%; min-height: 96px; padding: 9px 11px; border: 1px solid var(--ui-stroke-primary); border-radius: 9px; background: var(--ui-bg-elevated, var(--stoa-page)); color: var(--ui-text-primary); font: 13px/1.5 var(--stoa-sans); resize: vertical; outline: none; transition: border-color .15s ease, box-shadow .15s ease; }
+.stoa-ev-draft:focus { border-color: var(--stoa-accent); box-shadow: 0 0 0 3px var(--stoa-accent-soft); }
+.stoa-ev-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 11px; padding-top: 9px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-ev-footleft { display: flex; align-items: center; gap: 12px; }
+@container (max-width: 620px) {
+  .stoa-proprow { grid-template-columns: 20px minmax(0, 1fr); }
+  .stoa-propside { grid-column: 2; justify-content: flex-start; }
+  .stoa-propacts { justify-content: flex-start; flex-wrap: wrap; margin-top: 4px; }
+  .stoa-ev-drawer { margin-left: 0; }
+  .stoa-propcheck { width: 22px; height: 22px; }
+}
+.stoa-undobar { display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; margin: 0 auto 10px; padding: 6px 8px 6px 16px; border: 1px solid rgba(255, 255, 255, .10); border-radius: 999px; background: var(--sd-toast-bg, color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 94%, transparent)); color: var(--sd-toast-ink, var(--ui-text-primary)); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: var(--sd-shadow-toast, 0 12px 34px -12px rgba(0, 0, 0, .45)); font-size: 13px; animation: stoa-lift .2s var(--stoa-ease) both; }
 .stoa-undobar b { font-weight: 600; }
-.stoa-undobar .stoa-btn { height: 25px; border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); font-weight: 600; }
+.stoa-undobar .stoa-btn { height: 26px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, .14); color: var(--sd-toast-action, var(--stoa-accent-text)); font-weight: 600; }
+.stoa-undobar .stoa-btn:hover { background: rgba(255, 255, 255, .22); }
 .stoa-person { display: flex; gap: 6px; align-items: center; padding: 5px 0; }
-.stoa-notes { height: auto; min-height: 62px; margin-top: 5px; padding: 7px 8px; line-height: 1.45; resize: vertical; }
-.stoa-waiting { display: block; width: fit-content; margin: -6px 0 16px; padding: 6px 13px; border: 1px solid var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); color: var(--ui-text-primary); font: inherit; font-size: 12.5px; cursor: pointer; }
-.stoa-waiting b { font-family: var(--stoa-mono); font-weight: 600; }
+.stoa-notes { height: auto; min-height: 62px; margin-top: 5px; padding: 8px 10px; line-height: 1.48; resize: vertical; }
+.stoa-waiting { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; width: fit-content; max-width: 100%; margin: 0; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--stoa-accent) 26%, transparent); border-radius: 999px; background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background .15s ease; }
+.stoa-waiting:hover { background: color-mix(in srgb, var(--stoa-accent) 18%, transparent); }
+.stoa-waiting b { font-family: var(--stoa-sans); font-variant-numeric: tabular-nums; font-weight: 700; }
 .stoa-viewrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 14px; }
 /* -- the database: accounts, deals and people as a table to look through ------------------------------ */
 .stoa-dbtop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin: 0 0 14px; }
 .stoa-dbtop .stoa-tabs { margin: 0; }
 .stoa-dbviews { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 12px; }
-.stoa-dbview { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-mono); font-size: 11.5px; cursor: pointer; transition: background .15s ease, color .15s ease; }
-.stoa-dbview:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
-.stoa-dbview[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--ui-text-primary); font-weight: 600; }
+.stoa-dbview { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--stoa-card-bg); color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 12px; font-weight: 500; cursor: pointer; transition: background .15s ease, color .15s ease, border-color .15s ease; }
+.stoa-dbview:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-dbview[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
 .stoa-dbview[data-own="1"]::before { content: "★"; font-size: 9px; color: var(--stoa-accent-text); }
-.stoa-dbview small { font-size: 10px; opacity: .6; font-weight: 400; }
-.stoa-dbfacets { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
-.stoa-dbfacet { flex: 0 1 132px; min-width: 96px; padding: 7px 10px 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary); font: inherit; text-align: left; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
-.stoa-dbfacet:hover { background: var(--ui-control-hover-background); }
+.stoa-dbview small { font-size: 10.5px; opacity: .7; font-weight: 500; }
+.stoa-dbfacets { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.stoa-dbfacet { flex: 0 1 138px; min-width: 96px; padding: 8px 11px 10px; border: 1px solid var(--ui-stroke-secondary); border-radius: 10px; background: var(--stoa-card-bg); color: var(--ui-text-primary); font: inherit; text-align: left; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+.stoa-dbfacet:hover { background: var(--ui-row-hover-background); }
 .stoa-dbfacet[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); }
-.stoa-dbfacet span { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.stoa-dbfacet span { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; }
 .stoa-dbfacet span b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stoa-dbfacet i { display: block; height: 6px; min-width: 6px; margin-top: 7px; background: conic-gradient(from 90deg at 2px 2px, var(--stoa-accent) 90deg, #0000 0) 0 0 / 6px 6px round; }
+.stoa-dbfacet i { display: block; height: 4px; min-width: 6px; margin-top: 7px; border-radius: 999px; background: var(--stoa-accent); }
 .stoa-dbbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
-.stoa-dbbar .stoa-input { flex: 0 1 240px; min-width: 120px; height: 28px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary); font: inherit; font-size: 12px; outline: none; }
-.stoa-dbbar .stoa-input:focus { border-color: var(--ui-stroke-primary); }
+.stoa-dbbar .stoa-input { flex: 0 1 240px; min-width: 120px; height: 30px; padding: 0 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); color: var(--ui-text-primary); font: inherit; font-size: 12.5px; outline: none; }
+.stoa-dbbar .stoa-input:focus { border-color: var(--stoa-accent); background: var(--stoa-card-bg); }
 .stoa-dbbar .stoa-input::placeholder { color: var(--ui-text-quaternary); }
 .stoa-dbbar .stoa-menulist { min-width: 220px; }
 .stoa-dbfilters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
-.stoa-dbfilter { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 2px 0 9px; border: 1px solid var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); font-size: 12px; }
-.stoa-dbfilter b { font-weight: 550; white-space: nowrap; }
-.stoa-dbfilter select, .stoa-dbfilter input { height: 22px; max-width: 170px; padding: 0 4px; border: 0; border-bottom: 1px dotted var(--ui-stroke-primary); border-radius: 0; background: transparent; color: var(--ui-text-primary); font: inherit; font-size: 12px; outline: none; }
+.stoa-dbfilter { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 4px 0 11px; border: 1px solid var(--stoa-accent-line); border-radius: 999px; background: var(--stoa-accent-soft); font-size: 12.5px; }
+.stoa-dbfilter b { font-weight: 600; white-space: nowrap; }
+.stoa-dbfilter select, .stoa-dbfilter input { height: 22px; max-width: 170px; padding: 0 4px; border: 0; border-bottom: 1px solid var(--ui-stroke-primary); border-radius: 0; background: transparent; color: var(--ui-text-primary); font: inherit; font-size: 12px; outline: none; }
 .stoa-dbfilter input[type="number"] { width: 64px; }
 .stoa-dbfilter .stoa-icon { width: 22px; height: 22px; }
-.stoa-dbcheck { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12.5px; cursor: pointer; border-radius: var(--stoa-r); }
+.stoa-dbcheck { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 13px; cursor: pointer; border-radius: var(--stoa-r); }
 .stoa-dbcheck:hover { background: var(--ui-row-hover-background); }
 .stoa-dbcheck input { accent-color: var(--stoa-accent); }
-.stoa-dbwrap { overflow: auto; max-height: max(360px, calc(100vh - 330px)); border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--stoa-dbbg); --stoa-dbbg: var(--stoa-page); }
-.stoa-db { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
-.stoa-db th { position: sticky; top: 0; z-index: 2; padding: 0; border-bottom: 1px solid var(--ui-stroke-primary); background: color-mix(in srgb, var(--ui-text-primary) 4%, var(--stoa-dbbg)); text-align: left; white-space: nowrap; font-weight: 400; }
-.stoa-db th button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 9px 12px 8px; border: 0; background: transparent; color: var(--ui-text-tertiary); font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
+.stoa-dbwrap { overflow: auto; max-height: max(360px, calc(100vh - 330px)); border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-dbbg); --stoa-dbbg: var(--stoa-page); box-shadow: var(--stoa-card-shadow); }
+.stoa-db { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.stoa-db th { position: sticky; top: 0; z-index: 2; padding: 0; border-bottom: 1px solid var(--ui-stroke-secondary); background: color-mix(in srgb, var(--ui-text-primary) 3%, var(--stoa-dbbg)); text-align: left; white-space: nowrap; font-weight: 500; }
+.stoa-db th button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 9px 12px; border: 0; background: transparent; color: var(--ui-text-tertiary); font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; cursor: pointer; }
 .stoa-db th button:hover, .stoa-db th[data-sorted="1"] button { color: var(--ui-text-primary); }
 .stoa-db th[data-num="1"] button { justify-content: flex-end; }
-.stoa-db td { max-width: 300px; padding: 7px 12px; border-bottom: 1px dotted var(--ui-stroke-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; background: var(--stoa-dbbg); }
+.stoa-db td { max-width: 300px; padding: 8px 12px; border-bottom: 1px solid var(--ui-stroke-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; background: var(--stoa-dbbg); }
 .stoa-db tbody tr:last-child td { border-bottom: 0; }
-.stoa-db tbody tr:hover td { background: color-mix(in srgb, var(--ui-text-primary) 5%, var(--stoa-dbbg)); }
-.stoa-db td[data-num="1"] { text-align: right; font-family: var(--stoa-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-.stoa-db td[data-tone="bad"] { color: var(--ui-red); }
-.stoa-db td[data-tone="warn"] { color: var(--ui-orange); }
+.stoa-db tbody tr:hover td { background: color-mix(in srgb, var(--ui-text-primary) 3.5%, var(--stoa-dbbg)); }
+.stoa-db td[data-num="1"] { text-align: right; font-family: var(--stoa-sans); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.stoa-db td[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-db td[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
 .stoa-db td[data-empty="1"] { color: var(--ui-text-quaternary); }
 .stoa-db th:first-child, .stoa-db td:first-child { position: sticky; left: 0; }
 .stoa-db th:nth-child(2), .stoa-db td:nth-child(2) { position: sticky; left: 36px; box-shadow: inset -1px 0 0 var(--ui-stroke-tertiary); }
@@ -2833,195 +3757,209 @@ const CSS = `
 .stoa-db td:nth-child(2) { max-width: 260px; }
 .stoa-db .stoa-dbtick { width: 36px; min-width: 36px; max-width: 36px; padding: 0 0 0 12px; text-overflow: clip; }
 .stoa-db .stoa-dbtick input { display: block; margin: 0; accent-color: var(--stoa-accent); cursor: pointer; }
-.stoa-db tbody tr[data-on="1"] td { background: color-mix(in srgb, var(--stoa-accent) 9%, var(--stoa-dbbg)); }
+.stoa-db tbody tr[data-on="1"] td { background: color-mix(in srgb, var(--stoa-accent) 8%, var(--stoa-dbbg)); }
 .stoa-db td[data-edit="1"] { cursor: text; }
 .stoa-db td[data-edit="1"]:hover { box-shadow: inset 0 0 0 1px var(--ui-stroke-primary); }
 .stoa-db td[data-editing="1"] { padding: 2px 4px; overflow: visible; box-shadow: inset 0 0 0 2px var(--stoa-accent-line); }
-.stoa-dbedit { display: block; width: 100%; min-width: 120px; height: 28px; padding: 0 7px; border: 0; border-radius: 0; background: transparent; color: var(--ui-text-primary); font: inherit; font-size: 12.5px; outline: none; }
+.stoa-dbedit { display: block; width: 100%; min-width: 120px; height: 28px; padding: 0 7px; border: 0; border-radius: 0; background: transparent; color: var(--ui-text-primary); font: inherit; font-size: 13px; outline: none; }
 .stoa-dbname { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .stoa-dbname > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .stoa-dbrename { flex: none; width: 20px; height: 20px; font-size: 12px; opacity: 0; }
 .stoa-db tr:hover .stoa-dbrename, .stoa-dbrename:focus-visible { opacity: .7; }
-.stoa-dbbulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); }
-.stoa-dbbulk > b { margin-right: 6px; font-family: var(--stoa-mono); font-size: 11.5px; }
+.stoa-dbbulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 10px; padding: 9px 12px; border: 1px solid var(--stoa-accent-line); border-radius: 10px; background: var(--stoa-accent-soft); }
+.stoa-dbbulk > b { margin-right: 6px; font-family: var(--stoa-sans); font-size: 12.5px; }
 .stoa-dbbulkform { display: inline-flex; gap: 6px; align-items: center; }
 .stoa-dbbulkform .stoa-field { width: 230px; margin: 0; background: var(--stoa-page); }
-.stoa-db tr.stoa-dbgroup td { position: sticky; left: 0; padding: 8px 12px; border-bottom: 1px solid var(--ui-stroke-secondary); background: color-mix(in srgb, var(--ui-text-primary) 6%, var(--stoa-dbbg)); cursor: pointer; }
+.stoa-db tr.stoa-dbgroup td { position: sticky; left: 0; padding: 8px 12px; border-bottom: 1px solid var(--ui-stroke-secondary); background: color-mix(in srgb, var(--ui-text-primary) 5%, var(--stoa-dbbg)); cursor: pointer; }
 .stoa-db tr.stoa-dbgroup td > span { display: inline-flex; align-items: center; gap: 10px; }
 .stoa-dbfoot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 2px 0; }
 .stoa-dbsave { display: inline-flex; gap: 6px; align-items: center; }
 .stoa-dbsave input { width: 190px; margin: 0; }
 .stoa-companies { min-width: 0; }
-.stoa-crow { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.1fr) minmax(0, 1.1fr) 64px 84px; gap: 12px; align-items: center; width: 100%; padding: 9px 10px; border: 0; border-top: 1px dotted var(--ui-stroke-primary); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stoa-crow { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.1fr) minmax(0, 1.1fr) 64px 84px; gap: 12px; align-items: center; width: 100%; padding: 10px 12px; border: 0; border-top: 1px solid var(--ui-stroke-secondary); border-radius: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .14s ease; }
 .stoa-crow[data-cols="7"] { grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) 76px minmax(0, 1fr) minmax(0, 1fr) 52px 80px; }
 .stoa-crow:hover { background: var(--ui-row-hover-background); }
 .stoa-crow[data-dim="1"] > * { opacity: .55; }
 .stoa-newgroup { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 0 0 12px; max-width: 760px; }
 .stoa-pipes { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
-.stoa-pipe { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-mono); font-size: 11.5px; cursor: pointer; }
+.stoa-pipe { display: inline-flex; align-items: center; gap: 7px; height: 29px; padding: 0 13px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--stoa-card-bg); color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
 .stoa-pipe:hover { border-color: var(--ui-stroke-primary); color: var(--ui-text-primary); }
-.stoa-pipe[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--ui-text-primary); font-weight: 600; }
-.stoa-pipe small { font-size: 10.5px; opacity: .7; font-variant-numeric: tabular-nums; }
-.stoa-piperow { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px dotted var(--ui-stroke-primary); }
+.stoa-pipe[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-pipe small { font-size: 11px; opacity: .75; font-variant-numeric: tabular-nums; }
+.stoa-piperow { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-sechead + .stoa-piperow { border-top: 0; padding-top: 0; }
 .stoa-newgroup > label { flex: 1 1 200px; }
 .stoa-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
-.stoa-proposal[data-follow="1"] { margin-top: -6px; margin-left: 14px; }      /* another suggestion about the record above it */
-.stoa-crow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2px 0 0 var(--stoa-accent); }
+.stoa-crow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
 .stoa-crow .stoa-num { text-align: left; }
 .stoa-chead, .stoa-chead:hover { border-top: 0; background: transparent; cursor: default; padding-bottom: 6px; }
-.stoa-level { display: flex; gap: 10px; align-items: flex-start; width: 100%; margin-bottom: 6px; padding: 9px 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
+.stoa-level { display: flex; gap: 10px; align-items: flex-start; width: 100%; margin-bottom: 8px; padding: 10px 13px; border: 1px solid var(--ui-stroke-secondary); border-radius: 10px; background: var(--stoa-card-bg); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
 .stoa-level:hover { border-color: var(--ui-stroke-primary); }
 .stoa-level[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); cursor: default; }
-.stoa-btn[data-kind="go"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); font-weight: 600; }
-.stoa-btn[data-kind="go"]:hover { background: color-mix(in srgb, var(--ui-accent) 30%, transparent); }
+.stoa-btn[data-kind="go"] { border-color: transparent; background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-btn[data-kind="go"]:hover { background: color-mix(in srgb, var(--ui-accent) 20%, transparent); }
 .stoa-tacts .stoa-btn:not([data-kind="go"]), .stoa-tacts .stoa-select { border-color: var(--ui-stroke-secondary); color: var(--ui-text-secondary); }
 .stoa-tacts .stoa-btn:not([data-kind="go"]):hover, .stoa-tacts .stoa-select:hover { color: var(--ui-text-primary); }
-.stoa-tacts .stoa-select { max-width: 112px; }
+.stoa-tacts .stoa-select { max-width: 118px; }
 .stoa-ahead .stoa-row { align-items: center; }
+.stoa-ahead .stoa-edit { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-split > .stoa-box.stoa-ahead { padding: 2px 0 8px 24px; border: 0; border-left: 1px solid var(--ui-stroke-tertiary); border-radius: 0; background: transparent; box-shadow: none; }
+.stoa-side-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 2px 0 12px; }
+.stoa-side-head span { font-size: 13px; font-weight: 600; color: var(--ui-text-primary); }
+.stoa-side-head small { font-size: 11.5px; color: var(--ui-text-tertiary); }
+.stoa-side-day + .stoa-side-day { margin-top: 12px; }
+.stoa-side-daylbl { margin: 0 0 3px; font-size: 11.5px; font-weight: 600; color: var(--ui-text-tertiary); }
+.stoa-side-row { display: flex; align-items: center; gap: 4px; margin: 0 -8px; }
+.stoa-side-item { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .14s ease; }
+.stoa-side-item:hover { background: var(--ui-row-hover-background); }
+.stoa-side-name { font-size: 13px; font-weight: 550; color: var(--ui-text-primary); }
+.stoa-side-sub { font-size: 12px; color: var(--ui-text-tertiary); }
+.stoa-side-empty { margin: 0; font-size: 12.5px; color: var(--ui-text-tertiary); }
+.stoa-side-more { margin: 8px 0 0; padding: 4px 0; border: 0; background: none; color: var(--stoa-accent-text); font: 500 12.5px var(--stoa-sans); cursor: pointer; }
+.stoa-side-more:hover { text-decoration: underline; text-underline-offset: 2px; }
+.stoa-side-asleep { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-side-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none; color: var(--ui-text-secondary); font: 550 12.5px var(--stoa-sans); cursor: pointer; }
+.stoa-side-toggle small { font-weight: 500; color: var(--ui-text-tertiary); }
+.stoa-side-chev { display: inline-block; width: 10px; font-size: 13px; color: var(--ui-text-tertiary); transition: transform .16s var(--stoa-ease); }
+.stoa-side-chev[data-open="1"] { transform: rotate(90deg); }
+@container (max-width: 920px) { .stoa-split > .stoa-box.stoa-ahead { padding: 18px 0 0; border-left: 0; border-top: 1px solid var(--ui-stroke-tertiary); } }
 .stoa-aheadrow { display: flex; align-items: center; gap: 2px; margin: 0 -6px; }
-.stoa-aheadrow .stoa-row { flex: 1; min-width: 0; }
-.stoa-weekline { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 5px; color: var(--ui-text-secondary); }
-.stoa-weekline b { font-family: var(--stoa-mono); font-size: 15px; font-weight: 600; color: var(--ui-text-primary); font-variant-numeric: tabular-nums; }
+.stoa-aheadrow .stoa-row { flex: 1; min-width: 0; min-height: 36px; }
+.stoa-weekline { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 6px; color: var(--ui-text-secondary); }
+.stoa-weekline b { font-family: var(--stoa-sans); font-size: 15px; font-weight: 650; color: var(--ui-text-primary); font-variant-numeric: tabular-nums; }
 /* The way in, and Setup */
 .stoa-welcome { max-width: 1040px; }
-.stoa-hero { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 300px; margin: 2px 0 18px; padding: 0 0 6px; }
+.stoa-hero { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 132px; margin: 0 0 14px; padding: 8px 0 6px; }
 .stoa-hero > * { position: relative; }
-.stoa-heroart { position: absolute; inset: 0; pointer-events: none; -webkit-mask-image: linear-gradient(90deg, transparent 34%, #000 58%); mask-image: linear-gradient(90deg, transparent 34%, #000 58%); }
+.stoa-heroart { position: absolute; inset: 0; pointer-events: none; opacity: .36; -webkit-mask-image: linear-gradient(90deg, transparent 42%, #000 72%); mask-image: linear-gradient(90deg, transparent 42%, #000 72%); }
 @container (max-width: 760px) { .stoa-heroart { display: none; } .stoa-hero { min-height: 0; } }
-.stoa-herotitle { max-width: 15ch; margin: 8px 0 8px; font-size: 34px; font-weight: 600; letter-spacing: -.02em; line-height: 1.08; }
-.stoa-hero .stoa-reading { max-width: 40ch; }
-.stoa-modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 28px 20px; background: color-mix(in srgb, var(--background, #0d1015) 62%, transparent); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); animation: stoa-lift .16s ease both; }
-.stoa-modalpanel { width: min(980px, 100%); max-height: calc(100vh - 56px); overflow-y: auto; padding: 20px 22px 0; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background: var(--ui-bg-elevated, var(--background, #14161b)); box-shadow: 0 30px 80px -20px rgba(0, 0, 0, .55); }
-.stoa-modalhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
-.stoa-modaltitle { margin-top: 4px; font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
+.stoa-herotitle { max-width: 22ch; margin: 4px 0 6px; font-size: 28px; font-weight: 700; letter-spacing: -.026em; line-height: 1.1; }
+.stoa-hero .stoa-reading { max-width: 52ch; }
+.stoa-modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 28px 20px; background: var(--sd-backdrop, color-mix(in srgb, var(--background, #0d1015) 62%, transparent)); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-modalpanel { width: min(980px, 100%); max-height: calc(100vh - 56px); overflow-y: auto; padding: 22px 24px 0; border: 1px solid var(--ui-stroke-primary); border-radius: 16px; background: var(--sd-sheet-bg, var(--ui-bg-elevated, var(--background, #14161b))); box-shadow: var(--sd-shadow-sheet, 0 30px 80px -20px rgba(0, 0, 0, .42)); }
+.stoa-modalhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.stoa-modaltitle { margin-top: 4px; font-size: 20px; font-weight: 650; letter-spacing: -.018em; }
 .stoa-modalsec { margin-top: 18px; }
-.stoa-modalfoot { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: center; margin: 18px -22px 0; padding: 12px 22px; border-top: 1px dotted var(--ui-stroke-primary); background: var(--ui-bg-elevated, var(--background, #14161b)); }
+.stoa-modalfoot { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: center; margin: 18px -24px 0; padding: 13px 24px; border-top: 1px solid var(--ui-stroke-secondary); background: var(--sd-sheet-bg, var(--ui-bg-elevated, var(--background, #14161b))); }
 .stoa-describe summary { cursor: pointer; color: var(--ui-text-secondary); }
 .stoa-describe[open] summary { margin-bottom: 8px; }
-.stoa-warn { margin: 8px 0; padding: 8px 10px; border: 1px dashed var(--ui-orange); border-radius: var(--stoa-r); color: var(--ui-text-primary); font-size: 12.5px; }
+.stoa-warn { margin: 8px 0; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--ui-orange) 42%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--ui-orange) 8%, transparent); color: var(--ui-text-primary); font-size: 13px; }
 .stoa-shapes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.stoa-shape { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, transform .15s ease, background .15s ease; }
-.stoa-shape:hover { border-color: var(--stoa-accent-line); transform: translateY(-1px); }
-.stoa-shape[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); }
+.stoa-shape { display: flex; flex-direction: column; gap: 3px; padding: 16px 18px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, transform .18s var(--stoa-ease), box-shadow .18s var(--stoa-ease), background .15s ease; }
+.stoa-shape:hover { border-color: var(--stoa-accent-line); box-shadow: var(--sd-shadow-card-hover, none); transform: translateY(-1px); }
+.stoa-shape[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); }
 .stoa-shapehead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.stoa-shapetitle { font-size: 16px; font-weight: 600; letter-spacing: -.005em; }
-.stoa-uses { margin: 8px 0 6px; padding-left: 0; list-style: none; color: var(--ui-text-secondary); font-size: 12.5px; line-height: 1.6; }
-.stoa-uses li::before { content: "·"; display: inline-block; width: 14px; font-family: var(--stoa-mono); font-weight: 700; color: var(--ui-text-tertiary); }
+.stoa-shapetitle { font-size: 16px; font-weight: 600; letter-spacing: -.012em; }
+.stoa-uses { margin: 8px 0 6px; padding-left: 0; list-style: none; color: var(--ui-text-secondary); font-size: 13px; line-height: 1.6; }
+.stoa-uses li::before { content: "·"; display: inline-block; width: 14px; font-weight: 700; color: var(--ui-text-tertiary); }
 .stoa-stagelist { list-style: none; margin: 0; padding: 0; max-width: 560px; }
 .stoa-stagelist li { display: flex; gap: 4px; align-items: center; margin-bottom: 6px; }
 .stoa-stagelist .stoa-field { margin-top: 0; height: 32px; font-size: 13px; }
 .stoa-stagelist .stoa-icon { width: 30px; height: 30px; }
 .stoa-stagenum { flex: none; width: 22px; font-family: var(--stoa-mono); font-size: 11px; color: var(--ui-text-tertiary); text-align: right; margin-right: 4px; }
 .stoa-doors { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 14px; }
-.stoa-door { display: flex; flex-direction: column; gap: 3px; transition: border-color .15s ease, transform .15s ease; }
+.stoa-door { display: flex; flex-direction: column; gap: 3px; transition: border-color .15s ease, transform .18s var(--stoa-ease); }
 .stoa-door:hover { border-color: var(--ui-stroke-primary); transform: translateY(-1px); }
 .stoa-door[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); }
 .stoa-door .stoa-btns { margin-top: auto; padding-top: 10px; }
-.stoa-chain { margin: 8px 0 6px; font-family: var(--stoa-mono); font-size: 10.5px; letter-spacing: .02em; line-height: 1.7; color: var(--ui-text-secondary); }
+.stoa-chain { margin: 8px 0 6px; font-family: var(--stoa-sans); font-size: 11.5px; line-height: 1.6; color: var(--ui-text-secondary); }
 .stoa-setup { columns: 2 380px; column-gap: 14px; max-width: 1120px; }
-/* Setup as one short list: a step is a line that says where it stands, and opens onto the way to do it right there.
-   Titles are in the page's strongest ink at a size that reads on a light theme as well as a dark one. */
 .stoa-setup2 { max-width: 880px; }
-.stoa-setintro h2 { margin: 0 0 4px; font-size: 21px; font-weight: 600; letter-spacing: -.015em; color: var(--ui-text-primary); }
+.stoa-setintro h2 { margin: 0 0 4px; font-size: 22px; font-weight: 650; letter-spacing: -.018em; color: var(--ui-text-primary); }
 .stoa-setintro p { margin: 0; font-size: 13.5px; color: var(--ui-text-secondary); }
-.stoa-setgroup { display: flex; align-items: baseline; gap: 10px; margin: 22px 0 8px; font-family: var(--stoa-mono); font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-primary); }
-.stoa-setgroup::before { content: "░▒▓"; letter-spacing: 0; font-weight: 400; background: var(--stoa-bar); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.stoa-setgroup span { font-weight: 400; letter-spacing: .04em; text-transform: none; color: var(--ui-text-secondary); }
-.stoa-steps { border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); }
-.stoa-step + .stoa-step { border-top: 1px dotted var(--ui-stroke-primary); }
-.stoa-stepmain { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 13px 16px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stoa-setgroup { display: flex; align-items: baseline; gap: 10px; margin: 22px 0 8px; font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-setgroup::before { content: none; }
+.stoa-setgroup span { font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ui-text-secondary); }
+.stoa-steps { border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); overflow: hidden; }
+.stoa-step + .stoa-step { border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-stepmain { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 14px 16px; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .14s ease; }
 .stoa-stepmain:hover { background: var(--ui-row-hover-background); }
 .stoa-stepmain:focus-visible { outline: 2px solid var(--stoa-accent); outline-offset: -2px; }
 .stoa-stepmain .stoa-tick { margin-top: 2px; }
 .stoa-step[data-done="1"] .stoa-tick { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent); }
 .stoa-stepmain .stoa-foldmark { margin-top: 3px; }
 .stoa-steptitle { display: block; font-size: 14px; font-weight: 600; color: var(--ui-text-primary); }
-.stoa-stepopt { margin-left: 8px; font-family: var(--stoa-mono); font-size: 10px; font-weight: 400; letter-spacing: .08em; text-transform: uppercase; color: var(--ui-text-secondary); }
-.stoa-stepopt::before { content: "["; opacity: .6; } .stoa-stepopt::after { content: "]"; opacity: .6; }
+.stoa-stepopt { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--ui-control-hover-background); font-family: var(--stoa-sans); font-size: 10.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ui-text-secondary); }
 .stoa-stepstatus { display: block; margin-top: 2px; font-size: 12.5px; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
-.stoa-stepbody { padding: 2px 16px 18px 44px; }
+.stoa-stepbody { padding: 4px 16px 18px 44px; }
 .stoa-stepbody[data-plain="1"] { padding-left: 16px; }
-.stoa-steplabel { margin: 16px 0 8px; padding-top: 12px; border-top: 1px dotted var(--ui-stroke-primary); font-family: var(--stoa-mono); font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-primary); }
+.stoa-steplabel { margin: 16px 0 8px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-secondary); font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .stoa-setup2 .stoa-sub { color: var(--ui-text-secondary); }
 .stoa-setup2 .stoa-eyebrow { color: var(--ui-text-secondary); }
 .stoa-setup2 .stoa-stepbody .stoa-setbox { padding-bottom: 0; }
-.stoa-setup2 .stoa-stepbody .stoa-setbox > .stoa-box { padding: 0; border: 0; background: transparent; }
+.stoa-setup2 .stoa-stepbody .stoa-setbox > .stoa-box { padding: 0; border: 0; background: transparent; box-shadow: none; }
 .stoa-setup2 .stoa-stepbody .stoa-setbox .stoa-sechead { display: none; }
 .stoa-stepbody .stoa-setrow:first-child { border-top: 0; padding-top: 4px; }
 .stoa-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 24px; }
 .stoa-pathrow { display: flex; gap: 6px; align-items: center; }
 .stoa-notepick { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
-.stoa-notepick .stoa-btn[data-on="1"] { background: var(--ui-text-primary); border-color: var(--ui-text-primary); color: var(--stoa-page); }
-.stoa-noteway { margin-top: 10px; padding: 12px 14px; border: 1px dotted var(--ui-stroke-primary); border-radius: var(--stoa-r); }
+.stoa-notepick .stoa-btn[data-on="1"] { background: var(--stoa-accent); border-color: var(--stoa-accent); color: var(--stoa-on-accent); }
+.stoa-noteway { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: 10px; background: var(--ui-bg-card); }
 .stoa-notesteps { margin: 0 0 10px; padding-left: 22px; list-style: decimal outside; } .stoa-notesteps li { margin: 4px 0; padding-left: 2px; }
-.stoa-noteconn { margin-top: 14px; padding-top: 12px; border-top: 1px dotted var(--ui-stroke-primary); }
-.stoa-linkbtn { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.stoa-noteconn { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-linkbtn { padding: 0; border: 0; background: none; color: var(--stoa-accent-text); font: inherit; font-weight: 500; text-decoration: none; cursor: pointer; }
+.stoa-linkbtn:hover { text-decoration: underline; text-underline-offset: 2px; }
 .stoa-linkbtn:disabled { opacity: .5; cursor: default; }
-.stoa-notewait { margin-top: 16px; padding-top: 12px; border-top: 1px dotted var(--ui-stroke-primary); }
-.stoa-noterow { display: grid; grid-template-columns: 54px minmax(0, 1fr) minmax(0, 220px); gap: 10px; align-items: start; padding: 7px 0; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-notewait { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-noterow { display: grid; grid-template-columns: 54px minmax(0, 1fr) minmax(0, 220px); gap: 10px; align-items: start; padding: 8px 0; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-notematch { text-align: right; min-width: 0; } .stoa-notematch b { display: block; font-weight: 550; overflow-wrap: anywhere; }
 .stoa-notematch small { display: block; font-size: 12px; color: var(--ui-text-secondary); }
 .stoa-notematch[data-on="1"] b::before { content: "→ "; color: var(--stoa-accent); }
 @container (max-width: 620px) { .stoa-noterow { grid-template-columns: 54px minmax(0, 1fr); } .stoa-notematch { grid-column: 2; text-align: left; } }
 .stoa-pathrow .stoa-field { flex: 1; min-width: 0; margin-top: 0; font-family: var(--stoa-mono); }
-.stoa-code { padding: 1px 5px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); font-family: var(--stoa-mono); font-size: 11.5px; white-space: nowrap; }
-.stoa-linkbtn { padding: 0; border-width: 0 0 1px; background: transparent; font: inherit; cursor: pointer; }
-/* The market map. A mark is a disc of dots: colour is fit (the heat ramp, leaned toward the page's ink so it reads on a
-   light theme too), size is what "Size by" says. Solid is in the pipeline, a dashed edge arrived since you last looked, a ring is a reason to call. */
+.stoa-code { padding: 2px 6px; border: 0; border-radius: 5px; background: var(--ui-bg-card); font-family: var(--stoa-mono); font-size: 11.5px; white-space: nowrap; }
+/* The market map */
 .stoa-mapwrap { --stoa-m1: color-mix(in oklab, var(--stoa-h1) 84%, var(--ui-text-primary)); --stoa-m2: color-mix(in oklab, var(--stoa-h2) 84%, var(--ui-text-primary));
   --stoa-m3: color-mix(in oklab, var(--stoa-h3) 84%, var(--ui-text-primary)); --stoa-m4: color-mix(in oklab, var(--stoa-h4) 84%, var(--ui-text-primary));
   --stoa-m5: color-mix(in oklab, var(--stoa-h5) 84%, var(--ui-text-primary)); --stoa-m6: color-mix(in oklab, var(--stoa-h6) 84%, var(--ui-text-primary));
   --stoa-m7: color-mix(in oklab, var(--stoa-h7) 84%, var(--ui-text-primary)); }
 .stoa-maptop { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; margin-bottom: 14px; }
 .stoa-menu { position: relative; }
-.stoa-menutitle { display: inline-block; max-width: 100%; margin: 0 0 2px -8px; padding: 3px 8px; overflow-wrap: anywhere; text-wrap: balance; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary);
-  font: inherit; font-size: 20px; font-weight: 600; letter-spacing: -.015em; line-height: 1.25; text-align: left; cursor: pointer; }
+.stoa-menutitle { display: inline-block; max-width: 100%; margin: 0 0 2px -8px; padding: 4px 10px; overflow-wrap: anywhere; text-wrap: balance; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary);
+  font: inherit; font-size: 20px; font-weight: 650; letter-spacing: -.018em; line-height: 1.25; text-align: left; cursor: pointer; }
 .stoa-menutitle:hover, .stoa-menutitle[aria-expanded="true"] { background: var(--ui-row-hover-background); }
 .stoa-menutitle:focus-visible, .stoa-menuitem:focus-visible { outline: 2px solid var(--stoa-accent); outline-offset: -2px; }
-.stoa-menucaret { font-size: 15px; font-weight: 400; color: var(--ui-text-secondary); }
-.stoa-btn .stoa-menucaret { margin-left: 2px; }
-.stoa-menulist { position: absolute; z-index: 30; top: calc(100% + 4px); left: -8px; width: max-content; min-width: 300px; max-width: min(460px, 86vw); max-height: 420px; overflow-y: auto; padding: 5px;
-  border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background: var(--stoa-page); box-shadow: 0 10px 30px rgba(0, 0, 0, .28); }
-.stoa-menuitem { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary); font: inherit; text-align: left; cursor: pointer; }
+.stoa-menucaret { font-size: 14px; font-weight: 400; color: var(--ui-text-secondary); }
+.stoa-btn .stoa-menucaret { margin-left: 3px; }
+.stoa-menulist { position: absolute; z-index: 30; top: calc(100% + 6px); left: -8px; width: max-content; min-width: 300px; max-width: min(460px, 86vw); max-height: 420px; overflow-y: auto; padding: 6px;
+  border: 1px solid var(--ui-stroke-primary); border-radius: 13px; background: var(--sd-glass-strong, var(--stoa-page)); -webkit-backdrop-filter: saturate(180%) blur(22px); backdrop-filter: saturate(180%) blur(22px); box-shadow: var(--sd-shadow-sheet, 0 14px 36px rgba(0, 0, 0, .18)); }
+.stoa-menuitem { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-primary); font: inherit; text-align: left; cursor: pointer; transition: background .12s ease; }
 .stoa-menuitem:hover { background: var(--ui-row-hover-background); }
-.stoa-menuitem[data-on="1"] { box-shadow: inset 2px 0 0 var(--stoa-accent); background: var(--stoa-accent-soft); }
-.stoa-menuitem[data-danger="1"] { color: var(--ui-red); }
+.stoa-menuitem[data-on="1"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-menuitem[data-danger="1"] { color: var(--ui-red-text, var(--ui-red)); }
 .stoa-menuitem > span { display: block; font-weight: 550; overflow-wrap: anywhere; }
 .stoa-menuitem small { display: block; margin-top: 1px; font-size: 12px; color: var(--ui-text-secondary); }
-.stoa-menurule { height: 0; margin: 5px 4px; border-top: 1px dotted var(--ui-stroke-primary); }
+.stoa-menurule { height: 0; margin: 5px 4px; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-mapform { max-width: 720px; margin-bottom: 14px; }
-/* A window over the page. It is a real dialog, so it sits above everything, takes the keyboard, and Escape closes it. */
-.stoa-dialog { position: fixed; inset: 0; margin: auto; width: min(900px, 94vw); height: fit-content; max-height: 90vh; padding: 0; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background: var(--stoa-page); color: var(--ui-text-primary); font: inherit; overflow: hidden; }
-.stoa-dialog::backdrop { background: rgba(0, 0, 0, .5); }
-.stoa-dialogin { max-height: 90vh; overflow-y: auto; padding: 20px 24px 22px; }
-.stoa-dialoghead { position: sticky; top: -20px; z-index: 1; display: flex; gap: 12px; align-items: flex-start; margin: -20px -24px 16px; padding: 20px 24px 14px; background: var(--stoa-page); border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-dialog { position: fixed; inset: 0; margin: auto; width: min(900px, 94vw); height: fit-content; max-height: 90vh; padding: 0; border: 1px solid var(--ui-stroke-primary); border-radius: 16px; background: var(--sd-sheet-bg, var(--stoa-page)); color: var(--ui-text-primary); font: inherit; box-shadow: var(--sd-shadow-sheet, 0 28px 72px rgba(0, 0, 0, .3)); overflow: hidden; }
+.stoa-dialog::backdrop { background: var(--sd-backdrop, rgba(0, 0, 0, .35)); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.stoa-dialogin { max-height: 90vh; overflow-y: auto; padding: 20px 24px 24px; }
+.stoa-dialoghead { position: sticky; top: -20px; z-index: 1; display: flex; gap: 12px; align-items: flex-start; margin: -20px -24px 16px; padding: 20px 24px 14px; background: var(--sd-sheet-bg, var(--stoa-page)); border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-dialog .stoa-sub, .stoa-dialog .stoa-eyebrow { color: var(--ui-text-secondary); }
 .stoa-factgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px 32px; }
 .stoa-factgrid > section { min-width: 0; }
 .stoa-factfigs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
-.stoa-factfigs b, .stoa-factcost b { display: block; font-family: var(--stoa-mono); font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
-.stoa-factfigs small, .stoa-factcost small { display: block; font-size: 11.5px; color: var(--ui-text-secondary); }
-.stoa-factrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; padding: 7px 0; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-factfigs b, .stoa-factcost b { display: block; font-family: var(--stoa-sans); font-size: 24px; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.stoa-factfigs small, .stoa-factcost small { display: block; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-factrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-factrow .stoa-mapmeter { grid-column: 1 / -1; margin-top: 3px; }
 .stoa-factcost { margin-bottom: 8px; } .stoa-factcost p { margin: 6px 0 0; }
-.stoa-factlimits { margin-top: 22px; padding-top: 16px; border-top: 1px dotted var(--ui-stroke-primary); }
-.stoa-factlimit { display: grid; grid-template-columns: minmax(0, 1fr) 120px 130px; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-factlimits { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-factlimit { display: grid; grid-template-columns: minmax(0, 1fr) 120px 130px; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-factlimit b { display: block; font-weight: 550; } .stoa-factlimit small { display: block; font-size: 12px; color: var(--ui-text-secondary); }
 .stoa-factlimit .stoa-field { margin-top: 0; font-family: var(--stoa-mono); text-align: right; }
 .stoa-factnow { font-family: var(--stoa-mono); text-align: right; white-space: nowrap; }
 @media (max-width: 620px) { .stoa-factlimit { grid-template-columns: minmax(0, 1fr) 100px; } .stoa-factnow { grid-column: 1 / -1; text-align: left; } }
 .stoa-mapform .stoa-btns { margin-top: 10px; }
-.stoa-maptext { height: auto; min-height: 76px; padding: 8px 10px; font-size: 13px; line-height: 1.45; resize: vertical; }
-.stoa-btn[data-kind="danger"] { border-color: var(--ui-red); color: var(--ui-red); font-weight: 600; }
-.stoa-btn[data-kind="danger"]:hover { background: color-mix(in srgb, var(--ui-red) 12%, transparent); }
-.stoa-maph { font-size: 20px; font-weight: 600; letter-spacing: -.015em; line-height: 1.2; margin: 4px 0 2px; }
-.stoa-mapbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 8px; }
-.stoa-mapquick { display: flex; flex-wrap: wrap; gap: 2px 4px; flex: 1 1 auto; min-width: 0; }
-.stoa-mapquick .stoa-btn[data-on="1"] { border-color: var(--ui-stroke-primary); color: var(--ui-text-primary); }
+.stoa-maptext { height: auto; min-height: 76px; padding: 8px 10px; font-size: 13px; line-height: 1.48; resize: vertical; }
+.stoa-btn[data-kind="danger"] { border-color: color-mix(in srgb, var(--ui-red) 35%, transparent); background: color-mix(in srgb, var(--ui-red) 7%, transparent); color: var(--ui-red-text, var(--ui-red)); font-weight: 600; }
+.stoa-btn[data-kind="danger"]:hover { background: color-mix(in srgb, var(--ui-red) 14%, transparent); }
+.stoa-maph { font-size: 20px; font-weight: 650; letter-spacing: -.018em; line-height: 1.2; margin: 4px 0 2px; }
+.stoa-mapbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 10px; }
+.stoa-mapquick { display: flex; flex-wrap: wrap; gap: 4px 5px; flex: 1 1 auto; min-width: 0; }
+.stoa-mapquick .stoa-btn { border-radius: 999px; }
+.stoa-mapquick .stoa-btn[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
 .stoa-mapfind { flex: 0 0 200px; width: 200px; max-width: 100%; margin-top: 0; }
-/* The picture, then the company panel, then the breakdowns and the table. On a wide page the panel is a rail beside all
-   of it that stays in view as you scroll, so a company picked from the table opens where you can see it. */
 .stoa-mapbody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .stoa-mapa, .stoa-mapb { min-width: 0; }
 .stoa-mapside { min-width: 0; overflow-wrap: anywhere; }
@@ -3034,20 +3972,20 @@ const CSS = `
 .stoa-maphow { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; justify-content: space-between; margin: 0 0 8px; }
 .stoa-maphow p { flex: 1 1 320px; min-width: 0; margin: 0; }
 .stoa-mapnote { margin: 0 0 8px; min-height: 54px; }
-.stoa-mapside .stoa-select { width: 100%; max-width: 100%; text-overflow: ellipsis; }      /* a list of long segment names is as wide as the panel, not as its longest name */
-.stoa-mapside .stoa-sechead { margin-top: 14px; padding-top: 10px !important; border-top: 1px dotted var(--ui-stroke-primary); }
+.stoa-mapside .stoa-select { width: 100%; max-width: 100%; text-overflow: ellipsis; }
+.stoa-mapside .stoa-sechead { margin-top: 14px; padding-top: 10px !important; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-mapside > div > .stoa-sechead:first-child { margin-top: 0; padding-top: 0 !important; border-top: 0; }
 .stoa-mapside .stoa-btns { margin-top: 10px; }
 .stoa-mapscore { display: flex; align-items: baseline; gap: 8px; margin-top: 12px; }
-.stoa-mapscore b { font-family: var(--stoa-mono); font-size: 24px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.stoa-mapscore b { font-family: var(--stoa-sans); font-size: 24px; font-weight: 700; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
 .stoa-mapscore .stoa-eyebrow { flex: 1; }
-.stoa-mapreq { display: grid; grid-template-columns: 26px minmax(0, 1fr); padding: 6px 0; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-mapreq { display: grid; grid-template-columns: 26px minmax(0, 1fr); padding: 7px 0; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-mapreq > span:first-child { font-family: var(--stoa-mono); font-size: 11px; color: var(--ui-text-quaternary); padding-top: 1px; }
 .stoa-mapreq[data-on="1"] > span:first-child { color: var(--stoa-m4); }
 .stoa-mapreq b { font-weight: 500; } .stoa-mapreq[data-on="0"] b { font-weight: 400; color: var(--ui-text-secondary); }
 .stoa-maprow { display: block; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.stoa-maprow b { font-weight: 600; } .stoa-maprow:hover b { text-decoration: underline dotted; text-underline-offset: 3px; }
-.stoa-map { position: relative; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background-color: var(--ui-bg-card);
+.stoa-maprow b { font-weight: 600; } .stoa-maprow:hover b { color: var(--stoa-accent-text); }
+.stoa-map { position: relative; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background-color: var(--ui-bg-card);
   background-image: radial-gradient(var(--ui-stroke-secondary) 1px, transparent 1.2px); background-size: 16px 16px; overflow: hidden; user-select: none; -webkit-user-select: none; }
 .stoa-mapsvg { position: absolute; inset: 0; display: block; }
 .stoa-mapring { fill: none; stroke: var(--ui-text-tertiary); stroke-width: 1; stroke-dasharray: 1.2 4.6; stroke-linecap: square; animation: stoa-mapfade .7s both; }
@@ -3075,26 +4013,25 @@ const CSS = `
 .stoa-mapover { position: absolute; inset: 0; pointer-events: none; }
 .stoa-mapover > * { position: absolute; pointer-events: auto; animation: stoa-mapfade .7s both; }
 .stoa-mapcap { transform: translateX(-50%); text-align: center; }
-.stoa-mapcap b { display: block; font-family: var(--stoa-mono); font-size: 10.5px; font-weight: 600; letter-spacing: .12em; line-height: 1.35; text-transform: uppercase; color: var(--ui-text-primary); text-wrap: balance; }
-.stoa-mapcap > span { font-family: var(--stoa-mono); font-size: 11px; color: var(--ui-text-secondary); }
-.stoa-mapcap .stoa-btn { height: 22px; padding: 0 6px; font-size: 10.5px; margin-left: 4px; }
+.stoa-mapcap b { display: block; font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .04em; line-height: 1.35; text-transform: uppercase; color: var(--ui-text-primary); text-wrap: balance; }
+.stoa-mapcap > span { font-family: var(--stoa-sans); font-size: 11px; color: var(--ui-text-secondary); }
+.stoa-mapcap .stoa-btn { height: 22px; padding: 0 7px; font-size: 11px; margin-left: 4px; }
 .stoa-mapghost { transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 5px; text-align: center; }
-.stoa-mapghost b { font-family: var(--stoa-mono); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; }
+.stoa-mapghost b { font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .stoa-mapghost p { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ui-text-secondary); }
 .stoa-map[data-narrow="1"] .stoa-mapghost p, .stoa-map[data-narrow="1"] .stoa-maphint { display: none; }
-.stoa-mapq { font-family: var(--stoa-mono); font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--ui-text-secondary); pointer-events: none !important; }
+.stoa-mapq { font-family: var(--stoa-sans); font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--ui-text-secondary); pointer-events: none !important; }
 .stoa-mapq strong { color: var(--ui-text-primary); font-weight: 600; }
-.stoa-mapq em { display: block; font-family: var(--font-sans, inherit); font-size: 11.5px; font-style: normal; letter-spacing: 0; text-transform: none; }
-.stoa-maphint { right: 10px; top: 8px; font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--ui-text-tertiary); pointer-events: none !important; }
-.stoa-maptip { z-index: 5; width: 232px; padding: 9px 11px; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r); background: var(--stoa-page); font-size: 12px; line-height: 1.4; pointer-events: none !important; animation: none !important; }
+.stoa-mapq em { display: block; font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 400; font-style: normal; letter-spacing: 0; text-transform: none; }
+.stoa-maphint { right: 12px; top: 9px; font-family: var(--stoa-sans); font-size: 10.5px; font-weight: 500; letter-spacing: .03em; text-transform: uppercase; color: var(--ui-text-tertiary); pointer-events: none !important; }
+.stoa-maptip { z-index: 5; width: 236px; padding: 10px 12px; border: 1px solid var(--ui-stroke-primary); border-radius: 11px; background: var(--sd-glass-strong, var(--stoa-page)); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); font-size: 12.5px; line-height: 1.42; pointer-events: none !important; animation: none !important; }
 .stoa-maptip b { display: block; font-size: 13px; }
 .stoa-maptip { overflow-wrap: anywhere; }
-.stoa-maplasso { z-index: 4; border: 1px dashed var(--ui-text-primary); background: color-mix(in srgb, var(--ui-text-primary) 7%, transparent); pointer-events: none !important; animation: none !important; }
-.stoa-maplegend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; align-items: center; padding: 9px 2px 0; font-family: var(--stoa-mono); font-size: 10.5px; color: var(--ui-text-secondary); }
+.stoa-maplasso { z-index: 4; border: 1px dashed var(--stoa-accent); border-radius: 6px; background: var(--stoa-accent-soft); pointer-events: none !important; animation: none !important; }
+.stoa-maplegend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; align-items: center; padding: 9px 2px 0; font-family: var(--stoa-sans); font-size: 11.5px; color: var(--ui-text-secondary); }
 .stoa-maplegend > div { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
 .stoa-maplegend > div > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.stoa-mapheat { display: inline-block; width: 60px; height: 6px; background: linear-gradient(90deg, var(--stoa-m1), var(--stoa-m2), var(--stoa-m3), var(--stoa-m4), var(--stoa-m5), var(--stoa-m6), var(--stoa-m7));
-  -webkit-mask-image: var(--stoa-grid); mask-image: var(--stoa-grid); -webkit-mask-composite: source-in; mask-composite: intersect; }
+.stoa-mapheat { display: inline-block; width: 60px; height: 6px; border-radius: 999px; background: linear-gradient(90deg, var(--stoa-m1), var(--stoa-m2), var(--stoa-m3), var(--stoa-m4), var(--stoa-m5), var(--stoa-m6), var(--stoa-m7)); }
 .stoa-mapkey { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
 .stoa-mapkey[data-kind="on"] { background: var(--stoa-m4); -webkit-mask-image: var(--stoa-grid); mask-image: var(--stoa-grid); -webkit-mask-composite: source-in; mask-composite: intersect; }
 .stoa-mapkey[data-kind="in"] { background: var(--stoa-m4); }
@@ -3102,96 +4039,305 @@ const CSS = `
 .stoa-mapkey[data-kind="sig"] { width: 8px; height: 8px; margin: 0 3px; background: var(--ui-text-tertiary); box-shadow: 0 0 0 2px var(--ui-bg-card), 0 0 0 3px var(--ui-text-primary); }
 .stoa-mapcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px 32px; margin-top: 22px; align-items: start; }
 .stoa-mapcols > div { min-width: 0; }
-/* A requirement: its wording on a line of its own, then how much it counts and how common it is, always in the same places. */
-.stoa-mapweight { padding: 9px 0; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-mapweight { padding: 9px 0; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-mapwlabel { overflow-wrap: anywhere; }
 .stoa-mapwrow { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 6px; }
 .stoa-mapwrow > .stoa-tabs { flex: none; }
 .stoa-mapwrow .stoa-mapfacet { flex: 1 1 170px; width: auto; padding: 3px 0; border-bottom: 0; grid-template-columns: 38px minmax(0, 1fr) auto; }
 .stoa-mapwrow .stoa-mapfacet .stoa-mapmeter { margin-top: 0; }
-.stoa-mapfacet { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; padding: 7px 0; border: 0; border-bottom: 1px dotted var(--ui-stroke-primary);
-  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stoa-mapfacet { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; padding: 8px 4px; border: 0; border-bottom: 1px solid var(--ui-stroke-secondary);
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
 .stoa-mapfacet:hover { background: var(--ui-row-hover-background); }
-.stoa-mapfacet[aria-pressed="true"] { box-shadow: inset 2px 0 0 var(--ui-text-primary); padding-left: 8px; }
+.stoa-mapfacet[aria-pressed="true"] { box-shadow: inset 2.5px 0 0 var(--stoa-accent); padding-left: 10px; background: var(--stoa-accent-soft); }
 .stoa-mapfacet > span { min-width: 0; overflow-wrap: anywhere; }
-.stoa-mapfacet b { font-family: var(--stoa-mono); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.stoa-mapfacet small { font-family: var(--stoa-mono); font-size: 11px; color: var(--ui-text-secondary); }
-.stoa-mapmeter { display: block; height: 4px; margin-top: 5px; background: var(--ui-stroke-primary); text-decoration: none; -webkit-mask-image: var(--stoa-grid); mask-image: var(--stoa-grid); -webkit-mask-composite: source-in; mask-composite: intersect; }
-.stoa-mapmeter i { display: block; height: 100%; background: var(--ui-text-primary); }
-.stoa-maptablewrap { overflow-x: auto; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); }
+.stoa-mapfacet b { font-family: var(--stoa-sans); font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.stoa-mapfacet small { font-family: var(--stoa-sans); font-size: 11.5px; color: var(--ui-text-secondary); }
+.stoa-mapmeter { display: block; height: 4px; margin-top: 5px; border-radius: 999px; background: var(--ui-stroke-secondary); text-decoration: none; overflow: hidden; }
+.stoa-mapmeter i { display: block; height: 100%; border-radius: 999px; background: var(--stoa-accent); }
+.stoa-maptablewrap { overflow-x: auto; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); box-shadow: var(--stoa-card-shadow); }
 .stoa-maptable { width: 100%; min-width: 900px; border-collapse: collapse; table-layout: fixed; }
-.stoa-maptable th { padding: 0; text-align: left; border-bottom: 1px dotted var(--ui-text-tertiary); white-space: nowrap; }
-.stoa-maptable th button { width: 100%; padding: 9px 10px; border: 0; background: none; text-align: left; font-family: var(--stoa-mono); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-secondary); cursor: pointer; }
+.stoa-maptable th { padding: 0; text-align: left; border-bottom: 1px solid var(--ui-stroke-secondary); white-space: nowrap; background: var(--ui-bg-card); }
+.stoa-maptable th button { width: 100%; padding: 9px 10px; border: 0; background: none; text-align: left; font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); cursor: pointer; }
 .stoa-maptable th button:hover, .stoa-maptable th button[aria-pressed="true"] { color: var(--ui-text-primary); }
-.stoa-maptable td { padding: 9px 10px; border-bottom: 1px dotted var(--ui-stroke-primary); vertical-align: top; overflow-wrap: break-word; }
+.stoa-maptable td { padding: 9px 10px; border-bottom: 1px solid var(--ui-stroke-tertiary); vertical-align: top; overflow-wrap: break-word; }
 .stoa-maptable th[data-num="1"] button, .stoa-maptable td[data-num="1"] { text-align: right; }
 .stoa-maptable td:first-child, .stoa-maptable th:first-child { padding-right: 0; }
 .stoa-maptable tbody tr:last-child td { border-bottom: 0; }
-.stoa-maptable td .stoa-btn { height: 24px; padding: 0 9px; }
+.stoa-maptable td .stoa-btn { height: 26px; padding: 0 10px; font-size: 12px; }
 .stoa-maptable th button { overflow: hidden; text-overflow: ellipsis; }
-/* Long words in a cell fold to two lines and stop, so every row is about as tall as the next. The whole of it is in the title and on the panel. */
 .stoa-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .stoa-maptable td b { font-weight: 600; }
 .stoa-maptable tbody tr { cursor: pointer; } .stoa-maptable tbody tr:hover { background: var(--ui-row-hover-background); }
-.stoa-maptable tbody tr[data-sel="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2px 0 0 var(--stoa-accent); }
+.stoa-maptable tbody tr[data-sel="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
 .stoa-maptable tbody tr[data-dim="1"] { opacity: .4; }
-.stoa-mapabar { position: sticky; bottom: 76px; z-index: 6; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; padding: 10px 14px; border-radius: var(--stoa-r);
-  background: var(--ui-text-primary); color: var(--stoa-page); }
-.stoa-mapabar > b { font-family: var(--stoa-mono); font-size: 12px; margin-right: 6px; }
-.stoa-mapabar .stoa-btn { color: var(--stoa-page); border-color: color-mix(in srgb, var(--stoa-page) 40%, transparent); }
-.stoa-mapabar .stoa-btn:hover { background: color-mix(in srgb, var(--stoa-page) 14%, transparent); }
-.stoa-mapabar .stoa-btn[data-kind="primary"] { background: var(--stoa-page); border-color: var(--stoa-page); color: var(--ui-text-primary); }
+.stoa-mapabar { position: sticky; bottom: 76px; z-index: 6; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; padding: 10px 16px; border-radius: 13px;
+  background: var(--sd-toast-bg, var(--ui-text-primary)); color: var(--sd-toast-ink, var(--stoa-page)); box-shadow: var(--sd-shadow-toast, none); }
+.stoa-mapabar > b { font-family: var(--stoa-sans); font-size: 12.5px; margin-right: 6px; }
+.stoa-mapabar .stoa-btn { color: var(--sd-toast-ink, var(--stoa-page)); border-color: rgba(255, 255, 255, .25); background: transparent; }
+.stoa-mapabar .stoa-btn:hover { background: rgba(255, 255, 255, .14); }
+.stoa-mapabar .stoa-btn[data-kind="primary"] { background: var(--stoa-accent); border-color: var(--stoa-accent); color: var(--stoa-on-accent); }
 @media (prefers-reduced-motion: reduce) { .stoa-mapco, .stoa-maplbl, .stoa-mappop, .stoa-mapring, .stoa-maplink, .stoa-mapover > * { transition: none !important; animation: none !important; } }
-.stoa-setbox { break-inside: avoid; padding-bottom: 14px; }      /* padding, not a margin: a margin at the foot of a column is dropped, and boxes touched */
+.stoa-setbox { break-inside: avoid; padding-bottom: 14px; }
 .stoa-setbox[data-wide="1"] { column-span: all; }
-.stoa-check, .stoa-setrow { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-top: 1px dotted var(--ui-stroke-primary); }
+.stoa-check, .stoa-setrow { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-sechead + .stoa-check, .stoa-sechead + .stoa-setrow { border-top: 0; padding-top: 0; }
 .stoa-check:last-child, .stoa-setrow:last-child { padding-bottom: 0; }
-/* A step done or not: a box with a mark in it, the way a checklist is typed. */
-.stoa-tick { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-top: 2px; border: 1px solid var(--ui-stroke-primary); font-family: var(--stoa-mono); font-style: normal; font-size: 11px; font-weight: 700; line-height: 1; }
+.stoa-tick { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-top: 1px; border: 1.5px solid var(--ui-stroke-primary); border-radius: 50%; font-family: var(--stoa-sans); font-style: normal; font-size: 10.5px; font-weight: 700; line-height: 1; }
 .stoa-check[data-done="1"] .stoa-tick { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent); }
 .stoa-check[data-done="1"] .stoa-name { font-weight: 400; color: var(--ui-text-secondary); }
-.stoa-lamp { flex: none; width: 8px; height: 8px; margin-top: 5px; border: 1px solid var(--ui-text-quaternary); }
+.stoa-lamp { flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; border: 1px solid var(--ui-text-quaternary); }
 .stoa-lamp[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent); box-shadow: 0 0 0 3px var(--stoa-accent-soft); }
-.stoa-sayline { display: block; width: 100%; margin: 0 0 3px; padding: 5px 8px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-secondary); font: inherit; text-align: left; cursor: pointer; }
-.stoa-sayline::before { content: "›"; margin-right: 8px; font-family: var(--stoa-mono); font-weight: 700; color: var(--stoa-accent-text); }
+.stoa-sayline { display: block; width: 100%; margin: 0 0 3px; padding: 6px 9px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-secondary); font: inherit; text-align: left; cursor: pointer; }
+.stoa-sayline::before { content: "›"; margin-right: 8px; font-weight: 700; color: var(--stoa-accent-text); }
 .stoa-sayline:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
 .stoa-tip { margin: 0 0 7px; color: var(--ui-text-secondary); }
-.stoa-tip code { padding: 1px 5px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); font-family: var(--stoa-mono); font-size: 11px; color: var(--ui-text-primary); white-space: nowrap; }
-.stoa-tip b { font-weight: 550; color: var(--ui-text-primary); }
-/* A record, a group or a company on a page of its own: a header, the stages, the next step, then details | activity | related */
-.stoa-rp { container-type: inline-size; padding-bottom: 8px; animation: stoa-lift .18s ease both; }
+.stoa-tip code { padding: 1px 6px; border: 0; border-radius: 5px; background: var(--ui-bg-card); font-family: var(--stoa-mono); font-size: 11.5px; color: var(--ui-text-primary); white-space: nowrap; }
+.stoa-tip b { font-weight: 600; color: var(--ui-text-primary); }
+/* Record, group, or company page */
+.stoa-rp { container-type: inline-size; padding-bottom: 8px; animation: stoa-lift .18s var(--stoa-ease) both; }
 .stoa-backrow { margin: -4px 0 12px; }
-.stoa-back { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px 0 6px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-mono); font-size: 11.5px; cursor: pointer; }
-.stoa-back:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
-.stoa-back span { font-size: 15px; line-height: 1; }
+.stoa-back { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--stoa-accent-text); font-family: var(--stoa-sans); font-size: 13px; font-weight: 500; cursor: pointer; }
+.stoa-back:hover { background: var(--stoa-accent-soft); }
+.stoa-back span { font-size: 16px; line-height: 1; }
 .stoa-rphead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 32px; }
-.stoa-rptitle { margin: 3px 0 0; font-size: 26px; font-weight: 600; letter-spacing: -.015em; line-height: 1.15; overflow-wrap: anywhere; }
-.stoa-rpwhere { margin-top: 5px; font-size: 13px; color: var(--ui-text-secondary); }
+.stoa-rptitle { margin: 3px 0 0; font-size: 26px; font-weight: 700; letter-spacing: -.022em; line-height: 1.15; overflow-wrap: anywhere; }
+.stoa-rpwhere { margin-top: 5px; font-size: 13.5px; color: var(--ui-text-secondary); }
 .stoa-rpwhere .stoa-proplink { color: var(--ui-text-primary); font-weight: 500; }
 .stoa-rpsep { margin: 0 8px; color: var(--ui-text-quaternary); }
 .stoa-rpwhere .stoa-proplink:hover { color: var(--stoa-accent-text); }
 .stoa-rpfig { text-align: right; }
-.stoa-rpfig b { display: block; font-family: var(--stoa-mono); font-size: 24px; font-weight: 600; letter-spacing: -.015em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.stoa-rpfig b { display: block; font-family: var(--stoa-sans); font-size: 26px; font-weight: 700; letter-spacing: -.025em; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .stoa-rpstats { display: flex; flex-wrap: wrap; gap: 10px 30px; padding-bottom: 3px; }
-.stoa-rpstats b { display: block; margin-top: 3px; font-family: var(--stoa-mono); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
-/* The stages: a strip of cells like the tabs, with a line of dots beneath that heats up as the record moves along. */
-.stoa-path { display: flex; margin: 16px 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); }
-.stoa-path > * { position: relative; flex: 1 1 0; min-width: 0; height: 30px; padding: 0 10px; border: 0; background: transparent; color: var(--ui-text-tertiary); font-family: var(--stoa-mono); font-size: 11px; display: flex; align-items: center; justify-content: center; }
-.stoa-path > * + * { border-left: 1px solid var(--ui-stroke-tertiary); }
+.stoa-rpstats b { display: block; margin-top: 3px; font-family: var(--stoa-sans); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+/* Stage stepper: interactive timeline ribbon with cadence indicator */
+.stoa-path { display: flex; gap: 3px; margin: 14px 0 12px; padding: 3.5px; border: 1px solid var(--ui-stroke-tertiary); border-radius: 11px; background: var(--sd-seg-bg, var(--ui-control-hover-background)); box-shadow: var(--sd-track-inset, none); }
+.stoa-path > * { position: relative; flex: 1 1 0; min-width: 0; height: 30px; padding: 0 9px; border: 0; border-radius: 7.5px; background: transparent; color: var(--ui-text-tertiary); font-family: var(--stoa-sans); font-size: 12px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 5px; }
 .stoa-path > * > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stoa-path button { cursor: pointer; transition: background .15s ease, color .15s ease; }
-.stoa-path button:not(:disabled):hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.stoa-path button { cursor: pointer; transition: background .15s ease, color .15s ease, transform .12s ease; }
+.stoa-path button:not(:disabled):hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
 .stoa-path button:disabled { cursor: default; }
-.stoa-path [data-state="done"] { color: var(--ui-text-secondary); }
-.stoa-path > *::after { content: ""; position: absolute; left: 0; right: 0; bottom: -7px; height: 4px; background: var(--ui-stroke-primary); }
-.stoa-path [data-state="now"] { background: var(--ui-text-primary); color: var(--stoa-page); font-weight: 600; }
-.stoa-path [data-state="won"] { background: var(--ui-text-primary); color: var(--stoa-page); font-weight: 600; box-shadow: 0 0 14px color-mix(in srgb, var(--ui-text-primary) 50%, transparent), 0 0 30px color-mix(in srgb, var(--stoa-h7) 40%, transparent); }
-.stoa-path > .stoa-pathend[data-state="won"]::after { background: var(--ui-text-primary); }
-.stoa-path [data-state="lost"] { background: color-mix(in srgb, var(--ui-red) 22%, transparent); color: var(--ui-text-primary); font-weight: 550; }
+.stoa-path [data-state="done"] { color: var(--ui-text-secondary); background: color-mix(in srgb, var(--stoa-accent) 6%, transparent); }
+.stoa-path-chk { flex: none; font-size: 10.5px; font-weight: 700; color: var(--stoa-accent-text); }
+.stoa-path-dot { flex: none; width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--ui-green, #248A3D); }
+.stoa-path-dot[data-tone="warn"] { background: var(--ui-orange, #FF9500); }
+.stoa-path-dot[data-tone="bad"] { background: var(--ui-red, #FF3B30); }
+.stoa-path-days { flex: none; padding: 1px 5px; border-radius: 999px; background: var(--ui-control-hover-background); font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.stoa-path > *::after { content: ""; position: absolute; left: 5px; right: 5px; bottom: -7px; height: 2.5px; border-radius: 999px; background: var(--ui-stroke-tertiary); -webkit-mask-image: none; mask-image: none; }
+.stoa-path [data-state="now"] { background: var(--sd-seg-thumb, var(--ui-bg-elevated, var(--stoa-page))); color: var(--ui-text-primary); font-weight: 600; box-shadow: var(--sd-seg-shadow, 0 1px 3px rgba(0, 0, 0, .1)); }
+.stoa-path [data-state="won"] { background: var(--ui-green-bright, #2F7D51); color: var(--stoa-on-accent, #FFFFFF); font-weight: 600; }
+.stoa-path > .stoa-pathend[data-state="won"]::after { background: var(--ui-green-bright, #34C759); }
+.stoa-path [data-state="lost"] { background: color-mix(in srgb, var(--ui-red) 16%, transparent); color: var(--ui-red-text, var(--ui-red)); font-weight: 600; }
 .stoa-pathend { flex: 0 1 auto !important; min-width: 84px !important; }
-.stoa-rpbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 20px; margin-top: 12px; padding: 12px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); }
-.stoa-rpbar[data-plain="1"] { margin-top: 14px; padding: 0; border: 0; background: transparent; }
+@container (max-width: 640px) { .stoa-path { overflow-x: auto; } .stoa-path > * { flex: 0 0 auto; } }
+/* Compact stage strip for Slide-Over Inspector: full stage picker pill + sleek interactive progress segments */
+.stoa-stagebar { display: flex; align-items: center; gap: 12px; margin: 12px 0; padding: 5px 10px 5px 5px; border: 1px solid var(--ui-stroke-tertiary); border-radius: 10px; background: var(--sd-seg-bg, var(--ui-control-hover-background)); box-shadow: var(--sd-track-inset, none); }
+.stoa-stagepick-wrap { position: relative; flex: 0 0 auto; display: inline-flex; align-items: center; }
+.stoa-stagepick { display: inline-flex; align-items: center; gap: 7px; height: 28px; max-width: 220px; padding: 0 9px 0 10px; border: 0; border-radius: 7px; background: var(--sd-seg-thumb, var(--ui-bg-elevated, var(--stoa-page))); color: var(--ui-text-primary); font: 600 12.5px/1 var(--stoa-sans); box-shadow: var(--sd-seg-shadow, 0 1px 3px rgba(0, 0, 0, .1)); cursor: pointer; transition: box-shadow .14s ease, background .14s ease; }
+.stoa-stagepick > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-stagepick:hover:not(:disabled), .stoa-stagepick[aria-expanded="true"] { box-shadow: var(--sd-seg-shadow, 0 1px 3px rgba(0, 0, 0, .12)), 0 0 0 1px var(--ui-stroke-primary); }
+.stoa-stagepick:disabled { opacity: .6; cursor: default; }
+.stoa-stagepick-chev { flex: none; color: var(--ui-text-tertiary); transition: transform .15s ease; }
+.stoa-stagepick[aria-expanded="true"] .stoa-stagepick-chev { transform: rotate(180deg); }
+.stoa-stagemenu { position: absolute; top: calc(100% + 5px); left: 0; z-index: 40; min-width: 196px; padding: 5px; border: 1px solid var(--sd-glass-border, var(--ui-stroke-primary)); border-radius: 11px; background: var(--sd-glass-strong, var(--ui-bg-elevated, var(--stoa-page))); -webkit-backdrop-filter: saturate(190%) blur(24px); backdrop-filter: saturate(190%) blur(24px); box-shadow: var(--sd-shadow-sheet, 0 14px 36px rgba(0, 0, 0, .18)); animation: stoa-lift .14s var(--stoa-ease) both; }
+.stoa-stageopt { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 0; border-radius: 7px; background: transparent; color: var(--ui-text-primary); font: 500 12.5px/1.25 var(--stoa-sans); text-align: left; cursor: pointer; transition: background .12s ease, color .12s ease; }
+.stoa-stageopt:hover { background: var(--ui-row-hover-background); }
+.stoa-stageopt[data-on="1"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-stageopt[data-won="1"]:hover { background: color-mix(in srgb, var(--ui-green-bright, #34C759) 13%, transparent); color: var(--ui-green, #248A3D); }
+.stoa-stageopt-mark { flex: none; width: 15px; text-align: center; font: 600 11px/1 var(--stoa-sans); font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.stoa-stageopt[data-on="1"] .stoa-stageopt-mark { color: var(--stoa-accent-text); }
+.stoa-stageopt[data-won="1"] .stoa-stageopt-mark { color: var(--ui-green, #248A3D); }
+.stoa-stageopt-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-stagesep { height: 1px; margin: 4px 6px; background: var(--ui-stroke-tertiary); }
+.stoa-stagepill { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border-radius: 7px; font: 600 12.5px/28px var(--stoa-sans); white-space: nowrap; }
+.stoa-stagepill[data-state="won"] { background: var(--ui-green-bright, #2F7D51); color: var(--stoa-on-accent, #FFFFFF); }
+.stoa-stagepill[data-state="lost"] { background: color-mix(in srgb, var(--ui-red) 16%, transparent); color: var(--ui-red-text, var(--ui-red)); }
+.stoa-stagetrack { flex: 1 1 0; min-width: 72px; display: flex; align-items: center; gap: 4px; }
+.stoa-stageseg { flex: 1 1 0; min-width: 0; height: 22px; padding: 0; border: 0; background: transparent; display: flex; align-items: center; cursor: pointer; }
+.stoa-stageseg:disabled { cursor: default; }
+.stoa-stageseg > i { display: block; width: 100%; height: 5px; border-radius: 999px; background: var(--ui-stroke-secondary); transition: background .16s ease, transform .14s ease, box-shadow .16s ease; }
+.stoa-stageseg[data-state="done"] > i { background: color-mix(in srgb, var(--c, var(--stoa-accent)) 62%, transparent); }
+.stoa-stageseg[data-state="now"] > i { height: 6px; background: var(--c, var(--stoa-accent)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c, var(--stoa-accent)) 16%, transparent); }
+.stoa-stageseg[data-state="won"] > i { background: var(--ui-green-bright, #34C759); }
+.stoa-stageseg[data-state="lost"] > i { background: color-mix(in srgb, var(--ui-red) 28%, transparent); }
+.stoa-stageseg:not(:disabled):hover > i { background: var(--c, var(--stoa-accent)); transform: scaleY(1.3); }
+.stoa-stagemeta { flex: none; padding-right: 2px; font: 600 11.5px/1 var(--stoa-sans); font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); white-space: nowrap; }
+/* Deal Command Card & Slide-Over Record Inspector */
+.stoa-rpbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 20px; margin-top: 14px; padding: 14px 16px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-rpbar[data-plain="1"] { margin-top: 14px; padding: 0; border: 0; background: transparent; box-shadow: none; }
+.stoa-rpcmd { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding: 14px 16px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-rpcmd-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.stoa-rpcmd-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stoa-rpcmd-due { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--ui-control-hover-background); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); }
+.stoa-rpcmd-due[data-tone="warn"] { background: color-mix(in srgb, var(--ui-orange) 14%, transparent); color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-rpcmd-due[data-tone="bad"] { background: color-mix(in srgb, var(--ui-red) 13%, transparent); color: var(--ui-red-text, var(--ui-red)); }
+.stoa-rpcmd-step { font-size: 15px; font-weight: 600; letter-spacing: -.012em; line-height: 1.35; color: var(--ui-text-primary); overflow-wrap: anywhere; }
+.stoa-rpcmd-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 10px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-rpcmd-pri { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.stoa-rpcmd-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.stoa-insp { position: fixed; top: var(--sd-bar, 52px); right: 0; bottom: 0; z-index: 22; width: min(500px, 92vw); display: flex; flex-direction: column; border-left: 1px solid var(--ui-stroke-primary); background: var(--ui-bg-elevated, var(--stoa-page)); box-shadow: -14px 0 40px rgba(0, 0, 0, .12); animation: stoa-inspin .2s var(--stoa-ease) both; }
+.stoa-page[data-shell="1"] .stoa-insp { position: absolute; top: 0; right: 0; bottom: 0; }
+.stoa-page[data-shell="1"] .stoa-insp-scrim { position: absolute; }
+@keyframes stoa-inspin { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
+.stoa-insp-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 44px; padding: 0 12px; border-bottom: 1px solid var(--ui-stroke-tertiary); background: var(--sd-glass-strong, var(--ui-bg-elevated, var(--stoa-page))); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
+.stoa-insp-nav { display: inline-flex; align-items: center; gap: 3px; }
+.stoa-insp-pos { padding: 0 6px; font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.stoa-insp-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; min-width: 28px; padding: 0 8px; border: 1px solid var(--ui-stroke-secondary); border-radius: 7px; background: var(--stoa-card-bg); color: var(--ui-text-secondary); font: 500 12px/1 var(--stoa-sans); cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease; }
+.stoa-insp-btn:hover:not(:disabled) { background: var(--ui-row-hover-background); color: var(--ui-text-primary); border-color: var(--ui-stroke-primary); }
+.stoa-insp-btn:disabled { opacity: .38; cursor: default; }
+.stoa-insp-btn kbd { padding: 1px 4px; border-radius: 4px; background: var(--ui-control-hover-background); font: 600 10px/1.2 var(--stoa-sans); color: var(--ui-text-tertiary); }
+.stoa-insp-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 18px 96px; }
+.stoa-insp-body .stoa-rphead { align-items: flex-start; gap: 10px 16px; }
+.stoa-insp-body .stoa-rphead > .stoa-grow { flex: 1 1 220px; min-width: 0; }
+.stoa-insp-body .stoa-rpstats { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px 12px; padding: 9px 12px; border: 1px solid var(--ui-stroke-tertiary); border-radius: 10px; background: var(--ui-bg-card); }
+.stoa-insp-body .stoa-rpgrid { grid-template-columns: minmax(0, 1fr); }
+.stoa-insp-body .stoa-rpgrid > :nth-child(3) { display: flex; }
+.stoa-insp-body .stoa-rptitle { font-size: 21px; }
+.stoa-insp-body .stoa-rpfig b { font-size: 21px; }
+.stoa-insp-scrim { display: none; }
+/* Pin Star Button & Universal Quick-Create Modal */
+.stoa-rptitle-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.stoa-pinbtn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ui-text-quaternary); cursor: pointer; transition: color .15s ease, background .15s ease, border-color .15s ease, transform .12s ease; }
+.stoa-pinbtn:hover { background: var(--ui-control-hover-background); color: var(--ui-text-secondary); }
+.stoa-pinbtn[data-on="1"] { color: var(--ui-orange, #FF9500); background: color-mix(in srgb, var(--ui-orange, #FF9500) 12%, transparent); border-color: color-mix(in srgb, var(--ui-orange, #FF9500) 24%, transparent); }
+.stoa-pinbtn:active { transform: scale(.92); }
+.stoa-cmodal-back { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px 24px; background: rgba(15, 23, 42, .32); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); animation: stoa-fade .14s ease both; overflow-y: auto; }
+@keyframes stoa-fade { from { opacity: 0; } to { opacity: 1; } }
+.stoa-cmodal { width: min(540px, 100%); border: 1px solid var(--ui-stroke-primary); border-radius: 15px; background: var(--ui-bg-elevated, var(--stoa-page)); box-shadow: var(--sd-shadow-sheet, 0 22px 56px rgba(0, 0, 0, .26)); overflow: hidden; animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-cmodal-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ui-stroke-tertiary); background: var(--ui-bg-card); }
+.stoa-cmodal-head .stoa-tabs { margin: 0; }
+.stoa-cmodal-body { padding: 16px 18px 18px; }
+.stoa-cmodal-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-rail-sec { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.stoa-rail-lbl { padding: 0 9px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+/* Morning Triage Focus Mode (Today · ⌘E) */
+.stoa-triage-launch { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border: 1px solid var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font: 600 12.5px/1 var(--stoa-sans); cursor: pointer; transition: background .15s ease, border-color .15s ease, transform .1s ease; }
+.stoa-triage-launch:hover { background: color-mix(in srgb, var(--stoa-accent) 18%, transparent); }
+.stoa-triage-launch:active { transform: scale(.98); }
+.stoa-triage-launch kbd, .stoa-kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 4.5px; border-radius: 4.5px; background: color-mix(in srgb, var(--ui-text-primary) 8%, transparent); font: 600 10px/1 var(--stoa-sans); color: var(--ui-text-secondary); }
+.stoa-btn[data-kind="primary"] .stoa-kbd { background: color-mix(in srgb, currentColor 16%, transparent); color: inherit; }
+.stoa-triage { max-width: 740px; margin: 2px auto 32px; animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-triage-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 12px; padding: 9px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: 11px; background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-triage-stat { display: flex; align-items: center; gap: 12px; flex: 1 1 220px; min-width: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); }
+.stoa-triage-stat b { color: var(--ui-text-primary); font-weight: 650; white-space: nowrap; }
+.stoa-triage-prog { flex: 1 1 90px; max-width: 180px; height: 6px; border-radius: 999px; background: var(--ui-stroke-secondary); overflow: hidden; }
+.stoa-triage-prog > i { display: block; height: 100%; border-radius: 999px; background: var(--ui-green-bright, #34C759); transition: width .24s var(--stoa-ease); }
+.stoa-triage-nav { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.stoa-triage-card { border: 1px solid var(--ui-stroke-primary); border-radius: 15px; background: var(--ui-bg-elevated, var(--stoa-card-bg)); box-shadow: var(--sd-shadow-float, 0 10px 30px rgba(0, 0, 0, .07)); overflow: hidden; animation: stoa-lift .16s var(--stoa-ease) both; }
+.stoa-triage-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 12px 20px; border-bottom: 1px solid var(--ui-stroke-tertiary); background: color-mix(in srgb, var(--ui-text-primary) 2%, transparent); }
+.stoa-triage-cat { display: inline-flex; align-items: center; gap: 7px; font: 600 11px/1.2 var(--stoa-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-secondary); }
+.stoa-triage-cat[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-triage-cat[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-triage-cat[data-tone="good"] { color: var(--stoa-accent-text); }
+.stoa-triage-topacts { display: inline-flex; align-items: center; gap: 6px; }
+.stoa-triage-body { padding: 18px 20px 20px; }
+.stoa-triage-hrow { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
+.stoa-triage-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.022em; line-height: 1.18; color: var(--ui-text-primary); }
+.stoa-triage-val { font-size: 20px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); }
+.stoa-triage-meta { margin-top: 4px; font-size: 13px; color: var(--ui-text-secondary); }
+.stoa-triage-box { margin-top: 14px; padding: 13px 15px; border: 1px solid var(--ui-stroke-secondary); border-radius: 11px; background: var(--ui-bg-card); }
+.stoa-triage-box[data-tone="good"] { border-color: var(--stoa-accent-line); background: color-mix(in srgb, var(--stoa-accent) 6%, var(--ui-bg-card)); }
+.stoa-triage-box[data-tone="bad"] { border-color: color-mix(in srgb, var(--ui-red) 28%, var(--ui-stroke-secondary)); background: color-mix(in srgb, var(--ui-red) 4.5%, var(--ui-bg-card)); }
+.stoa-triage-box[data-tone="warn"] { border-color: color-mix(in srgb, var(--ui-orange) 30%, var(--ui-stroke-secondary)); background: color-mix(in srgb, var(--ui-orange) 5%, var(--ui-bg-card)); }
+.stoa-triage-step { font-size: 15px; font-weight: 600; letter-spacing: -.01em; line-height: 1.38; color: var(--ui-text-primary); }
+.stoa-triage-ctx { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; padding-top: 11px; border-top: 1px solid var(--ui-stroke-tertiary); font-size: 12.5px; color: var(--ui-text-secondary); }
+.stoa-triage-ctxrow { display: flex; gap: 8px; align-items: baseline; }
+.stoa-triage-ctxrow b { flex: none; min-width: 56px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: var(--ui-text-tertiary); }
+.stoa-triage-plan { margin-top: 14px; padding: 13px 15px; border: 1px solid var(--stoa-accent-line); border-radius: 11px; background: color-mix(in srgb, var(--stoa-accent) 5%, var(--ui-bg-elevated)); display: flex; flex-direction: column; gap: 9px; animation: stoa-lift .14s var(--stoa-ease) both; }
+.stoa-qdates { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.stoa-qdate { height: 25px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-elevated); color: var(--ui-text-secondary); font: 500 11.5px/1 var(--stoa-sans); cursor: pointer; transition: background .12s ease, color .12s ease, border-color .12s ease; }
+.stoa-qdate:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-qdate[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-triage-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 12px 20px; border-top: 1px solid var(--ui-stroke-tertiary); background: color-mix(in srgb, var(--ui-text-primary) 1.6%, transparent); }
+.stoa-triage-pri, .stoa-triage-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.stoa-triage-zero { padding: 42px 24px; text-align: center; border: 1px solid var(--ui-stroke-secondary); border-radius: 15px; background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-triage-zero-ico { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-bottom: 10px; border-radius: 50%; background: color-mix(in srgb, var(--ui-green-bright, #34C759) 14%, transparent); color: var(--ui-green, #248A3D); font-size: 20px; font-weight: 700; }
+/* Live Call Mode (Pre-Call Brief -> Live Scratchpad -> Atomic Wrap-Up · ⇧⌘C) */
+.stoa-insp[data-call="1"] { width: min(580px, 95vw); }
+@media (min-width: 980px) { .stoa-page:has(.stoa-insp[data-call="1"]) .stoa-dockzone { padding-right: 600px; } }
+@media (min-width: 1180px) {
+  .stoa-page:has(.stoa-insp) .stoa-triage { max-width: calc(100% - 516px); margin-left: 0; margin-right: auto; }
+  .stoa-page:has(.stoa-insp[data-call="1"]) .stoa-triage { max-width: calc(100% - 596px); }
+}
+.stoa-insp-btn[data-on="1"] { border-color: color-mix(in srgb, var(--ui-red, #FF3B30) 40%, transparent); background: color-mix(in srgb, var(--ui-red, #FF3B30) 10%, var(--stoa-card-bg)); color: var(--ui-red-text, var(--ui-red)); font-weight: 600; }
+.stoa-call-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ui-red, #FF3B30); flex: none; animation: stoa-callpulse 1.6s ease-in-out infinite; }
+.stoa-call-dot[data-paused="1"] { background: var(--ui-orange, #FF9500); animation: none; }
+@keyframes stoa-callpulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.86); } }
+.stoa-call { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; animation: stoa-lift .16s var(--stoa-ease) both; }
+.stoa-call-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--ui-red, #FF3B30) 26%, var(--ui-stroke-secondary)); border-radius: 11px; background: color-mix(in srgb, var(--ui-red, #FF3B30) 5%, var(--stoa-card-bg)); }
+.stoa-call-barleft { display: inline-flex; align-items: center; gap: 8px; }
+.stoa-call-timer { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-elevated); font: 600 11.5px/1 var(--stoa-mono); font-variant-numeric: tabular-nums; color: var(--ui-text-primary); cursor: pointer; }
+.stoa-call-timer:hover { background: var(--ui-row-hover-background); }
+.stoa-call-brief { padding: 12px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: 11px; background: var(--ui-bg-card); display: flex; flex-direction: column; gap: 8px; }
+.stoa-call-bhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stoa-call-people { display: flex; flex-wrap: wrap; gap: 5px; }
+.stoa-call-person { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-elevated); font-size: 11.5px; color: var(--ui-text-primary); }
+.stoa-call-person small { color: var(--ui-text-tertiary); font-size: 11px; }
+.stoa-call-goal { padding: 7px 10px; border-left: 2.5px solid var(--stoa-accent); border-radius: 0 7px 7px 0; background: color-mix(in srgb, var(--stoa-accent) 6%, transparent); font-size: 12.5px; font-weight: 550; color: var(--ui-text-primary); }
+.stoa-call-touches { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-call-touches li { display: flex; gap: 7px; align-items: baseline; }
+.stoa-call-touches b { flex: none; min-width: 52px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .03em; color: var(--ui-text-tertiary); }
+.stoa-call-pad { padding: 13px 14px; border: 1px solid var(--ui-stroke-primary); border-radius: 11px; background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); display: flex; flex-direction: column; gap: 8px; }
+.stoa-call-pad:focus-within { border-color: var(--stoa-accent-line); box-shadow: 0 0 0 3px var(--stoa-accent-soft); }
+.stoa-call-prompts { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.stoa-call-prompt { height: 23px; padding: 0 8px; border: 1px dashed var(--ui-stroke-primary); border-radius: 6px; background: transparent; font: 500 11px/1 var(--stoa-sans); color: var(--ui-text-secondary); cursor: pointer; transition: background .12s ease, color .12s ease, border-color .12s ease; }
+.stoa-call-prompt:hover { border-style: solid; border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-call-area { width: 100%; min-height: 142px; padding: 8px 10px; border: 1px solid var(--ui-stroke-tertiary); border-radius: 8px; background: var(--ui-bg-elevated, var(--stoa-page)); color: var(--ui-text-primary); font: 450 13.5px/1.52 var(--stoa-sans); resize: vertical; outline: none; }
+.stoa-call-wrap { padding: 13px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: 11px; background: var(--stoa-card-bg); display: flex; flex-direction: column; gap: 11px; }
+.stoa-call-stages { display: flex; flex-wrap: wrap; gap: 5px; }
+.stoa-call-stage { height: 26px; padding: 0 10px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-elevated); font: 500 11.5px/1 var(--stoa-sans); color: var(--ui-text-secondary); cursor: pointer; transition: background .12s ease, color .12s ease, border-color .12s ease; }
+.stoa-call-stage:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-call-stage[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-call-stage[data-won="1"][data-on="1"] { border-color: color-mix(in srgb, var(--ui-green-bright, #34C759) 45%, transparent); background: color-mix(in srgb, var(--ui-green-bright, #34C759) 14%, transparent); color: var(--ui-green, #248A3D); }
+.stoa-call-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 4px; }
+/* Buying Committee Role Badges, Multi-Threading Coverage, Saved Views & Floating Bulk Command Bar */
+.stoa-rolebadge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--ui-stroke-secondary); background: var(--ui-control-hover-background); font: 550 11px/1.3 var(--stoa-sans); color: var(--ui-text-secondary); white-space: nowrap; }
+.stoa-rolebadge > i { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--ui-text-tertiary); }
+.stoa-rolebadge[data-role="buyer"] { border-color: color-mix(in srgb, var(--ui-green-bright, #34C759) 35%, transparent); background: color-mix(in srgb, var(--ui-green-bright, #34C759) 12%, transparent); color: var(--ui-green, #248A3D); }
+.stoa-rolebadge[data-role="buyer"] > i { background: var(--ui-green-bright, #34C759); }
+.stoa-rolebadge[data-role="champion"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-rolebadge[data-role="champion"] > i { background: var(--stoa-accent); }
+.stoa-rolebadge[data-role="evaluator"] { border-color: rgba(61, 106, 120, .30); background: rgba(61, 106, 120, .10); color: #2D535F; }
+:root[data-theme="dark"] .stoa-rolebadge[data-role="evaluator"] { border-color: rgba(127, 170, 184, .30); background: rgba(127, 170, 184, .14); color: #9AC0CC; }
+.stoa-rolebadge[data-role="evaluator"] > i { background: #3D6A78; }
+:root[data-theme="dark"] .stoa-rolebadge[data-role="evaluator"] > i { background: #7FAAB8; }
+.stoa-rolebadge[data-role="finance"] { border-color: color-mix(in srgb, var(--ui-orange, #FF9500) 34%, transparent); background: color-mix(in srgb, var(--ui-orange, #FF9500) 12%, transparent); color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-rolebadge[data-role="finance"] > i { background: var(--ui-orange, #FF9500); }
+.stoa-rolebadge[data-role="blocker"] { border-color: color-mix(in srgb, var(--ui-red, #FF3B30) 32%, transparent); background: color-mix(in srgb, var(--ui-red, #FF3B30) 11%, transparent); color: var(--ui-red-text, var(--ui-red)); }
+.stoa-rolebadge[data-role="blocker"] > i { background: var(--ui-red, #FF3B30); }
+button.stoa-rolebadge { cursor: pointer; transition: filter .12s ease, transform .1s ease; }
+button.stoa-rolebadge:hover { filter: brightness(.96); }
+.stoa-rolepicks { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.stoa-rolepick { height: 24px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-elevated); font: 500 11px/1 var(--stoa-sans); color: var(--ui-text-secondary); cursor: pointer; transition: background .12s ease, color .12s ease, border-color .12s ease; }
+.stoa-rolepick:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-rolepick[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-committee { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin: 2px 0 10px; padding: 7px 10px; border: 1px solid var(--ui-stroke-tertiary); border-radius: 9px; background: color-mix(in srgb, var(--ui-text-primary) 2.2%, transparent); font-size: 11.5px; color: var(--ui-text-secondary); }
+.stoa-committee[data-warn="1"] { border-color: color-mix(in srgb, var(--ui-orange, #FF9500) 28%, transparent); background: color-mix(in srgb, var(--ui-orange, #FF9500) 6%, transparent); color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-committee-roles { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.stoa-viewsave { display: inline-flex; align-items: center; gap: 5px; }
+.stoa-viewsave input { height: 30px; width: 168px; padding: 0 9px; border: 1px solid var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--ui-bg-elevated); font: 500 12.5px var(--stoa-sans); color: var(--ui-text-primary); outline: none; }
+.stoa-card[data-picked="1"] { border-color: var(--stoa-accent) !important; box-shadow: 0 0 0 2px var(--stoa-accent-soft) !important; background: color-mix(in srgb, var(--stoa-accent) 4%, var(--stoa-card-bg)); }
+.stoa-cardcheck { flex: none; width: 16px; height: 16px; margin-top: 1px; padding: 0; border: 1.5px solid var(--ui-stroke-primary); border-radius: 4.5px; background: var(--ui-bg-elevated); color: transparent; display: inline-flex; align-items: center; justify-content: center; font: 700 10px/1 var(--stoa-sans); opacity: 0; cursor: pointer; transition: opacity .12s ease, background .12s ease, border-color .12s ease, color .12s ease; }
+.stoa-card:hover .stoa-cardcheck, .stoa-card:focus-within .stoa-cardcheck, .stoa-board[data-selecting="1"] .stoa-cardcheck, .stoa-cardcheck[data-on="1"] { opacity: 1; }
+.stoa-cardcheck[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent, #fff); }
+.stoa-bulkbar { position: sticky; bottom: 68px; z-index: 16; display: flex; flex-wrap: wrap; align-items: center; gap: 7px 9px; margin: 10px auto; max-width: 960px; padding: 9px 14px; border: 1px solid var(--sd-glass-border, var(--ui-stroke-primary)); border-radius: 13px; background: var(--sd-glass-strong, var(--ui-bg-elevated, var(--stoa-page))); -webkit-backdrop-filter: saturate(190%) blur(24px); backdrop-filter: saturate(190%) blur(24px); box-shadow: var(--sd-shadow-sheet, 0 14px 38px rgba(0, 0, 0, .18)); animation: stoa-lift .16s var(--stoa-ease) both; }
+@media (min-width: 1180px) {
+  .stoa-page:has(.stoa-insp) .stoa-bulkbar { max-width: calc(100% - 516px); margin-left: 0; margin-right: auto; }
+  .stoa-page:has(.stoa-insp[data-call="1"]) .stoa-bulkbar { max-width: calc(100% - 596px); }
+}
+.stoa-bulkcount { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font: 650 12px/1.2 var(--stoa-sans); font-variant-numeric: tabular-nums; }
+@media (max-width: 940px) {
+  .stoa-bulkbar { gap: 6px; padding: 8px 10px; max-width: calc(100% - 8px); }
+  .stoa-bulkbar > .stoa-grow { display: none; }
+  .stoa-bulkbar .stoa-btn { height: 28px; padding: 0 9px; font-size: 12px; }
+  .stoa-bulkbar .stoa-select { height: 28px; padding: 0 26px 0 9px; background-position: right 8px center; font-size: 12px; }
+}
+@media (max-width: 720px) {
+  .stoa-insp { top: 0; width: 100vw; z-index: 32; }
+  .stoa-insp-scrim { display: block; position: fixed; inset: 0; z-index: 31; background: rgba(0, 0, 0, .28); }
+  .stoa-page[data-shell="1"] .stoa-insp { position: absolute; width: 100%; }
+  .stoa-page[data-shell="1"] .stoa-insp-scrim { position: absolute; }
+  .stoa-cmodal-back { padding-top: 4vh; }
+}
 .stoa-rpnext { min-width: 0; flex: 1 1 260px; }
 .stoa-rpnextline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 3px; font-size: 14px; }
 .stoa-rpgrid { display: grid; grid-template-columns: minmax(250px, 300px) minmax(0, 1fr) minmax(260px, 330px); gap: 14px; align-items: start; margin-top: 14px; }
@@ -3202,342 +4348,819 @@ const CSS = `
 .stoa-rpsec > .stoa-log:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .stoa-rpsec > .stoa-log:first-child > .stoa-sechead { margin: -2px 0 10px; padding: 0; }
 .stoa-rpsechead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: -2px 0 10px; }
-.stoa-rpsechead h3 { margin: 0; font-family: var(--stoa-mono); font-size: 10px; font-weight: 400; letter-spacing: .14em; text-transform: uppercase; color: var(--ui-text-tertiary); }
-.stoa-rpsechead .stoa-btn { height: 24px; }
+.stoa-rpsechead h3 { margin: 0; font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-rpsechead .stoa-btn { height: 26px; font-size: 12px; }
 .stoa-dl { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; }
-.stoa-dl dt { margin-top: 9px; font-family: var(--stoa-mono); font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-dl dt { margin-top: 10px; font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .stoa-dl dt:first-child { margin-top: 0; }
 .stoa-dl dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .stoa-dl dd[data-empty="1"] { color: var(--ui-text-quaternary); }
-.stoa-alink { color: var(--ui-text-primary); text-decoration: none; border-bottom: 1px dotted var(--ui-text-tertiary); }
-.stoa-alink:hover { color: var(--stoa-accent-text); border-bottom-color: var(--stoa-accent-line); }
+.stoa-alink { color: var(--stoa-accent-text); text-decoration: none; }
+.stoa-alink:hover { text-decoration: underline; text-underline-offset: 2px; }
 .stoa-form[data-one="1"] { grid-template-columns: minmax(0, 1fr); }
-.stoa-logbox { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.stoa-logbox { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; margin-bottom: 8px; }
 .stoa-logbox .stoa-field { margin-top: 0; }
 .stoa-timeline { list-style: none; margin: 0; padding: 0; }
-.stoa-tlday { margin: 14px 0 4px; font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-tertiary); }
-.stoa-tl { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-top: 1px dotted var(--ui-stroke-primary); }
+.stoa-tlday { margin: 14px 0 4px; font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-tl { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--ui-stroke-tertiary); }
 .stoa-tlday + .stoa-tl { border-top: 0; }
-.stoa-tlkind { flex: none; width: 66px; padding: 2px 0; font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ui-text-secondary); }
+.stoa-tlkind { flex: none; width: 66px; padding: 2px 0; font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; text-transform: capitalize; color: var(--ui-text-secondary); }
 .stoa-tl[data-kind="stage"] .stoa-tlkind, .stoa-tl[data-kind="created"] .stoa-tlkind { color: var(--stoa-accent-text); }
 .stoa-tl[data-kind="updated"] .stoa-tlkind { color: var(--ui-text-tertiary); }
 .stoa-tl[data-undone="1"] .stoa-tltext { text-decoration: line-through; opacity: .55; }
 .stoa-tltext { overflow-wrap: anywhere; white-space: pre-line; }
 .stoa-rlist { display: flex; flex-direction: column; margin: 4px -8px 0; }
-.stoa-rrow { display: flex; gap: 8px; align-items: center; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stoa-rrow { display: flex; gap: 8px; align-items: center; width: 100%; padding: 7px 9px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .stoa-rrow:hover { background: var(--ui-row-hover-background); }
 .stoa-rrow[data-closed="1"] { opacity: .6; }
 .stoa-stagegroup + .stoa-stagegroup { margin-top: 12px; }
-.stoa-billform { flex-basis: 100%; display: grid; grid-template-columns: minmax(110px, 150px) minmax(110px, 150px) auto auto; gap: 8px 12px; align-items: end; padding: 6px 0 4px; animation: stoa-lift .18s ease both; }
+.stoa-billform { flex-basis: 100%; display: grid; grid-template-columns: minmax(110px, 150px) minmax(110px, 150px) auto auto; gap: 8px 12px; align-items: end; padding: 6px 0 4px; animation: stoa-lift .18s var(--stoa-ease) both; }
 .stoa-billform label .stoa-field { margin-top: 3px; }
-.stoa-placed { margin-top: 10px; padding-top: 8px; border-top: 1px dotted var(--ui-stroke-primary); }
-.stoa-placerow { display: flex; gap: 10px; align-items: center; padding: 4px 0; }
+.stoa-placed { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-secondary); }
+.stoa-placerow { display: flex; gap: 10px; align-items: center; padding: 5px 0; }
 .stoa-placerow .stoa-select { flex: none; width: 140px; }
-.stoa-billtotal b { display: block; font-family: var(--stoa-mono); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stoa-billtotal b { display: block; font-family: var(--stoa-sans); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .stoa-crow[data-cols="6"] { grid-template-columns: minmax(0, 1.6fr) 84px minmax(0, 1fr) 70px minmax(0, 1.3fr) 96px; }
-.stoa-stagehead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 2px; border-bottom: 1px dotted var(--ui-stroke-primary); }
-/* reports: every quantity is drawn in dots, like the funnel. A colour is set once, as --c, by what a mark stands for. */
+.stoa-stagehead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+/* Reports */
 .stoa-rep { --c: var(--stoa-h2); }
 .stoa-rep [data-heat="0"] { --c: var(--stoa-h1); } .stoa-rep [data-heat="1"] { --c: var(--stoa-h2); } .stoa-rep [data-heat="2"] { --c: var(--stoa-h3); }
 .stoa-rep [data-heat="3"] { --c: var(--stoa-h4); } .stoa-rep [data-heat="4"] { --c: var(--stoa-h5); } .stoa-rep [data-heat="5"] { --c: var(--stoa-h6); } .stoa-rep [data-heat="6"] { --c: var(--stoa-h7); }
 .stoa-rep [data-tone="bad"] { --c: var(--stoa-h6); }
-.stoa-rep [data-k="won"] { --c: var(--ui-text-primary); } .stoa-rep [data-k="late"] { --c: var(--stoa-h4); }
-.stoa-rep [data-k="early"], .stoa-rep [data-k="open"], .stoa-rep [data-k="approved"] { --c: var(--stoa-h2); }
+.stoa-rep [data-k="won"] { --c: var(--ui-green-bright, #34C759); } .stoa-rep [data-k="late"] { --c: var(--stoa-h4); }
+.stoa-rep [data-k="early"], .stoa-rep [data-k="open"], .stoa-rep [data-k="approved"] { --c: var(--stoa-h1); }
 .stoa-rep [data-k="lost"], .stoa-rep [data-k="declined"] { --c: var(--ui-text-quaternary); } .stoa-rep [data-k="waiting"] { --c: var(--stoa-h5); }
-.stoa-repbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 14px; }
+.stoa-repbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 16px; }
 .stoa-repbar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stoa-repbar .stoa-tabs { margin: 0; }
 .stoa-repbar .stoa-tab { height: 26px; padding: 0 11px; font-size: 12px; }
 .stoa-repgrid { display: flex; flex-wrap: wrap; gap: 14px; }
-.stoa-repcard { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); }
+.stoa-repcard { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px 18px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
 .stoa-repcard[data-wide="1"] { flex: 2 1 500px; }
 .stoa-rephead { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-.stoa-rephead h3 { margin: 0; color: var(--ui-text-secondary); font-weight: 600; letter-spacing: .12em; }
-.stoa-rephead h3::before { content: "░▒▓"; margin-right: 8px; letter-spacing: 0; font-weight: 400; color: var(--stoa-accent-text); }
-.stoa-repsays { margin: auto 0 0; padding-top: 10px; border-top: 1px dotted var(--ui-stroke-primary); font-size: 12.5px; line-height: 1.5; color: var(--ui-text-secondary); }
+.stoa-rephead h3 { margin: 0; color: var(--ui-text-secondary); font-weight: 600; letter-spacing: .04em; }
+.stoa-rephead h3::before { content: none; }
+.stoa-repsays { margin: auto 0 0; padding-top: 10px; border-top: 1px solid var(--ui-stroke-secondary); font-size: 13px; line-height: 1.5; color: var(--ui-text-secondary); }
 .stoa-repsays b { color: var(--ui-text-primary); font-weight: 600; }
 .stoa-reprows { display: grid; grid-template-columns: fit-content(44%) minmax(0, 1fr) auto; gap: 9px 12px; }
 .stoa-reprow { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; row-gap: 4px; align-items: center; }
 .stoa-reprows[data-big="1"] { row-gap: 0; column-gap: 16px; }
-.stoa-reprows[data-big="1"] .stoa-reprow { padding: 11px 10px; margin: 0 -10px; border: 1px solid transparent; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-reprows[data-big="1"] .stoa-reprow { padding: 11px 10px; margin: 0 -10px; border: 1px solid transparent; border-bottom: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); }
 .stoa-reprows[data-big="1"] .stoa-reprow:last-child { border-bottom: 0; }
 .stoa-reprows[data-big="1"] .stoa-reprow[data-on="1"] { border: 1px solid var(--stoa-accent-line); background: var(--stoa-accent-soft); }
-.stoa-replabel { min-width: 0; padding: 0; border: 0; background: none; text-align: left; font-family: var(--stoa-mono); font-size: 11px; color: var(--ui-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stoa-reprows[data-big="1"] .stoa-replabel { font-family: inherit; font-size: 13px; color: var(--ui-text-primary); }
-button.stoa-replabel { cursor: pointer; } button.stoa-replabel:hover { text-decoration: underline; text-underline-offset: 3px; }
+.stoa-replabel { min-width: 0; padding: 0; border: 0; background: none; text-align: left; font-family: var(--stoa-sans); font-size: 12.5px; font-weight: 500; color: var(--ui-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stoa-reprows[data-big="1"] .stoa-replabel { font-family: inherit; font-size: 13.5px; color: var(--ui-text-primary); }
+button.stoa-replabel { cursor: pointer; } button.stoa-replabel:hover { color: var(--stoa-accent-text); }
 .stoa-reprow[data-on="1"] .stoa-replabel { font-weight: 600; }
-.stoa-reptrack { position: relative; display: flex; min-width: 0; height: 12px; }
-.stoa-reprows[data-big="1"] .stoa-reptrack { height: 18px; }
-.stoa-reptrack > i, .stoa-repsq { display: block; flex: none; height: 100%; background: conic-gradient(from 90deg at 2px 2px, var(--c) 90deg, #0000 0) 0 0 / 6px 6px round; }
-.stoa-reptrack > i.stoa-repfill { min-width: 6px; animation: stoa-repgrow .5s ease both; }
-.stoa-reptrack > i.stoa-represt { flex: 1 1 0; min-width: 0; --c: color-mix(in srgb, var(--ui-text-primary) 10%, transparent); }
-.stoa-repmark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ui-text-primary); }
-.stoa-repsqs { display: flex; min-width: 0; overflow: hidden; }
-.stoa-repsq { height: 10px; background: conic-gradient(from 90deg at 3px 3px, var(--c) 90deg, #0000 0) 0 0 / 10px 10px; }
+.stoa-reptrack { position: relative; display: flex; min-width: 0; height: 10px; border-radius: 999px; overflow: visible; }
+.stoa-reprows[data-big="1"] .stoa-reptrack { height: 14px; }
+.stoa-reptrack > i, .stoa-repsq { display: block; flex: none; height: 100%; border-radius: 999px; background: var(--c); }
+.stoa-reptrack > i.stoa-repfill { min-width: 6px; animation: stoa-repgrow .5s var(--stoa-ease) both; }
+.stoa-reptrack > i.stoa-represt { flex: 1 1 0; min-width: 0; margin-left: 3px; background: var(--ui-stroke-tertiary); }
+.stoa-repmark { position: absolute; top: -4px; bottom: -4px; width: 2px; border-radius: 2px; background: var(--ui-text-primary); }
+.stoa-repsqs { display: flex; gap: 3px; min-width: 0; overflow: hidden; }
+.stoa-repsq { height: 10px; border-radius: 3px; background: conic-gradient(from 90deg at 3px 3px, var(--c) 90deg, #0000 0) 0 0 / 10px 10px; }
 .stoa-reprows[data-big="1"] .stoa-repsq, .stoa-repstrip .stoa-repsq { height: 14px; background: conic-gradient(from 90deg at 4px 4px, var(--c) 90deg, #0000 0) 0 0 / 14px 14px; }
-.stoa-repnum { font-family: var(--stoa-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; color: var(--ui-text-secondary); }
+.stoa-repnum { font-family: var(--stoa-sans); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; color: var(--ui-text-secondary); }
 .stoa-repnum b { font-size: 13px; font-weight: 600; color: var(--ui-text-primary); }
-.stoa-reprow[data-tone="bad"] .stoa-repnum b { color: var(--stoa-h6); }
-.stoa-repwas { grid-column: 2 / -1; font-family: var(--stoa-mono); font-size: 10.5px; color: var(--ui-text-tertiary); }
-.stoa-replegend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-family: var(--stoa-mono); font-size: 10.5px; color: var(--ui-text-secondary); }
+.stoa-reprow[data-tone="bad"] .stoa-repnum b { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-repwas { grid-column: 2 / -1; font-family: var(--stoa-sans); font-size: 11px; color: var(--ui-text-tertiary); }
+.stoa-replegend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-family: var(--stoa-sans); font-size: 11.5px; color: var(--ui-text-secondary); }
 .stoa-replegend span { display: inline-flex; align-items: center; gap: 6px; }
-.stoa-replegend i { display: block; width: 9px; height: 9px; background: var(--c); }
-.stoa-replegend i[data-k="lost"] { background: none; box-shadow: inset 0 0 0 1px var(--ui-text-tertiary); }
-.stoa-replegend u { display: block; width: 2px; height: 12px; background: var(--ui-text-primary); }
+.stoa-replegend i { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.stoa-replegend i[data-k="lost"] { background: none; box-shadow: inset 0 0 0 1.5px var(--ui-text-tertiary); }
+.stoa-replegend u { display: block; width: 2px; height: 12px; border-radius: 2px; background: var(--ui-text-primary); }
 .stoa-repfig { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 14px; }
-.stoa-repbig { font-family: var(--stoa-mono); font-size: 44px; font-weight: 600; letter-spacing: -.03em; line-height: 1; font-variant-numeric: tabular-nums; }
-.stoa-repfig span { display: flex; flex-direction: column; gap: 2px; padding-bottom: 3px; font-family: var(--stoa-mono); font-size: 11.5px; color: var(--ui-text-secondary); }
-.stoa-repfig small[data-tone="good"] { color: var(--stoa-h4); } .stoa-repfig small[data-tone="bad"] { color: var(--stoa-h6); }
+.stoa-repbig { font-family: var(--stoa-sans); font-size: 42px; font-weight: 700; letter-spacing: -.03em; line-height: 1; font-variant-numeric: tabular-nums; }
+.stoa-repfig span { display: flex; flex-direction: column; gap: 2px; padding-bottom: 3px; font-family: var(--stoa-sans); font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-repfig small[data-tone="good"] { color: var(--ui-green-text, var(--ui-green, #1B6E30)); } .stoa-repfig small[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
 .stoa-repmonths { display: flex; flex-wrap: wrap; gap: 12px 22px; margin-top: 14px; }
 .stoa-repmonths > div { display: flex; flex-direction: column; gap: 6px; }
 .stoa-repdots { display: flex; flex-wrap: wrap; gap: 4px; max-width: 180px; }
-.stoa-repdots i { display: block; width: 14px; height: 14px; background: var(--c); }
-.stoa-repdots i[data-k="lost"] { background: none; box-shadow: inset 0 0 0 1px var(--ui-text-tertiary); }
+.stoa-repdots i { display: block; width: 13px; height: 13px; border-radius: 3px; background: var(--c); }
+.stoa-repdots i[data-k="lost"] { background: none; box-shadow: inset 0 0 0 1.5px var(--ui-text-tertiary); }
 .stoa-reptiles { display: flex; flex-wrap: wrap; gap: 10px 26px; }
-.stoa-reptiles b { display: block; font-family: var(--stoa-mono); font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
-.stoa-reptiles div[data-tone="mute"] b { color: var(--ui-text-tertiary); } .stoa-reptiles div[data-tone="warn"] b { color: var(--stoa-h5); }
+.stoa-reptiles b { display: block; font-family: var(--stoa-sans); font-size: 24px; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.stoa-reptiles div[data-tone="mute"] b { color: var(--ui-text-tertiary); } .stoa-reptiles div[data-tone="warn"] b { color: var(--ui-orange-text, var(--ui-orange)); }
 .stoa-reptiles small { font-size: 12px; color: var(--ui-text-secondary); }
 .stoa-repstrip { display: flex; flex-wrap: wrap; margin-top: 12px; }
-.stoa-repask { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; padding: 14px 16px; border: 1px dotted var(--ui-stroke-primary); border-radius: var(--stoa-r); }
+.stoa-repask { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; padding: 16px 18px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--ui-bg-card); }
 .stoa-repask form { display: flex; flex-wrap: wrap; gap: 8px; }
-.stoa-repask .stoa-field { flex: 1 1 280px; width: auto; height: 32px; margin-top: 0; font-family: var(--stoa-mono); font-size: 12.5px; }
-.stoa-repask .stoa-btn { height: 32px; }
-.stoa-repchips { display: flex; flex-wrap: wrap; gap: 8px; }
-.stoa-repchips .stoa-btn { height: 24px; padding: 0 9px; font-size: 11px; border-color: var(--ui-stroke-secondary); color: var(--ui-text-secondary); }
+.stoa-repask .stoa-field { flex: 1 1 280px; width: auto; height: 34px; margin-top: 0; font-family: var(--stoa-sans); font-size: 13px; }
+.stoa-repask .stoa-btn { height: 34px; }
+.stoa-repchips { display: flex; flex-wrap: wrap; gap: 7px; }
+.stoa-repchips .stoa-btn { height: 26px; padding: 0 11px; border-radius: 999px; font-size: 12px; border-color: var(--ui-stroke-secondary); color: var(--ui-text-secondary); }
 .stoa-replist { border-top: 1px solid var(--ui-stroke-secondary); }
-.stoa-repitem { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 11px 2px; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.stoa-repitem { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 12px 4px; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .stoa-repitem > div:first-child { flex: 1 1 320px; min-width: 0; }
 .stoa-repitem > div:last-child { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.stoa-repitem .stoa-sub { display: block; font-family: var(--stoa-mono); font-size: 11px; }
+.stoa-repitem .stoa-sub { display: block; font-family: var(--stoa-sans); font-size: 12px; }
 .stoa-repopen { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
 .stoa-repopen > div:first-child { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .stoa-repopen > div:last-child { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .stoa-reptitle { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 4px 0 16px; }
-.stoa-reptitle h2 { margin: 4px 0 4px; font-size: 24px; font-weight: 600; letter-spacing: -.01em; line-height: 1.2; }
-.stoa-reptitle p { margin: 0; font-family: var(--stoa-mono); font-size: 11.5px; color: var(--ui-text-secondary); }
+.stoa-reptitle h2 { margin: 4px 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
+.stoa-reptitle p { margin: 0; font-family: var(--stoa-sans); font-size: 12.5px; color: var(--ui-text-secondary); }
 .stoa-reptitle > div:last-child { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stoa-repmade { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px 12px; margin: 0; font-size: 13px; }
-.stoa-repmade dt { padding-top: 2px; font-family: var(--stoa-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-repmade dt { padding-top: 2px; font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .stoa-repmade dd { margin: 0; overflow-wrap: anywhere; }
 .stoa-repform { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px; }
 .stoa-repform label[data-wide="1"] { grid-column: 1 / -1; }
 .stoa-repform .stoa-select { display: block; width: 100%; max-width: 100%; margin-top: 3px; }
 .stoa-reptable { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 13px; }
-.stoa-reptable th { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--ui-stroke-secondary); text-align: left; font-family: var(--stoa-mono); font-size: 10px; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; color: var(--ui-text-tertiary); white-space: nowrap; }
-.stoa-reptable td { padding: 8px 12px 8px 0; border-bottom: 1px dotted var(--ui-stroke-primary); vertical-align: top; }
+.stoa-reptable th { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--ui-stroke-secondary); text-align: left; font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ui-text-tertiary); white-space: nowrap; }
+.stoa-reptable td { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--ui-stroke-tertiary); vertical-align: top; }
 .stoa-reptable tr:last-child td { border-bottom: 0; }
-.stoa-reptable [data-num="1"] { text-align: right; font-family: var(--stoa-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stoa-reptable [data-num="1"] { text-align: right; font-family: var(--stoa-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .stoa-reptable td small { display: block; font-size: 12px; color: var(--ui-text-secondary); }
-.stoa-reptable td i { display: inline-block; width: 8px; height: 8px; margin-right: 8px; background: var(--c); }
+.stoa-reptable td i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: var(--c); }
 .stoa-reptable td i[data-k=""] { display: none; }
 .stoa-repscroll { overflow-x: auto; }
-.stoa-repdraft { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; padding: 10px 14px; border: 1px dotted var(--stoa-accent-line); border-radius: var(--stoa-r); background: var(--stoa-accent-soft); }
+.stoa-repdraft { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; padding: 11px 16px; border: 1px solid var(--stoa-accent-line); border-radius: 11px; background: var(--stoa-accent-soft); }
 .stoa-repdraft > div { display: flex; flex-wrap: wrap; gap: 8px; }
 @keyframes stoa-repgrow { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
 @media (prefers-reduced-motion: reduce) { .stoa-reptrack > i.stoa-repfill { animation: none; } }
+@media (max-width: 720px) {
+  .stoa-page { padding: 12px 16px 0; }
+  .stoa-dockzone { margin: 10px -16px 0; padding: 12px 16px 10px; }
+  .stoa-hints[data-suggest="1"] { display: none; }
+  .stoa-composer textarea { font-size: 13px; min-height: 30px; line-height: 1.35; padding: 6px 4px; }
+  .stoa-composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stoa-tab { height: 32px; }
+  .stoa-btn, .stoa-ev-btn { min-height: 36px; }
+  .stoa-foldmain { min-height: 40px; }
+  .stoa-aheadrow .stoa-row { min-height: 42px; }
+  .stoa-pulse-col { min-height: 44px; }
+}
+/* M3 Core Tabs Layout & Interactive Visualizations */
+/* 1. Pipeline: Funnel Clear Chip, Board Card Velocity + Quick Moves, Velocity Scatter, Tables */
+.stoa-fn-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums; }
+.stoa-fn-flow b { font-weight: 600; color: var(--ui-text-secondary); }
+.stoa-fn-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border: 0; border-radius: 999px; background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font: 600 11.5px var(--stoa-sans); cursor: pointer; }
+.stoa-fn-chip:hover { background: color-mix(in srgb, var(--stoa-accent) 18%, transparent); }
+.stoa-col { min-width: 0; padding: 11px 10px 6px; border-radius: var(--stoa-r-lg); background: var(--sd-well, var(--ui-bg-card)); border: 1px solid var(--ui-stroke-tertiary); }
+.stoa-col[data-spot="1"] { border-color: var(--stoa-accent-line); box-shadow: 0 0 0 2px var(--stoa-accent-soft); }
+.stoa-card { position: relative; outline: none; }
+.stoa-card:focus-visible { outline: 2px solid var(--stoa-accent); outline-offset: 2px; }
+.stoa-cardhead { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.stoa-cardhead h5 { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -.012em; line-height: 1.32; }
+.stoa-cardamt { flex: none; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); }
+.stoa-cardmoves { display: none; align-items: center; gap: 2px; flex: none; }
+.stoa-card:hover .stoa-cardmoves, .stoa-card:focus-within .stoa-cardmoves { display: inline-flex; }
+.stoa-cardmove { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--ui-text-tertiary); font-size: 13px; line-height: 1; cursor: pointer; transition: background .14s ease, color .14s ease; }
+.stoa-cardmove:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.stoa-cardmeta-wt { display: none; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.stoa-card[data-haswt="1"]:hover .stoa-cardmeta-def { display: none; }
+.stoa-card[data-haswt="1"]:hover .stoa-cardmeta-wt { display: inline; }
+.stoa-cardright { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; min-width: 0; flex: 0 0 auto; }
+.stoa-velbar { height: 3px; margin-top: 8px; border-radius: 999px; background: var(--ui-stroke-tertiary); overflow: hidden; }
+.stoa-velbar > i { display: block; height: 100%; border-radius: 999px; background: var(--stoa-accent); transition: width .35s var(--stoa-ease); }
+.stoa-velbar > i[data-tone="good"] { background: var(--ui-green-bright, #34C759); }
+.stoa-velbar > i[data-tone="warn"] { background: var(--ui-orange, #FF9500); }
+.stoa-velbar > i[data-tone="bad"] { background: var(--ui-red, #FF3B30); }
+.stoa-vel { margin-top: 4px; }
+.stoa-vel-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin-bottom: 12px; }
+.stoa-vel-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.stoa-vel-key { display: inline-flex; align-items: center; gap: 6px; }
+.stoa-vel-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.stoa-vel-dot[data-k="early"] { background: var(--ui-green-bright, #34C759); }
+.stoa-vel-dot[data-k="late"] { background: var(--stoa-accent); }
+.stoa-vel-dot[data-k="stalled"] { background: var(--ui-orange, #FF9500); }
+.stoa-vel-canvas { position: relative; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); padding: 14px 12px 10px; overflow: visible; }
+.stoa-vel-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.stoa-vel-grid { stroke: var(--ui-stroke-tertiary); stroke-width: 1; }
+.stoa-vel-axis { fill: var(--ui-text-tertiary); font-family: var(--stoa-sans); font-size: 11px; font-variant-numeric: tabular-nums; }
+.stoa-vel-paceline { stroke: var(--ui-stroke-primary); stroke-width: 1.25; stroke-dasharray: 4 4; }
+.stoa-vel-zone { fill: color-mix(in srgb, var(--ui-orange, #FF9500) 9%, transparent); cursor: pointer; transition: fill-opacity .18s ease, opacity .18s ease; opacity: .7; }
+.stoa-vel-zone:hover, .stoa-vel-zone[data-on="1"] { opacity: 1; fill: color-mix(in srgb, var(--ui-orange, #FF9500) 15%, transparent); }
+.stoa-vel-zonelbl { fill: var(--ui-orange-text, var(--ui-orange)); font-family: var(--stoa-sans); font-size: 11px; font-weight: 600; pointer-events: none; }
+.stoa-vel-node { cursor: pointer; outline: none; transition: opacity .18s ease; }
+.stoa-vel-node[data-dim="1"] { opacity: .22; }
+.stoa-vel-circle { transition: transform .18s var(--stoa-ease), stroke-width .15s ease; transform-box: fill-box; transform-origin: center; }
+.stoa-vel-node:hover .stoa-vel-circle, .stoa-vel-node:focus-visible .stoa-vel-circle { transform: scale(1.16); stroke-width: 2.4; }
+.stoa-vel-lbl { fill: var(--ui-text-primary); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 550; pointer-events: none; }
+.stoa-vel-sub { fill: var(--ui-text-tertiary); font-family: var(--stoa-sans); font-size: 10.5px; font-variant-numeric: tabular-nums; pointer-events: none; }
+.stoa-svglayer-tip { position: absolute; z-index: 15; min-width: 210px; max-width: min(270px, calc(100% - 16px)); padding: 9px 12px; border-radius: 10px; background: var(--sd-glass-strong, var(--stoa-page)); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border: 1px solid var(--sd-glass-border, var(--ui-stroke-primary)); box-shadow: var(--sd-shadow-sheet, 0 12px 32px rgba(0, 0, 0, .18)); pointer-events: none; font-size: 12px; line-height: 1.42; }
+.stoa-svglayer-tip b { display: block; font-size: 12.5px; font-weight: 600; color: var(--ui-text-primary); margin-bottom: 2px; }
+.stoa-svglayer-tip span { display: block; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.stoa-svglayer-tip em { display: block; margin-top: 4px; font-style: normal; font-size: 11px; font-weight: 550; color: var(--stoa-accent-text); }
+.stoa-vel-risk { margin-top: 18px; }
+.stoa-vel-rrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 10px; margin: 0 -10px; border-radius: 10px; border-bottom: 1px solid var(--ui-stroke-tertiary); transition: background .14s ease; }
+.stoa-vel-rrow:last-child { border-bottom: 0; }
+.stoa-vel-rrow:hover { background: var(--ui-row-hover-background); }
+.stoa-vel-rrow[data-on="1"] { background: color-mix(in srgb, var(--ui-orange, #FF9500) 9%, transparent); }
+.stoa-vel-racts { display: flex; align-items: center; gap: 6px; flex: none; }
+.stoa-tablewrap { width: 100%; overflow-x: auto; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-tablewrap .stoa-companies { min-width: 640px; }
+.stoa-tablewrap .stoa-crow { padding: 10px 14px; border-top-color: var(--ui-stroke-tertiary); }
+.stoa-tablewrap .stoa-chead { border-top: 0; background: color-mix(in srgb, var(--ui-text-primary) 2.5%, var(--stoa-card-bg)); border-bottom: 1px solid var(--ui-stroke-secondary); padding: 9px 14px; }
+
+/* 2. GTM: MapNumbers/Strategy Polish, Unified Cartographic Canvas (Dial / Landscape / Proof / Fit x Signal), Dossier & Strategy Editing */
+.stoa .sd-mapnums { gap: 12px 28px; margin: 14px 0 18px; padding: 12px 0; border-top: 1px solid var(--ui-stroke-secondary); border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa .sd-mapnums b { font-size: 24px; }
+.stoa .sd-mo-totals { margin: 0 0 22px; }
+.stoa .sd-mo-card { transition: border-color .15s ease, box-shadow .18s var(--stoa-ease), transform .18s var(--stoa-ease); }
+/* Calm the Dial ~15% so all four lenses feel like one timeless architectural instrument */
+.sd-maps { --dial-sh: .065; --dial-face-lo: color-mix(in oklab, var(--dial-ink) 3.2%, var(--stoa-page)); }
+.sd-maps .sd-dial-rim { stroke: color-mix(in oklab, var(--dial-ink) 16%, transparent); filter: drop-shadow(0 2px 10px rgb(0 0 0 / var(--dial-sh))); }
+.sd-maps .stoa-mapco .stoa-mapbrk { stroke: var(--ui-text-primary); }
+.sd-mark-svg { display: block; flex: none; overflow: visible; }
+/* Shared Architectural Blueprint Canvas across Dial, Landscape, Proof & Matrix */
+.sd-canvas {
+  --dial-grid: color-mix(in oklab, var(--dial-ink) 4%, transparent);
+  position: relative;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--stoa-r-lg);
+  background-color: var(--dial-well);
+  background-image: linear-gradient(var(--dial-grid) 1px, transparent 1px), linear-gradient(90deg, var(--dial-grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-position: -1px -1px;
+}
+/* 2D Fit x Signal Cartographic Quadrant Plot */
+.sd-matrix-wrap { padding: 14px 12px 12px; overflow: hidden; user-select: none; }
+.sd-matrix-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.sd-matrix-face { fill: var(--dial-face); stroke: color-mix(in oklab, var(--dial-ink) 14%, transparent); stroke-width: 1; }
+.sd-matrix-zone { fill: var(--dial-zone); }
+.sd-matrix-gridline { stroke: color-mix(in oklab, var(--dial-ink) 5%, transparent); stroke-width: 1; }
+.sd-matrix-mid { stroke: color-mix(in oklab, var(--dial-ink) 13%, transparent); stroke-width: 1; stroke-dasharray: 4 4; }
+.sd-matrix-qlbl { font-family: var(--font-sans); font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; fill: var(--ui-text-tertiary); pointer-events: none; }
+.sd-matrix-qlbl[data-call="1"] { fill: var(--dial-good); }
+.sd-matrix-axis { font-family: var(--font-sans); font-size: 10.5px; fill: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; }
+.sd-matrix-lbl { font-family: var(--font-sans); font-size: 11px; font-weight: 500; fill: var(--ui-text-secondary); pointer-events: none; paint-order: stroke; stroke: var(--dial-face); stroke-width: 4px; stroke-linejoin: round; transition: transform .55s cubic-bezier(.2,.75,.2,1), opacity .25s ease; opacity: 0; }
+.sd-matrix-lbl[data-on="1"] { opacity: 1; }
+.sd-matrix-lbl[data-top="1"] { fill: var(--ui-text-primary); font-weight: 600; stroke: var(--dial-zone); }
+.sd-matrix-lbl[data-sel="1"] { fill: var(--ui-text-primary); font-weight: 600; opacity: 1; }
+.sd-matrix-wrap[data-spot="1"] .sd-dial-co[data-lit="off"] { opacity: .26; }
+.sd-matrix-wrap[data-spot="1"] .sd-matrix-lbl[data-lit="off"] { opacity: .16; }
+.sd-matrix-wrap .sd-dial-co { transition: transform .55s cubic-bezier(.2,.75,.2,1), opacity .25s ease; }
+.sd-matrix-wrap .stoa-maptip { background: var(--sd-glass-strong, var(--ui-bg-elevated)); box-shadow: var(--sd-shadow-sheet, 0 14px 34px rgb(0 0 0 / .16)); border-color: var(--ui-stroke-primary); }
+/* Wave 1 Market Map: Above-the-Fold Strategy Ribbon & Inline Editing */
+.sd-maps .stoa-mapwrap { margin-top: 0; }
+.sd-maps .sd-mapnums { gap: 8px 24px; margin: 10px 0 10px; align-items: baseline; }
+.sd-maps .sd-mapnums > div { display: inline-flex; align-items: baseline; gap: 6px; }
+.sd-maps .sd-mapnums b { display: inline; font: 700 18px/1 var(--stoa-sans); letter-spacing: -.02em; }
+.sd-maps .sd-mapnums small { display: inline; margin-top: 0; font: 500 12px/1 var(--stoa-sans); letter-spacing: 0; text-transform: none; color: var(--ui-text-secondary); }
+.sd-maps .stoa-mapsearch { margin: 0 0 10px; padding: 4px 0 8px; }
+.sd-strat-ribbon { margin: 0 0 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.sd-strat-rhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 9px 13px; }
+.sd-strat-rmain { display: flex; align-items: center; gap: 10px; flex: 1 1 320px; min-width: 0; }
+.sd-strat-rbrief { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--ui-text-secondary); }
+.sd-strat-rchips { display: flex; align-items: center; gap: 6px; flex: none; }
+.sd-strat-rpill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--ui-text-primary) 5%, transparent); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); white-space: nowrap; }
+.sd-strat-rpill[data-on="1"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; cursor: pointer; border: 0; }
+.sd-strat-toggle { height: 26px; padding: 0 10px; font-size: 12px; }
+.sd-strat-toggle[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.sd-strat-drawer { padding: 0 14px 4px; border-top: 1px solid var(--ui-stroke-tertiary); animation: stoa-lift .16s var(--stoa-ease) both; }
+.sd-strat-drawer .sd-strat { margin: 0; border-top: 0; border-bottom: 0; }
+.sd-strat-colhead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 5px 0 9px; }
+.sd-strat-colhead h3 { margin: 0; }
+.sd-strat-subhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 12px 0 6px; }
+.sd-strat-editor { display: grid; gap: 8px; margin-top: 6px; }
+.sd-strat-erow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start; }
+.sd-strat-erow .stoa-field { margin-top: 0; height: 30px; font-size: 12.5px; }
+.sd-strat-eseg { display: grid; gap: 4px; min-width: 0; }
+.sd-strat-eacts { display: flex; align-items: center; gap: 2px; padding-top: 4px; }
+.sd-strat-eico { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--ui-text-tertiary); font: 600 12px/1 var(--stoa-sans); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.sd-strat-eico:hover:not(:disabled) { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.sd-strat-eico[data-danger="1"]:hover:not(:disabled) { color: var(--ui-red); background: color-mix(in srgb, var(--ui-red) 10%, transparent); }
+.sd-strat-eico:disabled { opacity: .35; cursor: default; }
+/* Live Thesis Simulator bar above canvas */
+.sd-thesis { margin: 0 0 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.sd-thesis[data-weighed="1"] { border-color: var(--stoa-accent-line); }
+.sd-thesis-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 7px 10px 7px 12px; }
+.sd-thesis-left { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1 1 280px; min-width: 0; }
+.sd-thesis-lbl { font: 600 10.5px var(--stoa-sans); letter-spacing: .05em; text-transform: uppercase; color: var(--ui-text-tertiary); margin-right: 2px; flex: none; }
+.sd-thesis-pill { display: inline-flex; align-items: center; gap: 6px; height: 25px; max-width: 100%; padding: 0 7px 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-elevated, var(--stoa-page)); color: var(--ui-text-primary); font: 500 11.5px/1 var(--stoa-sans); cursor: pointer; transition: background-color .14s ease, border-color .14s ease, opacity .14s ease; }
+.sd-thesis-pill:hover { border-color: var(--ui-stroke-primary); background: var(--ui-row-hover-background); }
+.sd-thesis-pname { max-width: 185px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-thesis-pw { font-size: 10.5px; font-weight: 600; color: var(--ui-text-tertiary); padding: 2px 5px; border-radius: 999px; background: color-mix(in srgb, var(--ui-text-primary) 5%, transparent); }
+.sd-thesis-pill[data-w="3"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); }
+.sd-thesis-pill[data-w="3"] .sd-thesis-pw { background: var(--stoa-accent); color: var(--stoa-on-accent, #fff); }
+.sd-thesis-pill[data-w="1"] .sd-thesis-pw { color: var(--ui-text-secondary); }
+.sd-thesis-pill[data-w="0"] { opacity: .55; border-style: dashed; }
+.sd-thesis-pill[data-w="0"] .sd-thesis-pname { text-decoration: line-through; }
+.sd-thesis-right { display: flex; align-items: center; gap: 6px; flex: none; }
+.sd-thesis-reset { padding: 0 7px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--stoa-accent-text); font: 550 11.5px var(--stoa-sans); cursor: pointer; }
+.sd-thesis-reset:hover { background: var(--stoa-accent-soft); }
+.sd-thesis-tune { display: inline-flex; align-items: center; gap: 4px; height: 25px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: 7px; background: transparent; color: var(--ui-text-secondary); font: 550 11.5px var(--stoa-sans); cursor: pointer; transition: background-color .14s ease, color .14s ease, border-color .14s ease; }
+.sd-thesis-tune:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); border-color: var(--ui-stroke-primary); }
+.sd-thesis-tune[data-on="1"] { background: var(--stoa-accent-soft); border-color: var(--stoa-accent-line); color: var(--stoa-accent-text); }
+.sd-thesis-drawer { padding: 10px 12px 12px; border-top: 1px solid var(--ui-stroke-tertiary); display: grid; gap: 8px; animation: stoa-lift .14s var(--stoa-ease) both; }
+.sd-thesis-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px auto; gap: 10px 14px; align-items: center; }
+.sd-thesis-rname { padding: 4px 6px; margin: -4px -6px; border: 0; border-radius: 6px; background: transparent; color: var(--ui-text-primary); font: 500 12.5px/1.35 var(--stoa-sans); text-align: left; cursor: pointer; transition: background-color .12s ease; }
+.sd-thesis-rname:hover { background: var(--ui-row-hover-background); }
+.sd-thesis-rname[aria-pressed="true"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.sd-thesis-rate { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.sd-thesis-rate u { flex: 1; display: block; height: 4px; border-radius: 999px; background: var(--ui-stroke-secondary); overflow: hidden; }
+.sd-thesis-rate u i { display: block; height: 100%; background: var(--stoa-accent); }
+.sd-thesis-add { display: flex; gap: 6px; align-items: center; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-tertiary); }
+.sd-thesis-add .stoa-field { margin-top: 0; height: 28px; font-size: 12.5px; }
+/* Live rank delta pills */
+.sd-rank-delta { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 999px; font: 650 10.5px/1 var(--stoa-sans); font-variant-numeric: tabular-nums; vertical-align: middle; margin-left: 5px; }
+.sd-rank-delta[data-dir="up"] { background: color-mix(in oklab, var(--dial-good) 14%, transparent); color: var(--dial-good); }
+.sd-rank-delta[data-dir="down"] { background: color-mix(in srgb, var(--ui-red) 12%, transparent); color: var(--ui-red-text, var(--ui-red)); }
+/* Dossier editing, auto/pinned fit & interactive requirement toggling */
+.sd-dossier-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sd-dossier-editbtn { flex: none; padding: 2px 8px; height: 22px; border: 1px solid var(--ui-stroke-secondary); border-radius: 6px; background: var(--stoa-card-bg); color: var(--ui-text-secondary); font: 550 11.5px/1 var(--stoa-sans); cursor: pointer; transition: border-color .14s ease, color .14s ease, background-color .14s ease; }
+.sd-dossier-editbtn:hover { border-color: var(--ui-stroke-primary); color: var(--ui-text-primary); background: var(--ui-row-hover-background); }
+.sd-dossier-fitline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; }
+.sd-target-edit { margin-top: 10px; }
+.sd-target-edit .stoa-field { margin-top: 3px; height: 30px; font-size: 12.5px; }
+.sd-req-toggle { cursor: pointer; background: transparent; padding: 0; transition: border-color .14s ease, background-color .14s ease, transform .12s ease; }
+.sd-req-toggle:hover:not(:disabled) { transform: scale(1.08); border-color: var(--dial-good); }
+.sd-req-toggle:disabled { opacity: .5; cursor: default; }
+.sd-req-badge { display: inline-flex; align-items: center; justify-content: center; width: 19px; height: 19px; border-radius: 50%; font: 700 10.5px/1 var(--stoa-sans); border: 1.5px solid color-mix(in oklab, var(--dial-ink) 24%, transparent); background: transparent; color: var(--ui-text-tertiary); flex: none; margin-top: 1px; }
+.stoa-mapreq[data-on="1"] .sd-req-badge, .sd-maps .stoa-mapreq[data-on="1"] > .sd-req-badge:first-child { border-color: var(--dial-good); background: color-mix(in oklab, var(--dial-good) 20%, var(--dial-face)); color: var(--dial-good); }
+.sd-req-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 3px; }
+.sd-req-verify { margin-top: 0; padding: 0; border: 0; background: none; color: var(--stoa-accent-text); font: 550 11.5px var(--stoa-sans); cursor: pointer; }
+.sd-req-verify[data-quiet="1"] { color: var(--ui-text-tertiary); font-weight: 500; }
+.sd-req-verify[data-quiet="1"]:hover { color: var(--ui-text-primary); }
+.sd-req-verify:hover { text-decoration: underline; text-underline-offset: 2px; }
+.sd-req-evform { display: flex; gap: 5px; align-items: center; margin-top: 5px; }
+.sd-req-evform .stoa-field { margin-top: 0; height: 26px; font-size: 12px; flex: 1 1 auto; }
+/* Cartographic Sector Landscape Lens (shares Dial's 32px blueprint well & Mark grammar) */
+.sd-land-wrap { padding: 14px; }
+.sd-land-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 12px; align-items: start; }
+.sd-land-card { display: flex; flex-direction: column; min-width: 0; padding: 13px; border: 1px solid var(--ui-stroke-secondary); border-radius: 10px; background: var(--dial-face); box-shadow: 0 1px 3px rgb(0 0 0 / .03); transition: border-color .15s ease; }
+.sd-land-card[data-greenfield="1"] { border-style: dashed; }
+.sd-land-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.sd-land-idx { display: block; font: 600 10px/1.2 var(--stoa-mono); letter-spacing: .06em; color: var(--ui-text-tertiary); margin-bottom: 2px; }
+.sd-land-title { font: 600 11.5px/1.3 var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-primary); }
+.sd-land-count { font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); margin-left: 6px; }
+.sd-land-hright { display: flex; align-items: center; gap: 6px; flex: none; }
+.sd-land-avg { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-secondary); white-space: nowrap; }
+.sd-land-now { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; background: color-mix(in oklab, var(--dial-good) 13%, transparent); color: var(--dial-good); font: 600 10.5px/1 var(--font-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sd-land-grow { padding: 2px 6px; border: 0; border-radius: 5px; background: transparent; color: var(--ui-text-tertiary); font: 550 11px var(--font-sans); cursor: pointer; }
+.sd-land-grow:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.sd-land-desc { margin: 4px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--ui-text-tertiary); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.sd-land-bar { height: 2px; width: 100%; border-radius: 999px; background: color-mix(in oklab, var(--dial-ink) 9%, transparent); overflow: hidden; margin: 9px 0 9px; }
+.sd-land-bar i { display: block; height: 100%; border-radius: 999px; background: var(--dial-okay); }
+.sd-land-bar[data-tone="good"] i { background: var(--dial-good); }
+.sd-land-bar[data-tone="weak"] i { background: var(--dial-weak); }
+.sd-land-list { display: flex; flex-direction: column; gap: 4px; }
+.sd-land-tile { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 1px solid color-mix(in oklab, var(--dial-ink) 8%, transparent); border-radius: 8px; background: var(--dial-face-hi); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .14s ease, background-color .14s ease, opacity .15s ease; }
+.sd-land-tile:hover { border-color: color-mix(in oklab, var(--dial-ink) 20%, transparent); background: var(--ui-row-hover-background); }
+.sd-land-tile[data-sel="1"] { border-color: var(--dial-ink); background: var(--dial-zone); }
+.sd-land-tile[data-dim="1"] { opacity: .18; }
+.sd-land-tile[data-dim="1"][data-sel="1"] { opacity: .78; }
+.sd-land-main { min-width: 0; }
+.sd-land-name { display: flex; align-items: center; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--ui-text-primary); }
+.sd-land-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-land-sub { margin-top: 1px; font-size: 11px; color: var(--ui-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-land-score { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
+.sd-land-score b { font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); line-height: 1; }
+.sd-land-score .stoa-fit { font-size: 6.5px; letter-spacing: 1px; line-height: 1; }
+/* Cartographic Proof Matrix Lens (Blueprint frame + Concentric Dial proof marks + Edit proof mode) */
+.sd-proof-wrap { padding: 12px 14px 14px; }
+.sd-proof-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 10px; }
+.sd-proof-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sd-proof-meta { font-size: 12px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.sd-proof-scroll { overflow-x: auto; border: 1px solid color-mix(in oklab, var(--dial-ink) 12%, transparent); border-radius: var(--stoa-r); background: var(--dial-face); }
+.sd-proof-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.sd-proof-table th, .sd-proof-table td { padding: 7px 10px; border-bottom: 1px solid color-mix(in oklab, var(--dial-ink) 8%, transparent); text-align: left; vertical-align: middle; }
+.sd-proof-table thead th { background: var(--dial-face-hi); border-bottom: 1px solid color-mix(in oklab, var(--dial-ink) 12%, transparent); font: 600 10.5px/1.3 var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-secondary); vertical-align: bottom; }
+.sd-proof-table tbody tr { cursor: pointer; transition: background-color .12s ease, opacity .14s ease; }
+.sd-proof-table tbody tr:hover td { background: var(--ui-row-hover-background); }
+.sd-proof-table tbody tr[data-sel="1"] td { background: var(--dial-zone); }
+.sd-proof-table tbody tr[data-sel="1"] td:first-child { box-shadow: inset 2.5px 0 0 var(--dial-good); }
+.sd-proof-table tbody tr[data-dim="1"] { opacity: .20; }
+.sd-proof-table tbody tr[data-dim="1"][data-sel="1"] { opacity: .82; }
+.sd-proof-sticky { position: sticky; left: 0; z-index: 2; background: var(--dial-face); box-shadow: inset -1px 0 0 color-mix(in oklab, var(--dial-ink) 10%, transparent); min-width: 196px; max-width: 248px; }
+.sd-proof-table thead th.sd-proof-sticky { z-index: 3; background: var(--dial-face-hi); }
+.sd-proof-co { display: flex; align-items: center; gap: 7px; }
+.sd-proof-rank { flex: none; width: 16px; font-size: 10.5px; font-weight: 600; font-family: var(--stoa-mono); font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.sd-proof-coname { font-weight: 600; color: var(--ui-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-proof-cosub { font-size: 11px; color: var(--ui-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 41px; }
+.sd-proof-thbtn { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 96px; padding: 4px 6px; margin: -4px -6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; text-transform: none; letter-spacing: 0; cursor: pointer; transition: background-color .14s ease; }
+.sd-proof-thbtn:hover { background: var(--ui-row-hover-background); }
+.sd-proof-thbtn[data-on="1"] { background: var(--dial-zone); color: var(--ui-text-primary); }
+.sd-proof-thlbl { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 11px; font-weight: 600; line-height: 1.25; color: var(--ui-text-primary); }
+.sd-proof-thstat { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.sd-proof-thstat u { flex: 1; display: block; height: 3px; border-radius: 999px; background: color-mix(in oklab, var(--dial-ink) 10%, transparent); overflow: hidden; }
+.sd-proof-thstat u i { display: block; height: 100%; background: var(--dial-good); }
+.sd-proof-thw { padding: 1px 4px; border-radius: 4px; font-size: 9.5px; font-weight: 650; background: var(--dial-good); color: var(--dial-face); }
+.sd-proof-thw[data-w="0"] { background: var(--ui-control-hover-background); color: var(--ui-text-tertiary); }
+.sd-proof-thw[data-w="1"] { background: color-mix(in oklab, var(--dial-ink) 12%, transparent); color: var(--ui-text-secondary); }
+.sd-proof-td { text-align: center !important; padding: 5px 8px !important; }
+.sd-proof-td[data-spot="1"] { background: color-mix(in oklab, var(--dial-good) 5%, transparent); }
+.sd-proof-mark { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; transition: transform .12s ease, background-color .14s ease; }
+.sd-proof-mark:hover:not(:disabled) { transform: scale(1.12); background: color-mix(in oklab, var(--dial-ink) 6%, transparent); }
+.sd-proof-mark:disabled { opacity: .45; cursor: wait; }
+.sd-proof-mark[data-edit="1"]:hover:not(:disabled) { background: color-mix(in oklab, var(--dial-good) 14%, transparent); }
+.sd-proof-group td { padding: 6px 10px; background: var(--dial-well) !important; font: 600 10.5px var(--font-sans); letter-spacing: .05em; text-transform: uppercase; color: var(--ui-text-secondary); cursor: default; }
+.sd-proof-sig { display: inline-flex; align-items: center; gap: 5px; max-width: 150px; font-size: 11.5px; color: var(--ui-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-proof-sigdot { width: 6px; height: 6px; border-radius: 50%; background: var(--dial-amber); flex: none; }
+.sd-proof-pop { position: absolute; z-index: 28; width: min(310px, calc(100% - 20px)); padding: 10px 12px; border: 1px solid var(--ui-stroke-primary); border-radius: 11px; background: var(--sd-glass-strong, var(--ui-bg-elevated, var(--stoa-page))); -webkit-backdrop-filter: saturate(180%) blur(22px); backdrop-filter: saturate(180%) blur(22px); box-shadow: var(--sd-shadow-sheet, 0 14px 34px rgba(0, 0, 0, .16)); pointer-events: none; animation: stoa-peekin .12s ease both; }
+.sd-proof-pophead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.sd-proof-pophead b { font-size: 12.5px; font-weight: 650; color: var(--ui-text-primary); }
+.sd-proof-popreq { font-size: 11.5px; font-weight: 600; color: var(--dial-good); margin-bottom: 5px; }
+.sd-proof-popquote { font-size: 12px; line-height: 1.48; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
+.sd-proof-popsrc { margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--ui-stroke-tertiary); font-size: 11px; color: var(--ui-text-tertiary); }
+@container (max-width: 720px) {
+  .sd-strat-rbrief { display: none; }
+  .sd-thesis-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+}
+.sd-mo-inline { margin: 8px -18px 0; padding: 10px 18px 12px; border-top: 1px solid var(--ui-stroke-tertiary); background: color-mix(in srgb, var(--ui-text-primary) 2.2%, var(--ui-bg-elevated)); animation: stoa-lift .16s var(--stoa-ease) both; }
+.sd-mo-inline-btn { margin-top: 8px; padding: 0; border: 0; background: none; color: var(--stoa-accent-text); font: 550 12px var(--stoa-sans); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.sd-mo-inline-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
+.sd-mo-inline-row { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--ui-text-secondary); margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+.sd-mo-inline-row b { color: var(--ui-text-primary); font-weight: 600; }
+.sd-asset-group { border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); overflow: hidden; }
+.sd-asset-row { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 12px; width: 100%; padding: 11px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .14s ease, box-shadow .14s ease; }
+.sd-asset-row + .sd-asset-row { border-top: 1px solid var(--ui-stroke-tertiary); }
+.sd-asset-row:hover { background: var(--ui-row-hover-background); }
+.sd-asset-row:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
+.sd-asset-row[data-on="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
+.sd-asset-icon { width: 32px; height: 32px; border-radius: 8px; background: var(--ui-bg-elevated, var(--stoa-page)); border: 1px solid var(--ui-stroke-secondary); display: flex; align-items: center; justify-content: center; color: var(--stoa-accent-text); flex: none; }
+.sd-asset-row[data-on="1"] .sd-asset-icon { border-color: var(--stoa-accent-line); background: var(--stoa-card-bg); }
+.sd-asset-body { min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; }
+.sd-asset-row:hover .sd-asset-title, .sd-asset-row[data-on="1"] .sd-asset-title { color: var(--stoa-accent-text); }
+.sd-asset-title { display: block; font-size: 13.5px; font-weight: 600; color: var(--ui-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-asset-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 2px; font-size: 11.5px; color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; }
+.sd-asset-acts { display: flex; align-items: center; gap: 4px; flex: none; }
+.sd-assets-lists { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.sd-asset-preview { position: sticky; top: 14px; min-width: 0; padding: 16px 18px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.sd-asset-pvtop { display: flex; flex-direction: column; gap: 12px; }
+.sd-asset-pvhead { display: flex; align-items: center; gap: 11px; }
+.sd-asset-pvicon { width: 34px; height: 34px; border-radius: 9px; background: var(--stoa-accent-soft); border: 1px solid var(--stoa-accent-line); display: flex; align-items: center; justify-content: center; color: var(--stoa-accent-text); flex: none; }
+.sd-asset-pvtitle { margin: 0; font: 650 15px/1.25 var(--font-sans); letter-spacing: -.015em; color: var(--ui-text-primary); overflow-wrap: anywhere; }
+.sd-asset-pvsub { margin-top: 2px; font-size: 12px; color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; }
+.sd-asset-pvacts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sd-asset-pvacts a.stoa-btn { text-decoration: none; }
+.sd-asset-pvlink { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--ui-stroke-tertiary); border-radius: var(--stoa-r); background: color-mix(in srgb, var(--ui-text-primary) 2%, var(--ui-bg-elevated)); }
+.sd-asset-pvurl { display: block; color: var(--ui-text-primary); font-size: 12.5px; font-weight: 500; overflow-wrap: anywhere; text-decoration: none; }
+.sd-asset-pvurl:hover { text-decoration: underline; }
+.sd-asset-stage { margin-top: 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--stoa-page); overflow: hidden; }
+.sd-asset-frame { display: block; width: 100%; height: 430px; border: 0; background: #FFFFFF; }
+.sd-asset-stage-img { display: flex; align-items: center; justify-content: center; padding: 14px; background: color-mix(in srgb, var(--ui-text-primary) 2%, var(--stoa-page)); }
+.sd-asset-img { display: block; max-width: 100%; max-height: 420px; border-radius: 6px; object-fit: contain; }
+.sd-asset-text { margin: 0; padding: 14px 16px; max-height: 430px; overflow: auto; font: 12px/1.55 var(--stoa-mono); color: var(--ui-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sd-asset-stage-msg { padding: 18px 16px; font-size: 12.5px; color: var(--ui-text-secondary); background: color-mix(in srgb, var(--ui-text-primary) 2%, var(--stoa-card-bg)); }
+.sd-asset-pvempty { padding: 4px 0; }
+
+/* 3. Production / Cash: Clickable Hairline KPI Strip, Collection Progress Bar, 4-Month Stacked Forecast + Drilldown */
+.stoa-cashstrip { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border-top: 0; border-bottom: 1px solid var(--ui-stroke-secondary); margin: -6px 0 14px; }
+.stoa-prod + .stoa-cashstrip { border-top: 1px solid var(--ui-stroke-secondary); margin-top: 4px; }
+.stoa-cashcol { position: relative; display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: 15px 16px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; transition: background .15s var(--stoa-ease); min-width: 0; }
+.stoa-cashcol:first-child { padding-left: 4px; }
+.stoa-cashcol:last-child { padding-right: 4px; }
+.stoa-cashcol + .stoa-cashcol::before { content: ""; position: absolute; left: 0; top: 15px; bottom: 15px; width: 1px; background: var(--ui-stroke-secondary); pointer-events: none; }
+.stoa-cashcol:hover { background: var(--ui-row-hover-background); }
+.stoa-cashcol[data-on="1"] { background: var(--stoa-accent-soft); }
+.stoa-cashcol[data-on="1"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: 2px; background: var(--stoa-accent); }
+.stoa-cashcol-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--ui-text-secondary); }
+.stoa-cashdot { width: 6.5px; height: 6.5px; border-radius: 50%; flex: none; background: var(--ui-text-quaternary); }
+.stoa-cashdot[data-tone="good"] { background: var(--ui-green-bright, #34C759); }
+.stoa-cashdot[data-tone="bad"] { background: var(--ui-red, #FF3B30); }
+.stoa-cashdot[data-tone="warn"] { background: var(--ui-orange, #FF9500); }
+.stoa-cashdot[data-tone="accent"] { background: var(--stoa-accent); }
+.stoa-cashcol-val { margin-top: 6px; font-size: 24px; font-weight: 700; letter-spacing: -.028em; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); }
+.stoa-cashcol[data-tone="bad"] .stoa-cashcol-val { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-cashcol[data-tone="good"] .stoa-cashcol-val { color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
+.stoa-cashcol[data-tone="warn"] .stoa-cashcol-val { color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-cashcol-sub { margin-top: 4px; font-size: 11.5px; color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; }
+.stoa-colbar { margin-bottom: 20px; display: flex; flex-direction: column; gap: 8px; }
+.stoa-coltrack { display: flex; gap: 2px; height: 6px; width: 100%; border-radius: 999px; background: var(--ui-stroke-tertiary); overflow: hidden; }
+.stoa-colseg { height: 100%; border: 0; padding: 0; border-radius: 999px; cursor: pointer; transition: opacity .16s ease, filter .14s ease; }
+.stoa-colseg[data-k="paid"] { background: var(--ui-green-bright, #34C759); }
+.stoa-colseg[data-k="owing"] { background: var(--stoa-accent); }
+.stoa-colseg[data-k="overdue"] { background: var(--ui-red, #FF3B30); }
+.stoa-colseg[data-k="uninvoiced"] { background: var(--ui-orange, #FF9500); }
+.stoa-colseg[data-dim="1"] { opacity: .26; }
+.stoa-colmeta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-collegend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.stoa-colbtn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: transparent; color: var(--ui-text-secondary); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
+.stoa-colbtn:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-colbtn[data-on="1"] { color: var(--ui-text-primary); font-weight: 600; background: var(--stoa-accent-soft); }
+.stoa-fchead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin-bottom: 10px; }
+.stoa-fchead .stoa-tabs { margin: 0; }
+.stoa-fcwrap { position: relative; margin-top: 8px; }
+.stoa-fcsv { display: block; width: 100%; height: auto; overflow: visible; }
+.stoa-fcgrid { stroke: var(--ui-stroke-tertiary); stroke-width: 1; }
+.stoa-fcaxis { fill: var(--ui-text-tertiary); font-family: var(--stoa-sans); font-size: 11px; font-variant-numeric: tabular-nums; }
+.stoa-fcmonth { fill: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 12px; font-weight: 550; }
+.stoa-fctotal { fill: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stoa-fccomm { fill: var(--stoa-accent); transition: opacity .15s ease; }
+.stoa-fcwtd { fill: var(--stoa-accent); fill-opacity: .24; transition: fill-opacity .15s ease; }
+.stoa-fccolbg { fill: transparent; transition: fill .15s ease; }
+.stoa-fccol { cursor: pointer; outline: none; }
+.stoa-fccol:hover .stoa-fccolbg, .stoa-fccol:focus-visible .stoa-fccolbg { fill: var(--ui-row-hover-background); }
+.stoa-fccol[data-on="1"] .stoa-fccolbg { fill: var(--stoa-accent-soft); }
+.stoa-fccol[data-on="1"] .stoa-fcmonth { fill: var(--stoa-accent-text); font-weight: 650; }
+.stoa-fclegend { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-fcswatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: var(--stoa-accent); margin-right: 6px; }
+.stoa-fcswatch[data-k="wtd"] { opacity: .28; }
+.stoa-cashdrill { margin-top: 12px; padding: 13px 15px; border-radius: 11px; border: 1px solid var(--ui-stroke-secondary); background: color-mix(in srgb, var(--ui-text-primary) 2.2%, var(--stoa-card-bg)); animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-cashdrill-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 9px; border-bottom: 1px solid var(--ui-stroke-secondary); flex-wrap: wrap; }
+.stoa-cashdrill-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--ui-stroke-tertiary); font-size: 13px; }
+.stoa-cashdrill-row:last-child { border-bottom: 0; }
+.stoa-cashledger { border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); padding: 4px 16px; }
+.stoa-cashledger .stoa-irow:first-child { border-top: 0; }
+
+/* 4. Dashboard / Reports: Journal Read-back, 4-Col Hairline Stat Strip with Sparklines, 14-Day Rhythm */
+.stoa-repreadback { margin: 2px 0 18px; padding: 2px 0 2px 16px; border-left: 2px solid var(--stoa-accent-line); }
+.stoa-repreadback-lead { margin: 0; font-size: 15px; font-weight: 560; letter-spacing: -.012em; line-height: 1.48; color: var(--ui-text-primary); }
+.stoa-repreadback-body { margin: 6px 0 0; font-size: 13.5px; line-height: 1.56; color: var(--ui-text-secondary); }
+.stoa-repreadback-body strong { color: var(--ui-text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.stoa-repreadback-pts { margin: 10px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.stoa-repreadback-pts li { position: relative; padding-left: 13px; font-size: 13px; color: var(--ui-text-secondary); line-height: 1.46; }
+.stoa-repreadback-pts li::before { content: ""; position: absolute; left: 0; top: 7px; width: 4.5px; height: 4.5px; border-radius: 50%; background: var(--stoa-accent); opacity: .7; }
+.stoa-repstats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 14px 0; margin: 0 0 18px; border-top: 1px solid var(--ui-stroke-secondary); border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-repstat { padding: 0 16px; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; }
+.stoa-repstat:first-child { padding-left: 0; }
+.stoa-repstat:last-child { padding-right: 0; }
+.stoa-repstat + .stoa-repstat { border-left: 1px solid var(--ui-stroke-secondary); }
+.stoa-repstat-lbl { font-size: 11.5px; font-weight: 600; color: var(--ui-text-tertiary); }
+.stoa-repstat-val { margin-top: 4px; font-size: 19px; font-weight: 700; letter-spacing: -.022em; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); }
+.stoa-repstat-foot { margin-top: 6px; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+.stoa-repstat-sub { font-size: 11.5px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-repstat-sub[data-tone="good"] { color: var(--ui-green-text, var(--ui-green, #1B6E30)); font-weight: 550; }
+.stoa-spark-svg { width: 58px; height: 20px; display: block; flex: none; overflow: visible; }
+.stoa-reprhythm { margin: 0 0 18px; padding: 15px 18px 13px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-reprhythm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 10px; }
+.stoa-reprhythm-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 11.5px; color: var(--ui-text-secondary); }
+.stoa-reprhythm-sw { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 5px; }
+.stoa-reprhythm-sw[data-k="calls"] { background: var(--stoa-accent); }
+.stoa-reprhythm-sw[data-k="emails"] { background: var(--stoa-accent); opacity: .35; }
+.stoa-reprhythm-sw[data-k="approvals"] { background: var(--ui-green-bright, #34C759); }
+.stoa-reprhythm-grid { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 5px; align-items: end; height: 76px; padding-bottom: 4px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-reprhythm-day { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 4px; padding: 4px 2px 2px; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; transition: background .14s ease; }
+.stoa-reprhythm-day:hover { background: var(--ui-row-hover-background); }
+.stoa-reprhythm-day[data-on="1"] { background: var(--stoa-accent-soft); }
+.stoa-reprhythm-stack { width: 10px; display: flex; flex-direction: column-reverse; align-items: center; gap: 1.5px; min-height: 4px; }
+.stoa-reprhythm-seg { width: 100%; border-radius: 2.5px; }
+.stoa-reprhythm-seg[data-k="calls"] { background: var(--stoa-accent); }
+.stoa-reprhythm-seg[data-k="emails"] { background: var(--stoa-accent); opacity: .34; }
+.stoa-reprhythm-seg[data-k="approvals"] { background: var(--ui-green-bright, #34C759); }
+.stoa-reprhythm-num { font-size: 10.5px; font-weight: 500; color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; line-height: 1; }
+.stoa-reprhythm-day[data-on="1"] .stoa-reprhythm-num { color: var(--stoa-accent-text); font-weight: 650; }
+.stoa-reprhythm-detail { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 14px; font-size: 12.5px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.stoa-reprhythm-detail b { color: var(--ui-text-primary); font-weight: 600; }
+
+/* 5. Log (ActivityLog) & Data (Database) Polish */
+.stoa-act { max-width: 860px; }
+.stoa-actbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 14px; }
+.stoa-actpills { display: flex; flex-wrap: wrap; gap: 6px; }
+.stoa-actpill { height: 27px; padding: 0 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--stoa-card-bg); color: var(--ui-text-secondary); font: 500 12px var(--stoa-sans); cursor: pointer; transition: background .14s ease, border-color .14s ease, color .14s ease; }
+.stoa-actpill:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.stoa-actpill[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.stoa-actday { margin: 18px 0 6px; padding-bottom: 5px; border-bottom: 1px solid var(--ui-stroke-secondary); display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.stoa-actday:first-of-type { margin-top: 4px; }
+.stoa-actrow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px 12px; align-items: center; padding: 9px 10px; margin: 0 -10px; border-radius: var(--stoa-r); border-bottom: 1px solid var(--ui-stroke-tertiary); transition: background .14s ease; }
+.stoa-actrow:last-child { border-bottom: 0; }
+.stoa-actrow:hover { background: var(--ui-row-hover-background); }
+.stoa-actrow[data-undone="1"] .stoa-acttext { text-decoration: line-through; opacity: .55; }
+.stoa-actkind { display: inline-flex; align-items: center; justify-content: center; min-width: 62px; height: 21px; padding: 0 8px; border-radius: 999px; background: var(--ui-control-hover-background); font-size: 11px; font-weight: 600; text-transform: capitalize; color: var(--ui-text-secondary); }
+.stoa-actkind[data-k="stage"], .stoa-actkind[data-k="created"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-actkind[data-k="call"], .stoa-actkind[data-k="meeting"] { background: color-mix(in srgb, var(--ui-green-bright, #34C759) 12%, transparent); color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
+.stoa-actacts { display: flex; align-items: center; gap: 6px; flex: none; }
+.stoa-dbtop { padding-bottom: 10px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-dbbar .stoa-input:focus { box-shadow: 0 0 0 3px var(--stoa-accent-soft); }
+@container (max-width: 760px) {
+  .stoa-repstats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 0; }
+  .stoa-repstat:nth-child(3) { padding-left: 0; border-left: 0; }
+  .stoa-cashstrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stoa-cashcol:nth-child(odd) { padding-left: 4px; }
+  .stoa-cashcol:nth-child(odd)::before { display: none; }
+}
+@media (max-width: 720px) {
+  .stoa-fn-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stoa-repstats { grid-template-columns: 1fr; }
+  .stoa-repstat { padding: 10px 0; border-left: 0 !important; border-top: 1px solid var(--ui-stroke-tertiary); }
+  .stoa-repstat:first-child { border-top: 0; }
+  .stoa-reprhythm-grid { gap: 2px; }
+  .sd-matrix-svg { min-height: 180px; }
+  .sd-asset-row { grid-template-columns: 32px minmax(0, 1fr); }
+  .sd-asset-preview { position: static; }
+  .sd-hub-add, .sd-hub-add-asset { grid-template-columns: minmax(0, 1fr); }
+  .sd-asset-pvmeta { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .stoa-actrow { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .stoa-actkind { justify-self: start; }
+  .stoa-dbbar .stoa-input { flex: 1 1 180px; }
+  .stoa-dbbulkform { width: 100%; flex-wrap: wrap; }
+  .stoa-dbbulkform .stoa-field { width: 100%; flex: 1 1 160px; }
+  .stoa-dbsave input { width: 140px; }
+}
+/* Guided Market Map Briefing Bar */
+.sd-brief { margin: 0 0 12px; border: 1px solid var(--stoa-accent-line); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); padding: 11px 14px; animation: stoa-lift .16s var(--stoa-ease) both; }
+.sd-brief-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-bottom: 9px; border-bottom: 1px solid var(--ui-stroke-tertiary); }
+.sd-brief-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.sd-brief-step { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ui-text-secondary); font: 550 11.5px/1 var(--stoa-sans); cursor: pointer; transition: background-color .14s ease, color .14s ease, border-color .14s ease; }
+.sd-brief-step:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.sd-brief-step[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.sd-brief-step i { font: 600 10px/1 var(--stoa-mono); font-style: normal; opacity: .72; }
+.sd-brief-nav { display: flex; align-items: center; gap: 5px; flex: none; }
+.sd-brief-nav .stoa-btn { height: 26px; padding: 0 9px; font-size: 11.5px; }
+.sd-brief-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; padding-top: 9px; }
+.sd-brief-say { min-width: 0; }
+.sd-brief-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.sd-brief-title b { font: 650 13.5px/1.3 var(--stoa-sans); color: var(--ui-text-primary); }
+.sd-brief-title span { font-size: 12.5px; color: var(--ui-text-secondary); }
+.sd-brief-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.sd-brief-pill { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--ui-bg-elevated, var(--stoa-page)); color: var(--ui-text-secondary); font: 500 11.5px/1 var(--stoa-sans); cursor: pointer; transition: background-color .14s ease, border-color .14s ease, color .14s ease; }
+.sd-brief-pill:hover { border-color: var(--ui-stroke-primary); color: var(--ui-text-primary); background: var(--ui-row-hover-background); }
+.sd-brief-pill[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.sd-brief-pill em { font-style: normal; opacity: .7; font-variant-numeric: tabular-nums; }
+.sd-brief-kbd { font: 500 10.5px var(--stoa-mono); color: var(--ui-text-tertiary); white-space: nowrap; }
+@container sdgtm (max-width: 720px) { .sd-brief-body { grid-template-columns: minmax(0, 1fr); } .sd-brief-kbd { display: none; } }
 `
 
 const CSS_RECRUITING = `
-.stoa-mapsearch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 14px; padding: 8px 0 10px; border-bottom: 1px dotted var(--ui-stroke-secondary); font-size: 12.5px; color: var(--ui-text-secondary); }
+.stoa-mapsearch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 14px; padding: 8px 0 10px; border-bottom: 1px solid var(--ui-stroke-secondary); font-size: 13px; color: var(--ui-text-secondary); }
 .stoa-mapsearch .stoa-select, .stoa-mapfor .stoa-select { width: auto; max-width: min(440px, 100%); }
 .stoa-mapfor { display: grid; gap: 8px; margin: 8px 0 2px; }
 .stoa-mapfor label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-.stoa-billing { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 12px; font-size: 12.5px; color: var(--ui-text-secondary); }
+.stoa-billing { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 12px; font-size: 13px; color: var(--ui-text-secondary); }
 .stoa-billing b { color: var(--ui-text-primary); font-weight: 600; }
 .stoa-payform { margin: 0 0 14px; }
 .stoa-payform .stoa-form { max-width: 620px; }
-.stoa-billkinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
-.stoa-billkind { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); color: var(--ui-text-primary); text-align: left; cursor: pointer; }
+.stoa-billkinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+.stoa-billkind { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: 10px; background: var(--stoa-card-bg); color: var(--ui-text-primary); text-align: left; cursor: pointer; }
 .stoa-billkind[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); }
 .stoa-billkind b { font-weight: 600; }
-.stoa-billclear { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; font-size: 12px; line-height: 1.45; color: var(--ui-text-secondary); }
-.stoa-prod { margin: 0 0 20px; padding-bottom: 14px; border-bottom: 1px dotted var(--ui-stroke-secondary); }
-.stoa-prodtable { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.stoa-prodtable th { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--ui-stroke-secondary); font: 10.5px var(--stoa-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ui-text-tertiary); text-align: left; white-space: nowrap; }
-.stoa-prodtable td { padding: 8px 10px 8px 0; border-bottom: 1px dotted var(--ui-stroke-secondary); vertical-align: top; }
-.stoa-prodtable [data-num="1"] { text-align: right; font-family: var(--stoa-mono); font-variant-numeric: tabular-nums; white-space: nowrap; padding: 8px 0 8px 14px; }
-.stoa-prodtable td[data-tone="good"] { color: var(--stoa-accent-text); }
-.stoa-prodtable td[data-tone="warn"] { color: var(--ui-orange, #c8642d); }
-.stoa-prodtable td[data-tone="bad"] { color: var(--ui-red, #b83a4b); }
-.stoa-prodtable small { display: block; margin-top: 2px; font-size: 11px; color: var(--ui-text-tertiary); }
-.stoa-prodname { padding: 0; border: 0; background: none; color: var(--ui-text-primary); font: inherit; font-weight: 600; text-align: left; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.stoa-billclear { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--ui-text-secondary); }
+.stoa-prod { margin: 0 0 20px; padding-bottom: 14px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-prodtable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.stoa-prodtable th { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--ui-stroke-secondary); font: 600 11px var(--stoa-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); text-align: left; white-space: nowrap; }
+.stoa-prodtable td { padding: 9px 10px 9px 0; border-bottom: 1px solid var(--ui-stroke-tertiary); vertical-align: top; }
+.stoa-prodtable [data-num="1"] { text-align: right; font-family: var(--stoa-sans); font-variant-numeric: tabular-nums; white-space: nowrap; padding: 9px 0 9px 14px; }
+.stoa-prodtable td[data-tone="good"] { color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
+.stoa-prodtable td[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-prodtable td[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
+.stoa-prodtable small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ui-text-tertiary); }
+.stoa-prodname { padding: 0; border: 0; background: none; color: var(--ui-text-primary); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.stoa-prodname:hover:not(:disabled) { color: var(--stoa-accent-text); }
 .stoa-prodname:disabled { cursor: default; text-decoration: none; }
 .stoa-prodtable tfoot td { border-bottom: 0; border-top: 1px solid var(--ui-stroke-secondary); font-weight: 600; }
 `
 const CSS_GTM = `
-/* The GTM tab: three views, Maps, Motions and Assets. The plain parts use the page's own classes; what is here is
-   the tab's own frame, the three answers above a map, the map drawn as a dial, and the motions. Colours are
-   Hermes's theme, as everywhere on the page; the dial adds a few of its own, made from it. */
+/* The GTM tab: three views, Maps, Motions and Assets. Cohesive Apple-native radii, hairlines, and typography. */
 .sd-gtm { container: sdgtm / inline-size; }
-/* The dial's colours are made from Hermes's own theme, so they follow it in light and dark: the face is the page's
-   background, the fit tones are Stoa's heat ramp drawn toward the colour of the words (darker on a light theme,
-   lighter on a dark one), and lines are the words' colour, thinned. */
 .stoa {
   --dial-ink: var(--ui-base, var(--ui-text-primary));
   --dial-well: color-mix(in oklab, var(--dial-ink) 3%, var(--stoa-page));
-  --dial-face: var(--stoa-page); --dial-face-hi: color-mix(in oklab, var(--dial-ink) 1%, var(--stoa-page)); --dial-face-lo: color-mix(in oklab, var(--dial-ink) 7%, var(--stoa-page));
-  --dial-good: color-mix(in oklab, var(--stoa-h4) 62%, var(--dial-ink)); --dial-okay: color-mix(in oklab, var(--stoa-h2) 66%, var(--dial-ink));
-  --dial-weak: var(--ui-text-tertiary); --dial-amber: color-mix(in oklab, var(--stoa-h5) 74%, var(--dial-ink)); --dial-sh: .2;
+  --dial-face: var(--stoa-page); --dial-face-hi: color-mix(in oklab, var(--dial-ink) 1%, var(--stoa-page)); --dial-face-lo: color-mix(in oklab, var(--dial-ink) 6%, var(--stoa-page));
+  --dial-good: color-mix(in oklab, var(--stoa-h4) 72%, var(--dial-ink)); --dial-okay: color-mix(in oklab, var(--stoa-h1) 76%, var(--dial-ink));
+  --dial-weak: var(--ui-text-tertiary); --dial-amber: color-mix(in oklab, var(--stoa-h5) 82%, var(--dial-ink)); --dial-sh: .16;
   --dial-zone: color-mix(in oklab, var(--dial-good) 10%, var(--dial-face-hi)); }
-.sd-gtm h2 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.02em; }
+.sd-gtm h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.02em; }
 
-/* -- the Assets view: key files and links, side by side ------------------------------------------------------ */
-.sd-assets { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 28px 56px; align-items: start; max-width: 1180px; }
-.sd-assets h3 { margin: 0 0 8px; font: 600 16px/1.2 var(--font-sans); letter-spacing: -.012em; }
-.sd-assets .sd-m-line { padding: 9px 0; }
+/* -- Assets view --------------------------------------------------------------------------------------------- */
+.sd-assets { display: grid; grid-template-columns: minmax(260px, 0.85fr) minmax(360px, 1.2fr); gap: 20px 26px; align-items: start; max-width: 1220px; }
+.sd-assets h3 { margin: 0 0 10px; font: 600 16px/1.2 var(--font-sans); letter-spacing: -.015em; }
+.sd-assets .sd-m-line { padding: 10px 0; }
 .sd-assets .sd-hub-list { min-width: 0; }
-.sd-hub-list[data-over="1"] { outline: 2px dashed var(--stoa-accent-line); outline-offset: 6px; }
+.sd-hub-list[data-over="1"] { outline: 2px dashed var(--stoa-accent-line); outline-offset: 6px; border-radius: 10px; }
 .sd-hub-item { color: inherit; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sd-hub-item:hover .stoa-name { text-decoration: underline; text-underline-offset: 2px; }
+.sd-hub-item:hover .stoa-name { color: var(--stoa-accent-text); }
 .sd-hub-add { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto auto; gap: 6px; margin-top: 8px; }
+.sd-hub-add-asset { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 118px auto auto; }
 .sd-hub-add .stoa-field { margin-top: 0; }
 .sd-hub-plus { margin-top: 6px; }
-div.sd-hub-plus { display: flex; gap: 4px; }
+div.sd-hub-plus { display: flex; gap: 6px; }
 a.sd-m-x { display: inline-grid; place-items: center; text-decoration: none; }
 .sd-m-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 14px 22px; }
 .sd-m-figs { margin-top: 10px; }
-.sd-m-fig b { display: block; margin-top: 3px; font-family: var(--stoa-mono); font-size: 21px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.sd-m-fig small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ui-text-tertiary); }
-.sd-m-fig b[data-tone="good"] { color: var(--stoa-accent-text); }
-.sd-m-fig b[data-tone="bad"] { color: var(--ui-red); }
+.sd-m-fig b { display: block; margin-top: 3px; font-family: var(--stoa-sans); font-size: 22px; font-weight: 700; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+.sd-m-fig small { display: block; margin-top: 2px; font-size: 12px; color: var(--ui-text-tertiary); }
+.sd-m-fig b[data-tone="good"] { color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
+.sd-m-fig b[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
 .sd-m-form { margin-bottom: 14px; max-width: 760px; }
 .sd-m-segs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-.sd-m-segs .stoa-btn[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); }
+.sd-m-segs .stoa-btn[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
 .sd-m-segs small { color: var(--ui-text-tertiary); }
-.stoa-field.sd-m-area { height: auto; padding: 6px 8px; resize: vertical; font: inherit; line-height: 1.4; }
+.stoa-field.sd-m-area { height: auto; padding: 8px 10px; resize: vertical; font: inherit; line-height: 1.45; }
 .sd-m-title { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 14px; }
 .sd-m-goal { max-width: 78ch; margin: 6px 0 0; color: var(--ui-text-secondary); }
-.sd-m-stages { display: grid; gap: 5px; margin-top: 16px; max-width: 620px; }
+.sd-m-stages { display: grid; gap: 6px; margin-top: 16px; max-width: 620px; }
 .sd-m-stage { display: grid; grid-template-columns: 112px minmax(0, 1fr) 28px; gap: 10px; align-items: center; }
 .sd-m-stage .stoa-num { text-align: right; }
-.sd-m-bar { display: block; height: 8px; }
-.sd-m-bar i { display: block; height: 100%; min-width: 0; background: var(--ui-text-primary); -webkit-mask-image: var(--stoa-grid); mask-image: var(--stoa-grid); }
+.sd-m-bar { display: block; height: 7px; border-radius: 999px; background: var(--ui-stroke-tertiary); overflow: hidden; }
+.sd-m-bar i { display: block; height: 100%; min-width: 0; border-radius: 999px; background: var(--ui-text-primary); }
 .sd-m-bar i[data-won="1"] { background: var(--stoa-accent); }
 .sd-m-cols { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; margin-top: 14px; }
 .sd-m-cols > div:first-child { display: grid; gap: 14px; min-width: 0; }
 .sd-m-addrow { display: grid; grid-template-columns: 112px 110px 138px minmax(0, 1fr) auto; gap: 6px; align-items: end; margin-top: 10px; }
 .sd-m-addrow .stoa-field { margin-top: 0; }
-.sd-m-line { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px dotted var(--ui-stroke-secondary); }
+.sd-m-line { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--ui-stroke-tertiary); }
 .sd-m-line:last-of-type { border-bottom: 0; }
-.sd-m-rec { border-bottom: 1px dotted var(--ui-stroke-secondary); padding-bottom: 6px; }
+.sd-m-rec { border-bottom: 1px solid var(--ui-stroke-tertiary); padding-bottom: 6px; }
 .sd-m-rec .sd-m-line { border-bottom: 0; padding-bottom: 2px; }
-.sd-m-why { font-size: 12px; color: var(--ui-text-tertiary); max-width: 86ch; }
+.sd-m-why { font-size: 12.5px; color: var(--ui-text-tertiary); max-width: 86ch; }
 .sd-m-why b { font-weight: 600; color: var(--ui-text-secondary); }
 .sd-m-x[data-kind="yes"]:hover { color: var(--stoa-accent-text); }
-.sd-m-back { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.sd-m-back { padding: 0; border: 0; background: none; color: var(--stoa-accent-text); font: inherit; font-weight: 500; cursor: pointer; }
+.sd-m-back:hover { text-decoration: underline; text-underline-offset: 2px; }
 .sd-m-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sd-m-open:hover .stoa-name { text-decoration: underline; text-underline-offset: 2px; }
-.sd-m-x { flex: none; width: 20px; height: 20px; padding: 0; border: 0; background: none; color: var(--ui-text-quaternary); font-size: 15px; line-height: 1; cursor: pointer; }
-button.sd-m-x:hover { color: var(--ui-red); }
+.sd-m-open:hover .stoa-name { color: var(--stoa-accent-text); }
+.sd-m-x { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ui-text-quaternary); font-size: 15px; line-height: 1; cursor: pointer; }
+button.sd-m-x:hover { color: var(--ui-red); background: color-mix(in srgb, var(--ui-red) 10%, transparent); }
 .sd-m-dots { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0 10px; }
-.sd-m-dots i { width: 9px; height: 9px; border: 1px solid var(--ui-text-quaternary); }
+.sd-m-dots i { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--ui-text-quaternary); }
 .sd-m-dots i[data-in="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent); }
 .sd-m-cos { display: flex; flex-wrap: wrap; gap: 5px 9px; }
 .sd-m-co { padding: 0; border: 0; background: none; cursor: pointer; }
 .sd-m-group { margin-top: 6px; }
 .sd-gtm-pipes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 14px; }
-.sd-gtm-pipes .stoa-btn[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); }
+.sd-gtm-pipes .stoa-btn[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
 
-/* -- the two views, chosen by name, and the pin ------------------------------------------------------------- */
-.sd-gtm-bar { display: flex; align-items: flex-end; gap: 16px; border-bottom: 1px solid var(--ui-stroke-primary); }
-.sd-gtm-views { display: flex; gap: 28px; }
-.sd-gtm-view { position: relative; padding: 0 0 12px; border: 0; background: none; color: var(--ui-text-quaternary); font: 600 26px/1 var(--font-sans); letter-spacing: -.03em; cursor: pointer; transition: color .15s ease; }
+/* -- GTM Sub-Views Bar --------------------------------------------------------------------------------------- */
+.sd-gtm-bar { display: flex; align-items: flex-end; gap: 16px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.sd-gtm-views { display: flex; gap: 26px; }
+.sd-gtm-view { position: relative; padding: 0 0 12px; border: 0; background: none; color: var(--ui-text-tertiary); font: 650 24px/1 var(--font-sans); letter-spacing: -.025em; cursor: pointer; transition: color .15s ease; }
 .sd-gtm-view:hover { color: var(--ui-text-secondary); }
 .sd-gtm-view[aria-selected="true"] { color: var(--ui-text-primary); }
-.sd-gtm-view[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--ui-text-primary); }
-.sd-gtm-view sup { position: relative; top: 2px; margin-left: 5px; vertical-align: top; font: 500 11px/1 var(--font-mono); letter-spacing: 0; color: var(--ui-text-tertiary); }
-.sd-gtm-pin { display: inline-flex; align-items: center; gap: 6px; height: 26px; margin: 0 0 9px auto; padding: 0 9px; border: 1px solid transparent; border-radius: 2px; background: none;
-  color: var(--ui-text-tertiary); font: 11px var(--font-mono); letter-spacing: .03em; white-space: nowrap; cursor: pointer; }
-.sd-gtm-pin svg path { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-.sd-gtm-pin:hover:not(:disabled) { border-color: var(--ui-stroke-primary); color: var(--ui-text-primary); }
+.sd-gtm-view[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--stoa-accent); }
+.sd-gtm-view sup { position: relative; top: 2px; margin-left: 5px; vertical-align: top; font: 600 11px/1 var(--font-sans); letter-spacing: 0; color: var(--ui-text-tertiary); }
+.sd-gtm-pin { display: inline-flex; align-items: center; gap: 6px; height: 28px; margin: 0 0 9px auto; padding: 0 10px; border: 1px solid transparent; border-radius: 999px; background: none;
+  color: var(--ui-text-tertiary); font: 500 12px var(--font-sans); white-space: nowrap; cursor: pointer; }
+.sd-gtm-pin svg path { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.sd-gtm-pin:hover:not(:disabled) { border-color: var(--ui-stroke-secondary); background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
 .sd-gtm-pin[aria-pressed="true"] { color: var(--ui-text-secondary); cursor: default; }
 .sd-gtm-pin[aria-pressed="true"] svg path { fill: currentColor; }
 .sd-gtm-what { margin: 12px 0 22px; font-size: 14px; color: var(--ui-text-secondary); }
 
-/* -- the head of a map: one row of controls, then its numbers ---------------------------------------------- */
+/* -- Map Header & Numbers ------------------------------------------------------------------------------------ */
 .sd-maps .stoa-maptop { align-items: center; margin-bottom: 4px; }
-/* The map's own menu is a control like the ones beside it. A long name is cut short here; the menu gives it in full. */
 .sd-maps .stoa-maptop .stoa-menu > .stoa-btn { display: inline-flex; align-items: center; max-width: 100%; font-weight: 600; color: var(--ui-text-primary); }
 .sd-mappick { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sd-maps .stoa-maptop .stoa-menu > .stoa-btn .stoa-menucaret { flex: none; font-size: 11px; }
-.sd-menuhead { padding: 6px 12px 2px; font: 10px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.sd-menuhead { padding: 6px 12px 2px; font: 600 10.5px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .sd-mapnums { display: flex; flex-wrap: wrap; gap: 14px 44px; margin: 18px 0 20px; }
 .sd-mapnums > div { min-width: 0; }
-.sd-mapnums b { display: block; font: 600 30px/1 var(--font-mono); letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); }
-.sd-mapnums small { display: block; margin-top: 8px; font: 10.5px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-tertiary); }
-.sd-mapnums-when b { font-weight: 500; color: var(--ui-text-secondary); }
+.sd-mapnums b { display: block; font: 700 28px/1 var(--font-sans); letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); }
+.sd-mapnums small { display: block; margin-top: 6px; font: 600 11px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.sd-mapnums-when b { font-weight: 600; color: var(--ui-text-secondary); }
 .sd-maps-archived { margin-top: 36px; padding-top: 14px; border-top: 1px solid var(--ui-stroke-secondary); }
-.sd-maps-arow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 9px 0; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.sd-maps-arow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .sd-maps-arow > span { flex: 1 1 220px; min-width: 0; } .sd-maps-arow b { display: block; font-weight: 600; font-size: 13.5px; overflow-wrap: anywhere; }
 .sd-maps-arow small { font-size: 12px; color: var(--ui-text-tertiary); }
 @container sdgtm (max-width: 620px) { .sd-mapnums { gap: 12px 28px; } .sd-mapnums b { font-size: 24px; } }
 
-/* -- above the map: where we play, how we win, what has to be true ------------------------------------------ */
+/* -- above the map: where we play, how we win, what has to be true ------------------------------------------- */
 .sd-strat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 6px 0 22px; border-top: 1px solid var(--ui-stroke-secondary); border-bottom: 1px solid var(--ui-stroke-secondary); }
-.sd-strat-col { min-width: 0; padding: 18px 24px 18px; border-left: 1px dotted var(--ui-stroke-primary); }
+.sd-strat-col { min-width: 0; padding: 18px 24px 18px; border-left: 1px solid var(--ui-stroke-secondary); }
 .sd-strat-col:first-child { padding-left: 0; border-left: 0; }
 .sd-strat-col:last-child { padding-right: 0; }
-.sd-strat-n { font: 500 10.5px var(--font-mono); letter-spacing: .14em; color: var(--ui-text-tertiary); }
-.sd-strat h3 { margin: 5px 0 9px; font: 600 18px/1.2 var(--font-sans); letter-spacing: -.018em; }
+.sd-strat-n { font: 600 11px var(--font-sans); letter-spacing: .04em; color: var(--ui-text-tertiary); }
+.sd-strat h3 { margin: 5px 0 9px; font: 650 17px/1.2 var(--font-sans); letter-spacing: -.018em; }
 .sd-strat-lead { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin: 0 0 12px; font-size: 13.5px; line-height: 1.5; color: var(--ui-text-secondary); }
 .sd-strat-lead[data-empty="1"] { color: var(--ui-text-tertiary); }
 .sd-notes { display: grid; gap: 12px; margin: 0 0 14px; }
 .sd-note-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
-.sd-note-tag { font: 10px var(--font-mono); letter-spacing: .04em; color: var(--ui-text-tertiary); }
+.sd-note-tag { font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); }
 .sd-note-tag[data-tone="out"] { color: var(--dial-amber); }
 .sd-note-head .sd-strat-edit { margin-left: auto; }
 .sd-note .sd-strat-lead { margin: 0; }
 .sd-note .stoa-field { margin-top: 2px; }
-.sd-note-empty { padding: 0; border: 0; background: none; color: var(--ui-text-tertiary); font: 12px var(--font-mono); text-align: left; cursor: pointer; }
-.sd-note-empty:hover { color: var(--ui-text-primary); }
-.sd-strat-shared { margin: 6px 0 0; font-size: 11.5px; line-height: 1.45; color: var(--ui-text-tertiary); }
-.sd-strat-foot { grid-column: 1 / -1; margin: 0; padding: 9px 0 10px; border-top: 1px dotted var(--ui-stroke-primary); }
-.sd-strat-edit { padding: 0; border: 0; background: none; color: var(--ui-text-tertiary); font: 11px var(--font-mono); cursor: pointer; }
-.sd-strat-edit:hover { color: var(--ui-text-primary); text-decoration: underline; text-underline-offset: 3px; }
+.sd-note-empty { padding: 0; border: 0; background: none; color: var(--ui-text-tertiary); font: 500 12.5px var(--font-sans); text-align: left; cursor: pointer; }
+.sd-note-empty:hover { color: var(--stoa-accent-text); }
+.sd-strat-shared { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: var(--ui-text-tertiary); }
+.sd-strat-foot { grid-column: 1 / -1; margin: 0; padding: 10px 0; border-top: 1px solid var(--ui-stroke-secondary); }
+.sd-strat-edit { padding: 0; border: 0; background: none; color: var(--stoa-accent-text); font: 500 12px var(--font-sans); cursor: pointer; }
+.sd-strat-edit:hover { text-decoration: underline; text-underline-offset: 2px; }
 .sd-strat ol { margin: 0; padding: 0; list-style: none; counter-reset: sd-strat; }
-.sd-strat li { counter-increment: sd-strat; display: grid; grid-template-columns: 24px minmax(0, 1fr); padding: 6px 0; border-top: 1px dotted var(--ui-stroke-primary); font-size: 13px; line-height: 1.45; }
+.sd-strat li { counter-increment: sd-strat; display: grid; grid-template-columns: 24px minmax(0, 1fr); padding: 7px 0; border-top: 1px solid var(--ui-stroke-tertiary); font-size: 13px; line-height: 1.48; }
 .sd-strat li:first-child { border-top: 0; padding-top: 0; }
-.sd-strat li::before { content: counter(sd-strat); padding-top: 2px; font: 500 10.5px var(--font-mono); color: var(--ui-text-tertiary); }
-.sd-strat-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 22px auto; gap: 10px; align-items: center; width: 100%; padding: 6px 0; border: 0; border-top: 1px dotted var(--ui-stroke-primary);
-  background: none; color: inherit; font: inherit; font-size: 12.5px; text-align: left; }
+.sd-strat li::before { content: counter(sd-strat); padding-top: 1px; font: 600 11px var(--font-sans); color: var(--ui-text-tertiary); }
+.sd-strat-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 22px auto; gap: 10px; align-items: center; width: 100%; padding: 7px 4px; border: 0; border-top: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; }
 .sd-strat-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sd-strat-row em { font: 10.5px var(--font-mono); font-style: normal; color: var(--dial-good); white-space: nowrap; }
-.sd-strat-row b { font: 600 12px var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.sd-strat-row em { font: 500 11px var(--font-sans); font-style: normal; color: var(--dial-good); white-space: nowrap; }
+.sd-strat-row b { font: 600 12.5px var(--font-sans); font-variant-numeric: tabular-nums; text-align: right; }
 button.sd-strat-row { cursor: pointer; }
 button.sd-strat-row:hover { background: var(--ui-row-hover-background); }
-button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2px 0 0 var(--ui-text-primary); padding-left: 8px; }
+button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2.5px 0 0 var(--stoa-accent); padding-left: 10px; background: var(--stoa-accent-soft); }
 .sd-strat-seg > span small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--ui-text-tertiary); }
 .sd-strat-rate { grid-template-columns: minmax(0, 1fr) 64px 38px; }
 .sd-strat-rate > span { white-space: normal; }
-.sd-strat-meter { display: block; height: 4px; background: var(--ui-stroke-primary); }
-.sd-strat-meter i { display: block; height: 100%; background: var(--ui-text-primary); }
+.sd-strat-meter { display: block; height: 4px; border-radius: 999px; background: var(--ui-stroke-secondary); overflow: hidden; }
+.sd-strat-meter i { display: block; height: 100%; border-radius: 999px; background: var(--stoa-accent); }
 .sd-strat-motion { grid-template-columns: minmax(0, 1fr) auto auto; }
-.sd-strat-motion em { color: var(--ui-text-tertiary); text-transform: uppercase; letter-spacing: .08em; font-size: 10px; }
+.sd-strat-motion em { color: var(--ui-text-tertiary); text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; font-weight: 600; }
 .sd-strat-motion em[data-status="running"] { color: var(--dial-good); }
 .sd-strat-motion b { font-weight: 500; color: var(--ui-text-secondary); }
-.sd-strat-sub { margin: 14px 0 6px; font: 10px var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.sd-strat-sub { margin: 14px 0 7px; font: 600 10.5px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .sd-strat-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-/* A name here is whatever the research found, and can be a sentence: the chip grows to hold it, on as many lines as it needs. */
-.sd-strat-chips button { display: inline-flex; align-items: baseline; gap: 8px; max-width: 100%; min-height: 24px; padding: 3px 8px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: none; color: var(--ui-text-primary); font: 12px/1.35 var(--font-sans); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-.sd-strat-chips button small { flex: none; margin-left: auto; font: 10.5px var(--font-mono); color: var(--ui-text-tertiary); }
-.sd-strat-chips button:hover { background: var(--ui-control-hover-background); }
-.sd-strat-chips button[aria-pressed="true"] { border-color: var(--ui-text-primary); background: var(--ui-text-primary); color: var(--background); }
-.sd-strat-chips button[aria-pressed="true"] small { color: inherit; opacity: .75; }
-.sd-strat-link { display: block; margin-top: 8px; padding: 0; border: 0; background: none; color: var(--ui-text-secondary); font: 11.5px var(--font-mono); cursor: pointer; }
-.sd-strat-link:hover { color: var(--ui-text-primary); text-decoration: underline; text-underline-offset: 3px; }
-/* The list of who holds the market is drawn once, in "How we win" above. */
+.sd-strat-chips button { display: inline-flex; align-items: baseline; gap: 7px; max-width: 100%; min-height: 26px; padding: 3px 10px; border: 1px solid var(--ui-stroke-secondary); border-radius: 999px; background: var(--stoa-card-bg); color: var(--ui-text-primary); font: 500 12px/1.35 var(--font-sans); text-align: left; overflow-wrap: anywhere; cursor: pointer; transition: background .14s ease, border-color .14s ease; }
+.sd-strat-chips button small { flex: none; margin-left: auto; font: 500 11px var(--font-sans); font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+.sd-strat-chips button:hover { background: var(--ui-row-hover-background); border-color: var(--ui-stroke-primary); }
+.sd-strat-chips button[aria-pressed="true"] { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent); }
+.sd-strat-chips button[aria-pressed="true"] small { color: inherit; opacity: .82; }
+.sd-strat-link { display: block; margin-top: 8px; padding: 0; border: 0; background: none; color: var(--stoa-accent-text); font: 500 12px var(--font-sans); cursor: pointer; }
+.sd-strat-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .sd-maps .stoa-mapcols > [data-sd="holds"] { display: none; }
-/* Fit is said in the dial's three colours wherever the map says it. */
 .sd-maps .stoa-fit, .sd-maps .stoa-mapreq[data-on="1"] > span:first-child { color: var(--dial-okay); }
 .sd-maps .stoa-fit[data-fit="1"], .sd-maps .stoa-fit[data-fit="2"] { color: var(--dial-weak); }
 .sd-maps .stoa-fit[data-fit="4"], .sd-maps .stoa-fit[data-fit="5"] { color: var(--dial-good); }
 
-/* -- the map as a dial -------------------------------------------------------------------------------------- */
+/* -- the map as a dial --------------------------------------------------------------------------------------- */
 .stoa-map.sd-dial { --dial-grid: color-mix(in oklab, var(--dial-ink) 4%, transparent); border-color: var(--ui-stroke-secondary); background-color: var(--dial-well);
   background-image: linear-gradient(var(--dial-grid) 1px, transparent 1px), linear-gradient(90deg, var(--dial-grid) 1px, transparent 1px); background-size: 32px 32px; background-position: -1px -1px; }
-.sd-dial-rim { stroke: color-mix(in oklab, var(--dial-ink) 22%, transparent); stroke-width: 1; filter: drop-shadow(0 10px 20px rgb(0 0 0 / var(--dial-sh))); }
-.sd-dial-zone { fill: var(--dial-zone); stroke: color-mix(in oklab, var(--dial-ink) 13%, transparent); stroke-width: 1; }
-.sd-dial-line { fill: none; stroke: color-mix(in oklab, var(--dial-ink) 11%, transparent); stroke-width: 1; }
+.sd-dial-rim { stroke: color-mix(in oklab, var(--dial-ink) 20%, transparent); stroke-width: 1; filter: drop-shadow(0 10px 20px rgb(0 0 0 / var(--dial-sh))); }
+.sd-dial-zone { fill: var(--dial-zone); stroke: color-mix(in oklab, var(--dial-ink) 12%, transparent); stroke-width: 1; }
+.sd-dial-line { fill: none; stroke: color-mix(in oklab, var(--dial-ink) 10%, transparent); stroke-width: 1; }
 .sd-dial-co { --k: var(--dial-okay); }
 .sd-dial-co[data-tone="good"] { --k: var(--dial-good); }
 .sd-dial-co[data-tone="weak"] { --k: var(--dial-weak); }
@@ -3566,24 +5189,24 @@ button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2px 0 0 var(--ui-te
 .sd-dial[data-spot="1"] .sd-dial-lbl[data-on="1"][data-lit="off"] { opacity: .14; }
 .sd-dial[data-spot="1"] .sd-dial-lbl[data-lit="hot"] { opacity: 1; fill: var(--ui-text-primary); }
 .sd-dial-band { transform: translateX(-50%); white-space: nowrap; color: var(--ui-text-tertiary); }
-.sd-dial-cap b { display: block; font: 600 10.5px/1.35 var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-primary); text-wrap: balance; overflow-wrap: anywhere; }
-.sd-dial-cap > span { font: 11px var(--font-mono); color: var(--ui-text-tertiary); white-space: nowrap; }
+.sd-dial-cap b { display: block; font: 600 11px/1.35 var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-primary); text-wrap: balance; overflow-wrap: anywhere; }
+.sd-dial-cap > span { font: 500 11.5px var(--font-sans); color: var(--ui-text-tertiary); white-space: nowrap; }
 .sd-dial-cap[data-lit="1"] > span { color: var(--ui-text-primary); }
-.stoa-btn.sd-dial-grow { display: block; height: 20px; margin: 2px 0 0 -5px; padding: 0 5px; font-size: 10.5px; color: var(--ui-text-tertiary); }
+.stoa-btn.sd-dial-grow { display: block; height: 22px; margin: 2px 0 0 -5px; padding: 0 7px; font-size: 11px; color: var(--ui-text-tertiary); }
 .sd-dial-cap[data-where="left"] .sd-dial-grow { margin: 2px -5px 0 auto; }
 .sd-dial-cap[data-where="top"] .sd-dial-grow, .sd-dial-cap[data-where="bottom"] .sd-dial-grow { margin: 2px auto 0; }
 .stoa-btn.sd-dial-grow:hover { color: var(--ui-text-primary); }
 .sd-dial-none { transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
-.sd-dial-none b { font: 600 13px/1.3 var(--font-sans); color: var(--ui-text-primary); }
-.sd-dial-none span { font-size: 12px; line-height: 1.45; color: var(--ui-text-secondary); text-wrap: balance; }
+.sd-dial-none b { font: 600 13.5px/1.3 var(--font-sans); color: var(--ui-text-primary); }
+.sd-dial-none span { font-size: 12.5px; line-height: 1.45; color: var(--ui-text-secondary); text-wrap: balance; }
 .sd-dial-none .stoa-btn { margin-top: 4px; background: var(--dial-face); }
 .sd-dial-keyline { transform: none; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sd-dial-keyline b { display: inline; text-wrap: nowrap; }
 .stoa-btn.sd-dial-more { left: 8px; bottom: 8px; color: var(--ui-text-tertiary); }
 .stoa-btn.sd-dial-more:hover { color: var(--ui-text-primary); }
-.sd-dial-tipband { margin: 3px 0 2px; font: 10px var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.sd-dial-tipband { margin: 3px 0 2px; font: 600 10.5px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .sd-dial-tipband[data-band="1"] { color: var(--dial-good); }
-.sd-dial .stoa-maptip { background: var(--ui-bg-elevated); box-shadow: 0 14px 34px rgb(0 0 0 / var(--dial-sh)); border-color: color-mix(in oklab, var(--dial-ink) 22%, transparent); }
+.sd-dial .stoa-maptip { background: var(--sd-glass-strong, var(--ui-bg-elevated)); box-shadow: var(--sd-shadow-sheet, 0 14px 34px rgb(0 0 0 / var(--dial-sh))); border-color: var(--ui-stroke-primary); }
 .sd-dial-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
 .sd-dial-key { --k: var(--dial-okay); display: inline-block; width: 11px; height: 11px; border: 1.6px solid var(--k); border-radius: 50%; background: color-mix(in oklab, var(--k) 24%, transparent); }
 .sd-dial-key[data-tone="good"] { --k: var(--dial-good); }
@@ -3593,70 +5216,70 @@ button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2px 0 0 var(--ui-te
 .sd-dial-key[data-kind="fresh"] { --k: var(--ui-text-secondary); border-style: dashed; background: none; }
 @media (prefers-reduced-motion: reduce) { .sd-dial-lbl { transition: none; } }
 
-/* -- motions ------------------------------------------------------------------------------------------------ */
+/* -- motions ------------------------------------------------------------------------------------------------- */
 .sd-mo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin: 0 0 18px; }
-.sd-mo-kinds { display: flex; flex-wrap: wrap; gap: 4px; }
-.sd-mo-kinds button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid transparent; border-radius: 2px; background: none; color: var(--ui-text-secondary); font: 12.5px var(--font-sans); cursor: pointer; }
-.sd-mo-kinds button:hover { color: var(--ui-text-primary); }
-.sd-mo-kinds button[aria-pressed="true"] { border-color: var(--ui-stroke-primary); background: var(--ui-bg-elevated); color: var(--ui-text-primary); }
-.sd-mo-kinds small { font: 10.5px var(--font-mono); color: var(--ui-text-tertiary); }
+.sd-mo-kinds { display: flex; flex-wrap: wrap; gap: 5px; }
+.sd-mo-kinds button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid transparent; border-radius: 999px; background: none; color: var(--ui-text-secondary); font: 500 12.5px var(--font-sans); cursor: pointer; transition: background .14s ease, color .14s ease; }
+.sd-mo-kinds button:hover { color: var(--ui-text-primary); background: var(--ui-row-hover-background); }
+.sd-mo-kinds button[aria-pressed="true"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
+.sd-mo-kinds small { font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); }
 .sd-mo-acts { display: flex; gap: 6px; margin-left: auto; }
 .sd-mo-mark { flex: none; }
-.sd-mo-mark path { fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.sd-mo-mark path { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .sd-mo-cell { min-width: 0; }
-.sd-mo-cell small { display: block; font: 10px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sd-mo-cell b { display: block; margin-top: 4px; font: 600 17px/1.1 var(--font-mono); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.sd-mo-cell span { display: block; margin-top: 3px; font-size: 11.5px; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sd-mo-cell b[data-tone="good"] { color: var(--dial-good); }
-.sd-mo-cell b[data-tone="bad"] { color: var(--ui-red); }
-.sd-mo-totals { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0 0 30px; border-top: 1px solid var(--ui-stroke-secondary); border-bottom: 1px solid var(--ui-stroke-secondary); }
-.sd-mo-totals .sd-mo-cell { padding: 15px 18px 16px; border-left: 1px dotted var(--ui-stroke-primary); }
+.sd-mo-cell small { display: block; font: 600 10.5px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-mo-cell b { display: block; margin-top: 4px; font: 700 18px/1.1 var(--font-sans); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.sd-mo-cell span { display: block; margin-top: 3px; font-size: 12px; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-mo-cell b[data-tone="good"] { color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
+.sd-mo-cell b[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
+.sd-mo-totals { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0 0 26px; border-top: 1px solid var(--ui-stroke-secondary); border-bottom: 1px solid var(--ui-stroke-secondary); }
+.sd-mo-totals .sd-mo-cell { padding: 15px 18px 16px; border-left: 1px solid var(--ui-stroke-secondary); }
 .sd-mo-totals .sd-mo-cell:first-child { padding-left: 0; border-left: 0; }
-.sd-mo-totals .sd-mo-cell b { font-size: 25px; }
+.sd-mo-totals .sd-mo-cell b { font-size: 24px; }
 .sd-mo-group { margin: 0 0 32px; }
 .sd-mo-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 0 0 12px; }
 .sd-mo-head h3 { margin: 0; font: 600 16px/1.2 var(--font-sans); letter-spacing: -.012em; }
-.sd-mo-head sup { position: relative; top: 1px; margin-left: 5px; vertical-align: top; font: 500 10.5px/1 var(--font-mono); color: var(--ui-text-tertiary); }
-.sd-mo-head p { margin: 0; font-size: 12.5px; color: var(--ui-text-tertiary); }
+.sd-mo-head sup { position: relative; top: 1px; margin-left: 5px; vertical-align: top; font: 600 11px/1 var(--font-sans); color: var(--ui-text-tertiary); }
+.sd-mo-head p { margin: 0; font-size: 13px; color: var(--ui-text-tertiary); }
 .sd-mo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 14px; }
 .sd-mo-grid[data-kind="idea"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); }
-.sd-mo-card { display: flex; flex-direction: column; min-width: 0; padding: 16px 18px 0; border: 1px solid var(--ui-stroke-secondary); border-radius: 3px; background: var(--ui-bg-elevated); cursor: pointer;
-  transition: border-color .15s ease, box-shadow .15s ease; }
-.sd-mo-card:hover { border-color: var(--ui-stroke-primary); box-shadow: 0 8px 24px rgb(0 0 0 / .08); }
-.sd-mo-card[data-status="running"] { box-shadow: inset 0 2px 0 var(--dial-good); }
-.sd-mo-card[data-status="running"]:hover { box-shadow: inset 0 2px 0 var(--dial-good), 0 8px 24px rgb(0 0 0 / .08); }
+.sd-mo-card { display: flex; flex-direction: column; min-width: 0; padding: 16px 18px 0; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--ui-bg-elevated); box-shadow: var(--stoa-card-shadow); cursor: pointer;
+  transition: border-color .15s ease, box-shadow .18s var(--stoa-ease), transform .18s var(--stoa-ease); }
+.sd-mo-card:hover { border-color: var(--ui-stroke-primary); box-shadow: var(--sd-shadow-card-hover, 0 8px 24px rgb(0 0 0 / .08)); transform: translateY(-1px); }
+.sd-mo-card[data-status="running"] { box-shadow: inset 0 2.5px 0 var(--dial-good), var(--stoa-card-shadow); }
+.sd-mo-card[data-status="running"]:hover { box-shadow: inset 0 2.5px 0 var(--dial-good), var(--sd-shadow-card-hover, 0 8px 24px rgb(0 0 0 / .08)); }
 .sd-mo-card > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.sd-mo-kind { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font: 10.5px var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sd-mo-status { flex: none; display: inline-flex; align-items: center; gap: 7px; font: 10.5px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ui-text-secondary); white-space: nowrap; }
+.sd-mo-kind { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font: 600 11px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-mo-status { flex: none; display: inline-flex; align-items: center; gap: 7px; font: 600 11px var(--font-sans); letter-spacing: .03em; text-transform: uppercase; color: var(--ui-text-secondary); white-space: nowrap; }
 .sd-mo-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--ui-text-quaternary); }
 .sd-mo-status[data-status="running"] i { background: var(--dial-good); box-shadow: 0 0 0 3px color-mix(in oklab, var(--dial-good) 22%, transparent); }
 .sd-mo-status[data-status="planned"] i { background: var(--dial-amber); }
 .sd-mo-status[data-status="done"] i { background: var(--ui-text-primary); }
 .sd-mo-status[data-status="stopped"] i { background: var(--ui-red); }
-.sd-mo-card h3 { margin: 11px 0 0; font: 600 17px/1.25 var(--font-sans); letter-spacing: -.015em; text-wrap: balance; }
+.sd-mo-card h3 { margin: 11px 0 0; font: 650 17px/1.25 var(--font-sans); letter-spacing: -.015em; text-wrap: balance; }
 .sd-mo-goal { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: var(--ui-text-secondary); }
 .sd-mo-aim { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; margin-top: 12px; font-size: 12.5px; }
 .sd-mo-aim[data-none="1"] > span:last-child { color: var(--ui-text-tertiary); }
 .sd-mo-map { min-width: 0; padding: 0; border: 0; background: none; color: var(--ui-text-primary); font: inherit; font-weight: 550; text-align: left; cursor: pointer; }
-.sd-mo-map:hover { text-decoration: underline; text-underline-offset: 3px; }
-.sd-mo-reach { font-size: 11.5px; color: var(--ui-text-tertiary); white-space: nowrap; }
-.sd-mo-when { display: flex; align-items: center; gap: 10px; margin-top: 10px; font: 11px var(--font-mono); color: var(--ui-text-tertiary); }
-.sd-mo-track { flex: 0 0 120px; height: 3px; background: var(--ui-stroke-primary); }
-.sd-mo-track i { display: block; height: 100%; background: var(--ui-text-primary); }
-.sd-mo-cells { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0 12px; margin: auto -18px 0; padding: 13px 18px 15px; border-top: 1px dotted var(--ui-stroke-primary); }
+.sd-mo-map:hover { color: var(--stoa-accent-text); }
+.sd-mo-reach { font-size: 12px; color: var(--ui-text-tertiary); white-space: nowrap; }
+.sd-mo-when { display: flex; align-items: center; gap: 10px; margin-top: 10px; font: 500 11.5px var(--font-sans); color: var(--ui-text-tertiary); }
+.sd-mo-track { flex: 0 0 120px; height: 4px; border-radius: 999px; background: var(--ui-stroke-secondary); overflow: hidden; }
+.sd-mo-track i { display: block; height: 100%; border-radius: 999px; background: var(--stoa-accent); }
+.sd-mo-cells { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0 12px; margin: auto -18px 0; padding: 13px 18px 15px; border-top: 1px solid var(--ui-stroke-secondary); }
 .sd-mo-card > :nth-last-child(2) { margin-bottom: 15px; }
 .sd-mo-card[data-status="planned"] .sd-mo-cells { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.sd-mo-idea { padding-bottom: 13px; border-style: dashed; background: transparent; }
+.sd-mo-idea { padding-bottom: 13px; border-style: dashed; background: transparent; box-shadow: none; }
 .sd-mo-idea:hover { background: var(--ui-bg-elevated); }
-.sd-mo-idea h3 { font-size: 15px; }
+.sd-mo-idea h3 { font-size: 15.5px; }
 .sd-mo-idea .sd-mo-goal { -webkit-line-clamp: 3; }
 .sd-mo-idea > footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; }
-.sd-mo-idea > footer .stoa-btn { height: 24px; padding: 0 9px; }
-.sd-mo-open { font: 11px var(--font-mono); color: var(--ui-text-tertiary); }
-.sd-mo-card:hover .sd-mo-open { color: var(--ui-text-primary); }
+.sd-mo-idea > footer .stoa-btn { height: 26px; padding: 0 10px; }
+.sd-mo-open { font: 500 12px var(--font-sans); color: var(--ui-text-tertiary); }
+.sd-mo-card:hover .sd-mo-open { color: var(--stoa-accent-text); }
 .sd-mo-rows { border-top: 1px solid var(--ui-stroke-secondary); }
-.sd-mo-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) repeat(4, 92px); gap: 14px; align-items: center; width: 100%; padding: 11px 6px; border: 0; border-bottom: 1px dotted var(--ui-stroke-primary);
-  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sd-mo-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) repeat(4, 92px); gap: 14px; align-items: center; width: 100%; padding: 11px 8px; border: 0; border-bottom: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .sd-mo-row:hover { background: var(--ui-row-hover-background); }
 .sd-mo-row .sd-mo-cell { text-align: right; }
 .sd-mo-row .sd-mo-cell b { font-size: 13.5px; }
@@ -3664,82 +5287,87 @@ button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2px 0 0 var(--ui-te
 .sd-mo-what b { display: block; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sd-mo-what span { display: block; font-size: 12px; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sd-mo-empty { max-width: 640px; padding: 26px 0 12px; }
-.sd-mo-empty h3 { margin: 0; font: 600 20px/1.2 var(--font-sans); letter-spacing: -.02em; }
+.sd-mo-empty h3 { margin: 0; font: 650 20px/1.2 var(--font-sans); letter-spacing: -.02em; }
 .sd-mo-empty p { margin: 8px 0 0; font-size: 14px; line-height: 1.55; color: var(--ui-text-secondary); }
-.sd-mo-kindrow { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 18px 0 4px; font: 10.5px var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.sd-mo-kindrow { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 18px 0 4px; font: 500 12px var(--font-sans); color: var(--ui-text-tertiary); }
 .sd-mo-kindrow span { display: inline-flex; align-items: center; gap: 7px; }
 .sd-m-page .sd-mo-kind { margin-bottom: 5px; }
 
-/* The tab is as wide as the window leaves it, with a panel open on either side or not, so it answers to its own width. */
 @container sdgtm (max-width: 1080px) { .sd-m-cols { grid-template-columns: minmax(0, 1fr); } }
 @container sdgtm (max-width: 900px) {
-  .sd-assets { grid-template-columns: minmax(0, 1fr); }
+  .sd-assets { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .sd-asset-preview { position: static; }
+  .sd-hub-add, .sd-hub-add-asset { grid-template-columns: minmax(0, 1fr); }
   .sd-strat { grid-template-columns: minmax(0, 1fr); }
-  .sd-strat-col, .sd-strat-col:last-child { padding: 16px 0; border-left: 0; border-top: 1px dotted var(--ui-stroke-primary); }
+  .sd-strat-col, .sd-strat-col:last-child { padding: 16px 0; border-left: 0; border-top: 1px solid var(--ui-stroke-secondary); }
   .sd-strat-col:first-child { border-top: 0; }
   .sd-mo-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .sd-mo-totals .sd-mo-cell:nth-child(4) { padding-left: 0; border-left: 0; }
-  .sd-mo-totals .sd-mo-cell:nth-child(n+4) { border-top: 1px dotted var(--ui-stroke-primary); }
+  .sd-mo-totals .sd-mo-cell:nth-child(n+4) { border-top: 1px solid var(--ui-stroke-secondary); }
   .sd-mo-row { grid-template-columns: 96px minmax(0, 1fr) repeat(2, 84px); }
   .sd-mo-row .sd-mo-cell:nth-of-type(n+3) { display: none; }
 }
 @container sdgtm (max-width: 560px) {
-  .sd-gtm-view { font-size: 21px; }
+  .sd-gtm-view { font-size: 20px; }
   .sd-gtm-pin { font-size: 0; gap: 0; }
   .sd-mo-cells { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 }
 
-/* Which search a candidate map feeds: one line under the map's numbers. And the same choice in the form that starts a map. */
-.sd-mapsearch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 18px; padding: 10px 0 12px; border-bottom: 1px dotted var(--ui-stroke-primary); font-size: 13px; color: var(--ui-text-secondary); }
+.sd-mapsearch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 18px; padding: 10px 0 12px; border-bottom: 1px solid var(--ui-stroke-secondary); font-size: 13px; color: var(--ui-text-secondary); }
 .sd-mapsearch .stoa-select { max-width: min(460px, 100%); }
 .sd-mapfor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0 2px; }
 .sd-mapfor .stoa-select { max-width: min(460px, 100%); }
 
-/* -- the head of the Pipeline tab: every pipeline at once, the searches, the figures, the hand-over -------------- */
-.sd-p { margin-bottom: 22px; }
-/* The pipeline picker: every pipeline by name, the one showing filled with ink. */
-.sd-pp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-bottom: 14px; border-bottom: 1px solid var(--ui-stroke-primary); }
+/* -- Pipeline Tab Header & Picker ---------------------------------------------------------------------------- */
+.sd-p { margin-bottom: 16px; }
+.sd-p[data-compact-head="1"] { margin-bottom: 9px; }
+.sd-pp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 10px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.sd-pp-bar[data-compact="1"] { padding-bottom: 8px; border-bottom: 0; justify-content: flex-start; gap: 8px; }
+.sd-p[data-compact-head="1"] .sd-pp-bar[data-compact="1"] { padding-bottom: 0; }
+.sd-pp-bar[data-compact="1"] .sd-drop-btn { flex-direction: row; align-items: center; gap: 8px; height: 28px; min-width: 0; padding: 0 10px; border-radius: 7px; box-shadow: none; }
+.sd-pp-bar[data-compact="1"] .sd-drop-btn b { gap: 6px; font-size: 12px; width: auto; }
+.sd-pp-bar[data-compact="1"] .sd-drop-btn small { font-size: 11.5px; }
 .sd-pp-label { flex: none; }
-.sd-pp { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 auto; min-width: 0; }
-.sd-pp-item { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 132px; max-width: 280px; padding: 9px 14px 9px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: var(--ui-bg-elevated); color: var(--ui-text-primary); text-align: left; cursor: pointer; }
-.sd-pp-item b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 15px/1.2 var(--font-sans); letter-spacing: -.01em; }
-.sd-pp-item small { font: 11px var(--sd-mono, var(--font-mono)); color: var(--ui-text-tertiary); white-space: nowrap; }
-.sd-pp-item:hover { border-color: var(--ui-text-secondary); }
-.sd-pp-item[data-on="1"] { border-color: var(--ui-text-primary); background: var(--ui-text-primary); color: var(--background); cursor: default; }
-.sd-pp-item[data-on="1"] small { color: inherit; opacity: .72; }
+.sd-pp { display: flex; flex-wrap: wrap; gap: 7px; flex: 1 1 auto; min-width: 0; }
+.sd-pp-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; max-width: 240px; padding: 6px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: 9px; background: var(--ui-bg-elevated); color: var(--ui-text-primary); box-shadow: var(--stoa-card-shadow); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
+.sd-pp-item b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.2 var(--font-sans); letter-spacing: -.01em; }
+.sd-pp-item small { font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); white-space: nowrap; }
+.sd-pp-item:hover { border-color: var(--ui-stroke-primary); }
+.sd-pp-item[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); cursor: default; }
+.sd-pp-item[data-on="1"] small { color: var(--stoa-accent-text); opacity: .78; }
 .sd-pp-item:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
 .sd-pp-bar .sd-p-add { flex: none; margin-left: auto; }
-/* A picker that opens a list: the pipelines once there are more than four, and what a pipeline is divided into (its searches). */
 .sd-drop { position: relative; flex: none; max-width: 100%; }
-.sd-drop-btn { min-width: 190px; max-width: 320px; }
+.sd-drop-btn { min-width: 152px; max-width: 260px; }
 .sd-drop-btn b { display: flex; align-items: baseline; gap: 10px; width: 100%; }
 .sd-drop-btn b span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
-.sd-drop-btn b i { flex: none; font: 11px var(--sd-mono, var(--font-mono)); font-style: normal; opacity: .7; }
-.sd-drop[data-name="groups"] .sd-drop-btn[data-on="0"] { border-style: dashed; }
-.sd-drop-list { position: absolute; z-index: 40; top: calc(100% + 5px); left: 0; width: max-content; min-width: 100%; max-width: min(440px, 86vw); max-height: min(460px, 60vh); overflow-y: auto;
-  padding: 5px; border: 1px solid var(--ui-text-primary); border-radius: 2px; background: var(--ui-bg-elevated); }
-.sd-drop-row { display: flex; align-items: baseline; justify-content: space-between; gap: 18px; width: 100%; padding: 8px 10px; border: 0; border-radius: 2px; background: none; color: var(--ui-text-primary); text-align: left; cursor: pointer; }
+.sd-drop-btn b i { flex: none; font: 500 11.5px var(--font-sans); font-style: normal; opacity: .7; }
+.sd-drop[data-name="groups"] .sd-drop-btn[data-on="0"] { border-style: solid; border-color: var(--ui-stroke-secondary); }
+.sd-drop-list { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; width: max-content; min-width: 100%; max-width: min(440px, 86vw); max-height: min(460px, 60vh); overflow-y: auto;
+  padding: 6px; border: 1px solid var(--ui-stroke-primary); border-radius: 13px; background: var(--sd-glass-strong, var(--ui-bg-elevated));
+  -webkit-backdrop-filter: saturate(180%) blur(22px); backdrop-filter: saturate(180%) blur(22px);
+  box-shadow: var(--sd-shadow-sheet, 0 14px 36px rgba(0, 0, 0, .16)); }
+.sd-drop-row { display: flex; align-items: baseline; justify-content: space-between; gap: 18px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--ui-text-primary); text-align: left; cursor: pointer; }
 .sd-drop-row b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 13.5px/1.25 var(--font-sans); }
-.sd-drop-row small { flex: none; font: 11px var(--sd-mono, var(--font-mono)); color: var(--ui-text-tertiary); white-space: nowrap; }
-.sd-drop-row:hover, .sd-drop-row:focus-visible { background: color-mix(in oklab, var(--ui-text-primary) 7%, transparent); outline: none; }
-.sd-drop-row[data-on="1"] { background: var(--ui-text-primary); color: var(--background); }
-.sd-drop-row[data-on="1"] small { color: inherit; opacity: .72; }
+.sd-drop-row small { flex: none; font: 500 11.5px var(--font-sans); color: var(--ui-text-tertiary); white-space: nowrap; }
+.sd-drop-row:hover, .sd-drop-row:focus-visible { background: var(--ui-row-hover-background); outline: none; }
+.sd-drop-row[data-on="1"] { background: var(--stoa-accent); color: var(--stoa-on-accent); }
+.sd-drop-row[data-on="1"] small { color: inherit; opacity: .82; }
 .sd-drop-row[data-dim="1"] b { color: var(--ui-text-tertiary); }
 .sd-drop-row[data-on="1"][data-dim="1"] b { color: inherit; }
-.sd-drop-act { margin-top: 4px; border-top: 1px dotted var(--ui-stroke-primary); border-radius: 0; padding-top: 10px; }
+.sd-drop-act { margin-top: 4px; border-top: 1px solid var(--ui-stroke-secondary); border-radius: 0; padding-top: 10px; }
 .sd-drop-act b { font-weight: 600; }
-.sd-drop-head { padding: 10px 10px 4px; font: 10.5px var(--sd-mono, var(--font-mono)); letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-tertiary); }
-.sd-drop-find { box-sizing: border-box; width: 100%; margin: 0 0 5px; }
+.sd-drop-head { padding: 10px 10px 4px; font: 600 10.5px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.sd-drop-find { box-sizing: border-box; width: 100%; margin: 0 0 6px; }
 .sd-drop-new .stoa-field { box-sizing: border-box; width: 100%; }
 .sd-drop-none { margin: 0; padding: 10px; }
-.sd-drop-new { display: grid; gap: 6px; margin-top: 4px; padding: 10px 6px 6px; border-top: 1px dotted var(--ui-stroke-primary); min-width: 300px; }
-.sd-p-note { margin: 12px 0; padding: 10px 12px; border: 1px dashed var(--ui-stroke-primary); border-radius: 2px; font-size: 13px; line-height: 1.45; color: var(--ui-text-secondary); }
+.sd-drop-new { display: grid; gap: 6px; margin-top: 4px; padding: 10px 6px 6px; border-top: 1px solid var(--ui-stroke-secondary); min-width: 300px; }
+.sd-p-note { margin: 12px 0; padding: 11px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: 10px; background: var(--ui-bg-card); font-size: 13px; line-height: 1.48; color: var(--ui-text-secondary); }
 .sd-p-note b { display: block; margin-bottom: 4px; color: var(--ui-text-primary); font-weight: 600; }
 .sd-p-note span { display: block; max-width: 78ch; }
 .sd-p-note .stoa-btn { margin-top: 10px; }
 p.sd-p-note .stoa-btn { margin: 0 0 0 8px; }
 .sd-p-one { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-/* How a recruiting pipeline is paid for: one line under what the pipeline is for, and the form that changes it. */
 .sd-p-bill { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 14px; font-size: 13px; color: var(--ui-text-secondary); }
 .sd-p-bill b { color: var(--ui-text-primary); font-weight: 600; }
 .sd-p-bill .stoa-btn { align-self: center; }
@@ -3751,55 +5379,52 @@ p.sd-p-note .stoa-btn { margin: 0 0 0 8px; }
 .sd-drop-pair[data-three="1"] { grid-template-columns: minmax(0, 1.5fr) minmax(0, .8fr) minmax(0, 1fr); }
 .sd-p-seats { display: inline-flex; align-items: center; gap: 6px; }
 .sd-p-seats .stoa-select { width: auto; min-width: 54px; }
-/* Production across every pipeline: one row each, figures in the mono face, the one showing marked. */
-.sd-prod { margin: 0 0 22px; padding-bottom: 16px; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.sd-prod { margin: 0 0 22px; padding-bottom: 16px; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .sd-prod-wrap { overflow-x: auto; }
 .sd-prod-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.sd-prod-table th { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--ui-stroke-primary); font: 10.5px var(--sd-mono, var(--font-mono)); letter-spacing: .1em; text-transform: uppercase; color: var(--ui-text-tertiary); text-align: left; white-space: nowrap; }
-.sd-prod-table td { padding: 9px 10px 9px 0; border-bottom: 1px dotted var(--ui-stroke-primary); vertical-align: top; }
-.sd-prod-table [data-num="1"] { text-align: right; font-family: var(--sd-mono, var(--font-mono)); font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 0; padding-left: 14px; }
-.sd-prod-table td[data-tone="good"] { color: var(--stoa-accent-text, var(--ui-accent)); }
-.sd-prod-table td[data-tone="warn"] { color: var(--ui-orange); }
-.sd-prod-table td[data-tone="bad"] { color: var(--ui-red); }
-.sd-prod-table small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ui-text-tertiary); }
-.sd-prod-name { padding: 0; border: 0; background: none; color: var(--ui-text-primary); font: 600 13.5px var(--font-sans); text-align: left; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.sd-prod-table th { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--ui-stroke-secondary); font: 600 11px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); text-align: left; white-space: nowrap; }
+.sd-prod-table td { padding: 10px 10px 10px 0; border-bottom: 1px solid var(--ui-stroke-tertiary); vertical-align: top; }
+.sd-prod-table [data-num="1"] { text-align: right; font-family: var(--font-sans); font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 0; padding-left: 14px; }
+.sd-prod-table td[data-tone="good"] { color: var(--ui-green-text, var(--ui-green, #1B6E30)); }
+.sd-prod-table td[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
+.sd-prod-table td[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); }
+.sd-prod-table small { display: block; margin-top: 2px; font-size: 12px; color: var(--ui-text-tertiary); }
+.sd-prod-name { padding: 0; border: 0; background: none; color: var(--ui-text-primary); font: 600 13.5px var(--font-sans); text-align: left; cursor: pointer; }
+.sd-prod-name:hover:not(:disabled) { color: var(--stoa-accent-text); }
 .sd-prod-name:disabled { cursor: default; text-decoration: none; }
-.sd-prod-table tr[data-on="1"] td:first-child { box-shadow: inset 2px 0 0 var(--ui-text-primary); padding-left: 10px; }
-.sd-prod-table tfoot td { border-bottom: 0; border-top: 1px solid var(--ui-stroke-primary); font-weight: 600; }
-.sd-contract { margin: 0 0 22px; padding-bottom: 16px; border-bottom: 1px dotted var(--ui-stroke-primary); }
+.sd-prod-table tr[data-on="1"] td:first-child { box-shadow: inset 2.5px 0 0 var(--stoa-accent); padding-left: 10px; }
+.sd-prod-table tfoot td { border-bottom: 0; border-top: 1px solid var(--ui-stroke-secondary); font-weight: 600; }
+.sd-contract { margin: 0 0 22px; padding-bottom: 16px; border-bottom: 1px solid var(--ui-stroke-secondary); }
 .sd-drop-pair { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 6px; }
 .sd-p-one b { color: var(--ui-text-primary); font-weight: 600; }
 /* The page's funnel counts the whole pipeline. While the tab is narrowed to one search it is put away. */
 .sd-p[data-narrowed="1"] ~ .stoa-funnel { display: none; }
-/* The page's own row of pipelines, at its head on every other tab, is the same picker made small: it reads the
-   same way (the one showing in ink), says what it is, and steps aside on the Pipeline tab, where the big one is. */
 .stoa-page .stoa-pipes { align-items: center; }
-.stoa-page .stoa-pipes::before { content: "Pipeline"; margin-right: 4px; font: 500 10.5px var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--ui-text-tertiary); }
-.stoa-page .stoa-pipe[data-on="1"] { border-color: var(--ui-text-primary); background: var(--ui-text-primary); color: var(--background); }
+.stoa-page .stoa-pipes::before { content: "Pipeline"; margin-right: 4px; font: 600 11px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-page .stoa-pipe[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent); }
 .stoa-page:has(.sd-p) .stoa-pipes { display: none; }
 .sd-p .sd-gtm-what { margin-bottom: 16px; }
 .sd-p-tab { position: relative; }
 .sd-p-tab .sd-gtm-view small { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font: 500 13px/1 var(--font-sans); letter-spacing: 0; color: var(--ui-text-tertiary); vertical-align: 4px; }
 .sd-p-tab .sd-gtm-view[aria-selected="true"] small { color: var(--ui-text-secondary); }
 .sd-p-tab svg path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.sd-p-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; min-width: 280px; padding: 6px; border: 1px solid var(--ui-stroke-primary); border-radius: 3px; background: var(--ui-bg-elevated); box-shadow: 0 14px 34px rgb(0 0 0 / .16); }
-.sd-p-item { display: flex; align-items: baseline; justify-content: space-between; gap: 18px; width: 100%; padding: 8px 10px; border: 0; border-radius: 2px; background: none; color: var(--ui-text-primary); font: 13px var(--font-sans); text-align: left; cursor: pointer; }
+.sd-p-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; min-width: 280px; padding: 6px; border: 1px solid var(--ui-stroke-primary); border-radius: 13px; background: var(--sd-glass-strong, var(--ui-bg-elevated)); -webkit-backdrop-filter: saturate(180%) blur(22px); backdrop-filter: saturate(180%) blur(22px); box-shadow: var(--sd-shadow-sheet, 0 14px 34px rgb(0 0 0 / .16)); }
+.sd-p-item { display: flex; align-items: baseline; justify-content: space-between; gap: 18px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--ui-text-primary); font: 13px var(--font-sans); text-align: left; cursor: pointer; }
 .sd-p-item:hover { background: var(--ui-row-hover-background); }
-.sd-p-item[data-on="1"] span { font-weight: 600; }
+.sd-p-item[data-on="1"] span { font-weight: 600; color: var(--stoa-accent-text); }
 .sd-p-item[data-on="1"] span::before { content: "✓  "; }
-.sd-p-item small { font: 11px var(--font-mono); color: var(--ui-text-tertiary); white-space: nowrap; }
-.sd-p-more { margin-top: 4px; padding-top: 10px; border-top: 1px dotted var(--ui-stroke-primary); border-radius: 0; color: var(--ui-text-secondary); font: 11.5px var(--font-mono); }
+.sd-p-item small { font: 500 11.5px var(--font-sans); color: var(--ui-text-tertiary); white-space: nowrap; }
+.sd-p-more { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--ui-stroke-secondary); border-radius: 0; color: var(--ui-text-secondary); font: 500 12px var(--font-sans); }
 .stoa-btn.sd-p-add { margin: 0 0 9px auto; }
 .sd-mo-totals.sd-p-figs { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); margin-bottom: 0; }
-.sd-p-figs .sd-mo-cell b[data-tone="warn"] { color: var(--ui-orange); }
+.sd-p-figs .sd-mo-cell b[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
 .sd-p-hand { grid-column: span 2; }
 .sd-p-hand small { white-space: normal; }
-.sd-p-hand .stoa-select { display: block; max-width: 100%; height: 26px; margin-top: 5px; padding: 0 6px; font-size: 12px; }
-/* A kind with no pipeline yet says so; the funnel and board of some other pipeline have no place under it. */
+.sd-p-hand .stoa-select { display: block; max-width: 100%; height: 28px; margin-top: 5px; padding: 0 26px 0 9px; background-position: right 8px center; font-size: 12.5px; }
 .sd-p[data-none="1"] ~ * { display: none; }
 .sd-p-new { max-width: 860px; margin-bottom: 14px; }
-.sd-p-kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
-.sd-p-kind { padding: 10px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sd-p-kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+.sd-p-kind { padding: 12px 14px; border: 1px solid var(--ui-stroke-secondary); border-radius: 10px; background: var(--stoa-card-bg); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .sd-p-kind b { display: block; margin-bottom: 3px; }
 .sd-p-kind[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); }
 .sd-p-newrow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; margin-top: 10px; }
@@ -3977,9 +5602,12 @@ function inksOf(el, ink) {
 function fitted(el) {
   const ratio = window.devicePixelRatio || 1, box = el.getBoundingClientRect()
   const W = Math.round(box.width * ratio), H = Math.round(box.height * ratio)
-  if (!W || !H) return null
+  // Mid-layout a box can briefly measure far larger than it will settle at: drawing then would ask for more memory
+  // than a canvas is given. Wait for the next size instead (the ResizeObserver in useDrawn calls again).
+  if (!W || !H || W > 8192 || H > 8192 || W * H > 24e6) return null
   if (el.width !== W || el.height !== H) { el.width = W; el.height = H }
   const g = el.getContext('2d')
+  if (!g) return null
   g.clearRect(0, 0, W, H)
   return { g, W, H, ratio }
 }
@@ -4001,7 +5629,9 @@ function paint(el, piece, cells, ink) {
   }
   const pitch = Math.max(1, Math.round(ratio))                      // a cell is one CSS pixel
   const left = W - piece.w * pitch, top = H - piece.h * pitch       // it sits in the right-hand foot of its box
-  const image = g.createImageData(W, H), pixels = image.data
+  let image
+  try { image = g.createImageData(W, H) } catch { return }          // no memory for it this moment: the next resize draws it
+  const pixels = image.data
   for (let y = Math.max(0, Math.ceil(-top / pitch)); y < piece.h; y++) {
     for (let x = Math.max(0, Math.ceil(-left / pitch)); x < piece.w; x++) {
       const at = cells[y * piece.w + x] * 4
@@ -4295,6 +5925,224 @@ function NewRecord({ state, close, opened, preset }) {
       h(Btn, { kind: 'quiet', disabled: busy, onClick: close }, 'Cancel')))
 }
 
+function PinBtn({ state, kind, id, name, sub }) {
+  const pins = useValue($pins)
+  const scope = itemScope(state)
+  const pipe = (state && state.pipeline) || 'main'
+  const key = makeItemKey(scope, pipe, kind, id)
+  const pinned = pins.some(x => x.key === key)
+  return h('button', { type: 'button', className: 'stoa-pinbtn', 'data-on': pinned ? '1' : '0', 'aria-pressed': pinned,
+    title: pinned ? 'Unpin ' + name + ' from sidebar' : 'Pin ' + name + ' to sidebar',
+    'aria-label': (pinned ? 'Unpin ' : 'Pin ') + name,
+    onClick: event => { event.stopPropagation(); togglePinItem({ key, scope, pipeline: pipe, kind, id, name, sub: sub || '' }) } },
+  h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: pinned ? 'currentColor' : 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('path', { d: 'M12 3.2l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.1 6.6 20l1-6.1-4.4-4.3 6.1-.9z' })))
+}
+
+/** Universal Quick-Create Modal: create a Deal, Account/Search, Person, or Call/Note log from anywhere. */
+function CreateModal({ state, openRecord, openGroup }) {
+  const modal = useValue($createModal)
+  const activeDeal = useValue($activeDeal)
+  const [kind, setKind] = useState('deal')
+  const [busy, setBusy] = useState(false)
+  const pb = state.playbook, terms = pb.terms
+  const deals = state.deals || [], groups = state.groups || []
+  const defaultStage = pb.stages[0] ? pb.stages[0].id : ''
+  const [dv, setDv] = useState({ name: '', company: '', group: '', stage: defaultStage, value: '', owner: '', email: '', phone: '', source: '', next_step: '', next_due: '' })
+  const [av, setAv] = useState({ name: '', domain: '', client: '', note: '' })
+  const [pv, setPv] = useState({ name: '', group: '', deal: '', title: '', role: '', email: '', phone: '', linkedin: '' })
+  const [lv, setLv] = useState({ deal: '', kind: 'call', text: '' })
+
+  useEffect(() => {
+    if (!modal) return
+    const k = ['deal', 'account', 'person', 'log'].includes(modal.kind) ? modal.kind : 'deal'
+    setKind(k)
+    const activeObj = activeDeal ? deals.find(d => d.id === activeDeal.id) : null
+    const firstDealId = activeObj ? activeObj.id : (deals[0] ? deals[0].id : '')
+    const defaultGroup = activeObj ? (activeObj.group || activeObj.company || '') : ''
+    setDv({ name: '', company: defaultGroup && pb.group_is_company ? defaultGroup : '', group: defaultGroup, stage: pb.stages[0] ? pb.stages[0].id : '', value: '', owner: '', email: '', phone: '', source: '', next_step: '', next_due: '' })
+    setAv({ name: '', domain: '', client: '', note: '' })
+    setPv({ name: '', group: defaultGroup || (groups[0] ? groups[0].name : ''), deal: activeObj ? activeObj.id : '', title: '', role: '', email: '', phone: '', linkedin: '' })
+    setLv({ deal: firstDealId, kind: 'call', text: '' })
+  }, [modal])
+
+  useEffect(() => {
+    if (!modal) return undefined
+    const onEsc = event => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); $createModal.set(null) }
+    }
+    window.addEventListener('keydown', onEsc, true)
+    return () => window.removeEventListener('keydown', onEsc, true)
+  }, [Boolean(modal)])
+
+  if (!modal) return null
+  const close = () => { if (!busy) $createModal.set(null) }
+
+  const saveDeal = async () => {
+    const body = {}
+    for (const key of Object.keys(dv)) {
+      const val = String(dv[key] || '').trim()
+      if (val) body[key] = key === 'value' ? Number(val) || 0 : val
+    }
+    if (pb.group_is_company && body.group && !body.company) body.company = body.group
+    if (pb.group_is_company && body.company && !body.group) body.group = body.company
+    if (!body.name || busy) return
+    setBusy(true)
+    try {
+      const res = await rest('/deal', { method: 'POST', body })
+      refresh()
+      host.notify({ kind: res && res.exists ? 'info' : 'success', message: res && res.exists ? body.name + ' is already on the desk.' : body.name + ' added to the desk.' })
+      if (res && res.last) offerUndo(res.last)
+      $createModal.set(null)
+      if (res && res.deal && res.deal.id) openRecord(res.deal.id)
+    } catch (error) {
+      host.notifyError(error, 'Stoa could not add that')
+    }
+    setBusy(false)
+  }
+
+  const saveAccount = async () => {
+    const name = av.name.trim()
+    if (!name || busy) return
+    setBusy(true)
+    try {
+      const body = { name, new: true }
+      if (av.note.trim()) body.note = av.note.trim()
+      if (pb.group_is_company && av.domain.trim()) { body.company = name; body.domain = av.domain.trim() }
+      if (!pb.group_is_company && av.client.trim()) body.client = av.client.trim()
+      const res = await rest('/group', { method: 'POST', body })
+      refresh()
+      host.notify({ kind: 'success', message: cap(terms.group) + ' “' + res.group.name + '” is open.' })
+      $createModal.set(null)
+      openGroup(res.group.name)
+    } catch (error) {
+      host.notifyError(error, 'Stoa could not create that ' + terms.group)
+    }
+    setBusy(false)
+  }
+
+  const savePerson = async () => {
+    const name = pv.name.trim()
+    const groupName = pv.group.trim()
+    const dealId = pv.deal.trim()
+    if (!name || (!groupName && !dealId) || busy) return
+    setBusy(true)
+    try {
+      const fields = {}
+      for (const k of ['title', 'role', 'email', 'phone', 'linkedin']) {
+        if (pv[k] && pv[k].trim()) fields[k] = pv[k].trim()
+      }
+      if (dealId) {
+        await rest('/deal/' + encodeURIComponent(dealId) + '/person', { method: 'POST', body: { verb: 'add', name, ...fields } })
+        refresh()
+        host.notify({ kind: 'success', message: name + ' added to the ' + terms.deal + '.' })
+        $createModal.set(null)
+        openRecord(dealId)
+      } else {
+        const existsGroup = groups.some(g => sameName(g.name, groupName))
+        if (!existsGroup) await rest('/group', { method: 'POST', body: { name: groupName, new: true } })
+        await rest('/group/person', { method: 'POST', body: { verb: 'add', group: groupName, name, ...fields } })
+        refresh()
+        host.notify({ kind: 'success', message: name + ' added to ' + groupName + '.' })
+        $createModal.set(null)
+        openGroup(groupName)
+      }
+    } catch (error) {
+      host.notifyError(error, 'Stoa could not add that person')
+    }
+    setBusy(false)
+  }
+
+  const saveLog = async () => {
+    const dealId = lv.deal.trim(), text = lv.text.trim()
+    if (!dealId || !text || busy) return
+    setBusy(true)
+    const res = await act(dealId, { verb: 'log', kind: lv.kind, text })
+    setBusy(false)
+    if (res) {
+      $createModal.set(null)
+      openRecord(dealId)
+    }
+  }
+
+  const groupNames = uniq(groups.map(g => g.name).concat(deals.map(d => d.group)))
+  const clientNames = uniq((state.clients || []).map(c => c.name).concat(groups.map(g => g.client)))
+  const matchingDeals = pv.group.trim()
+    ? deals.filter(d => sameName(d.group, pv.group.trim()) || sameName(d.company, pv.group.trim()))
+    : deals
+  const dealChoices = matchingDeals.length ? matchingDeals : deals
+  const submitNow = kind === 'deal' ? saveDeal : kind === 'account' ? saveAccount : kind === 'person' ? savePerson : saveLog
+  const canSubmit = kind === 'deal' ? Boolean(dv.name.trim())
+    : kind === 'account' ? Boolean(av.name.trim())
+    : kind === 'person' ? Boolean(pv.name.trim() && (pv.group.trim() || pv.deal.trim()))
+    : Boolean(lv.deal && lv.text.trim())
+  const onEnter = event => {
+    if (event.nativeEvent && event.nativeEvent.isComposing) return
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canSubmit) { event.preventDefault(); submitNow() }
+    else if (event.key === 'Enter' && event.target && event.target.tagName === 'INPUT' && canSubmit) { event.preventDefault(); submitNow() }
+  }
+
+  return h('div', { className: 'stoa-cmodal-back', onMouseDown: event => { if (event.target === event.currentTarget) close() } },
+    h('div', { className: 'stoa-cmodal', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Create new', onKeyDown: onEnter },
+      h('div', { className: 'stoa-cmodal-head' },
+        h('div', { className: 'stoa-tabs', role: 'tablist', 'aria-label': 'What to create' },
+          [['deal', cap(terms.deal)], ['account', cap(terms.group)], ['person', 'Person'], ['log', 'Log note']].map(pair =>
+            h('button', { type: 'button', key: pair[0], role: 'tab', 'aria-selected': kind === pair[0], className: 'stoa-tab', 'data-on': kind === pair[0] ? '1' : '0',
+              onClick: () => setKind(pair[0]) }, pair[1]))),
+        h('button', { type: 'button', className: 'stoa-icon', style: { width: 28, height: 28 }, 'aria-label': 'Close', onClick: close }, h(Icon, { name: 'x', size: 14 }))),
+      h('div', { className: 'stoa-cmodal-body' },
+        kind === 'deal' ? h('div', { className: 'stoa-form', style: { marginTop: 0 } },
+          h(Field, { label: cap(terms.deal) + ' / primary contact name', wide: true, autoFocus: true, placeholder: pb.shape === 'deals' ? 'e.g. Sarah Jenkins or Northwind Expansion' : 'Full name', value: dv.name, onChange: e => setDv({ ...dv, name: e.target.value }) }),
+          h(Field, { label: cap(pb.group_is_company ? terms.group : terms.company), list: 'stoa-cm-groups', placeholder: 'Company or account', value: pb.group_is_company ? dv.group : dv.company,
+            onChange: e => setDv(pb.group_is_company ? { ...dv, group: e.target.value, company: e.target.value } : { ...dv, company: e.target.value }) }),
+          !pb.group_is_company ? h(Field, { label: cap(terms.group), list: 'stoa-cm-groups', value: dv.group, onChange: e => setDv({ ...dv, group: e.target.value }) }) : null,
+          h(Field, { label: 'Stage' }, h('select', { className: 'stoa-field', value: dv.stage, onChange: e => setDv({ ...dv, stage: e.target.value }) },
+            pb.stages.map(s => h('option', { key: s.id, value: s.id }, s.label)))),
+          noFees(state) ? null : h(Field, { label: cap(terms.value), type: 'number', min: 0, placeholder: '0', value: dv.value, onChange: e => setDv({ ...dv, value: e.target.value }) }),
+          h(Field, { label: cap(terms.owner), list: 'stoa-cm-owners', value: dv.owner, onChange: e => setDv({ ...dv, owner: e.target.value }) }),
+          h(Field, { label: 'Email', type: 'email', value: dv.email, onChange: e => setDv({ ...dv, email: e.target.value }) }),
+          h(Field, { label: 'Next step', wide: true, placeholder: 'First call, send deck, book demo…', value: dv.next_step, onChange: e => setDv({ ...dv, next_step: e.target.value }) }),
+          h(Field, { label: 'Due', type: 'date', value: dv.next_due, onChange: e => setDv({ ...dv, next_due: e.target.value }) })) : null,
+        kind === 'account' ? h('div', { className: 'stoa-form', style: { marginTop: 0 } },
+          h(Field, { label: cap(terms.group) + ' name', wide: true, autoFocus: true, placeholder: pb.group_is_company ? 'e.g. Acme Payments' : 'e.g. Staff Systems Engineer — Helios', value: av.name, onChange: e => setAv({ ...av, name: e.target.value }) }),
+          pb.group_is_company
+            ? h(Field, { label: 'Email domain', wide: true, placeholder: 'acmepayments.com (optional)', value: av.domain, onChange: e => setAv({ ...av, domain: e.target.value }) })
+            : h(Field, { label: 'Client', wide: true, list: 'stoa-cm-clients', placeholder: 'Who this search is for', value: av.client, onChange: e => setAv({ ...av, client: e.target.value }) }),
+          h(Field, { label: 'Notes', wide: true },
+            h('textarea', { className: 'stoa-field stoa-notes', rows: 3, placeholder: 'Key context, buying process, or requirements…', value: av.note, onChange: e => setAv({ ...av, note: e.target.value }) }))) : null,
+        kind === 'person' ? h('div', { className: 'stoa-form', style: { marginTop: 0 } },
+          h(Field, { label: 'Full name', wide: true, autoFocus: true, placeholder: 'e.g. Elena Rostova', value: pv.name, onChange: e => setPv({ ...pv, name: e.target.value }) }),
+          h(Field, { label: cap(terms.group) + ' (existing or new)', list: 'stoa-cm-groups', placeholder: 'Pick or type an ' + terms.group, value: pv.group, onChange: e => setPv({ ...pv, group: e.target.value }) }),
+          h(Field, { label: 'Attach to ' + terms.deal + ' (optional)' },
+            h('select', { className: 'stoa-field', value: pv.deal, onChange: e => setPv({ ...pv, deal: e.target.value }) },
+              h('option', { value: '' }, cap(terms.group) + '-level contact'),
+              dealChoices.map(d => h('option', { key: d.id, value: d.id }, d.name + (d.company && !sameName(d.name, d.company) ? ' · ' + d.company : ''))))),
+          h(Field, { label: 'Title', placeholder: 'e.g. VP Engineering', value: pv.title, onChange: e => setPv({ ...pv, title: e.target.value }) }),
+          h(Field, { label: 'Role', placeholder: 'e.g. Champion, CFO, Buyer', value: pv.role, onChange: e => setPv({ ...pv, role: e.target.value }) }),
+          h(Field, { label: 'Email', type: 'email', placeholder: 'elena@company.com', value: pv.email, onChange: e => setPv({ ...pv, email: e.target.value }) }),
+          h(Field, { label: 'Phone', type: 'tel', value: pv.phone, onChange: e => setPv({ ...pv, phone: e.target.value }) }),
+          h(Field, { label: 'LinkedIn', wide: true, placeholder: 'linkedin.com/in/…', value: pv.linkedin, onChange: e => setPv({ ...pv, linkedin: e.target.value }) })) : null,
+        kind === 'log' ? h('div', { className: 'stoa-form', style: { marginTop: 0 } },
+          deals.length ? [
+            h(Field, { key: 'd', label: cap(terms.deal) },
+              h('select', { className: 'stoa-field', value: lv.deal, onChange: e => setLv({ ...lv, deal: e.target.value }) },
+                deals.map(d => h('option', { key: d.id, value: d.id }, d.name + (d.company && !sameName(d.name, d.company) ? ' · ' + d.company : ''))))),
+            h(Field, { key: 'k', label: 'Type' },
+              h('select', { className: 'stoa-field', value: lv.kind, onChange: e => setLv({ ...lv, kind: e.target.value }) },
+                [['call', 'Call'], ['email', 'Email'], ['meeting', 'Meeting'], ['note', 'Note']].map(p => h('option', { key: p[0], value: p[0] }, p[1])))),
+            h(Field, { key: 't', label: 'What happened', wide: true },
+              h('textarea', { className: 'stoa-field stoa-notes', rows: 3, autoFocus: true, placeholder: LOG_PLACEHOLDER[lv.kind], value: lv.text, onChange: e => setLv({ ...lv, text: e.target.value }) }))
+          ] : h('p', { className: 'stoa-sub', style: { gridColumn: '1 / -1', margin: 0 } }, 'Add a ' + terms.deal + ' first before logging activity.')) : null,
+        h('datalist', { id: 'stoa-cm-groups' }, groupNames.map(n => h('option', { key: n, value: n }))),
+        h('datalist', { id: 'stoa-cm-owners' }, uniq(deals.map(d => d.owner)).map(n => h('option', { key: n, value: n }))),
+        h('datalist', { id: 'stoa-cm-clients' }, clientNames.map(n => h('option', { key: n, value: n }))),
+        h('div', { className: 'stoa-cmodal-foot' },
+          h(Btn, { kind: 'quiet', disabled: busy, onClick: close }, 'Cancel'),
+          h(Btn, { kind: 'primary', disabled: busy || !canSubmit, onClick: submitNow },
+            busy ? 'Saving…' : kind === 'deal' ? 'Create ' + terms.deal : kind === 'account' ? 'Create ' + terms.group : kind === 'person' ? 'Add person' : 'Log ' + lv.kind)))))
+}
+
 // -- one record: what it is, what is next, and the buttons ---------------------------------------
 function Record({ id, state: shown, sessionId, close, onCompany, onGroup }) {
   const pipe = useContext(InPipe)
@@ -4495,10 +6343,36 @@ function Review({ id }) {
 // -- narrowing what is shown ----------------------------------------------------------------------
 function Filters({ state }) {
   const f = useValue($filter)
+  const curView = useValue($view)
+  const [saving, setSaving] = useState(null)
   const open = state.deals.filter(deal => deal.status === 'open')
   const owners = [...new Set(open.map(deal => deal.owner).filter(Boolean))].sort()
   const groups = [...new Set(open.map(deal => deal.group).filter(Boolean))].sort()
   const terms = state.playbook.terms
+  const stageObj = f.stage ? state.playbook.stages.find(stage => stage.id === f.stage) : null
+  const hasFilter = Boolean(filtering(f) || f.stage)
+  const defaultName = () => [f.owner, f.group, stageObj ? stageObj.label : '', f.due ? 'Due' : '', f.quiet ? 'Quiet' : '', f.text ? f.text.trim() : ''].filter(Boolean).join(' · ') || 'Filtered view'
+  const saveView = rawName => {
+    const name = String(rawName || '').trim()
+    if (!name) return
+    const scope = itemScope(state), pipe = state.pipeline || 'main', sub = curView === 'velocity' ? 'velocity' : 'board'
+    const curList = $savedViews.get()
+    const existing = curList.find(v => v && v.scope === scope && v.pipeline === pipe && String(v.name || '').toLowerCase() === name.toLowerCase())
+    const entry = {
+      id: existing ? existing.id : ('bv:' + Date.now().toString(36)),
+      source: 'board',
+      scope,
+      pipeline: pipe,
+      sub,
+      name,
+      filter: { text: f.text || '', owner: f.owner || '', group: f.group || '', due: Boolean(f.due), quiet: Boolean(f.quiet), stage: f.stage || '' }
+    }
+    const next = existing ? curList.map(v => (v.id === existing.id ? entry : v)) : curList.concat([entry]).slice(-24)
+    $savedViews.set(next)
+    if (storage) storage.set('savedViews', next)
+    setSaving(null)
+    host.notify({ kind: 'success', message: 'Saved “' + name + '” to Views in the sidebar.' })
+  }
   return h('div', { className: 'stoa-filters' },
     h('input', { className: 'stoa-input', value: f.text, placeholder: 'Filter…', 'aria-label': 'Filter by text', onChange: event => setFilter({ text: event.target.value }) }),
     owners.length > 1 ? h('select', { className: 'stoa-select', value: f.owner, 'aria-label': 'Owner', onChange: event => setFilter({ owner: event.target.value }) },
@@ -4507,10 +6381,17 @@ function Filters({ state }) {
       [h('option', { key: '', value: '' }, 'All ' + terms.groups)].concat(groups.map(group => h('option', { key: group, value: group }, group)))) : null,
     h('button', { type: 'button', className: 'stoa-toggle', 'data-on': f.due ? '1' : '0', onClick: () => setFilter({ due: !f.due }) }, 'Due'),
     h('button', { type: 'button', className: 'stoa-toggle', 'data-on': f.quiet ? '1' : '0', onClick: () => setFilter({ quiet: !f.quiet }) }, 'Quiet'),
-    f.stage && state.playbook.stages.some(stage => stage.id === f.stage) ? h('button', { type: 'button', className: 'stoa-toggle', 'data-on': '1',
+    stageObj ? h('button', { type: 'button', className: 'stoa-toggle', 'data-on': '1',
       title: 'This stage is picked out on the board. Press to let go.', onClick: () => setFilter({ stage: '' }) },
-    state.playbook.stages.find(stage => stage.id === f.stage).label + '  ×') : null,
-    filtering(f) || f.stage ? h('button', { type: 'button', className: 'stoa-toggle', onClick: () => setFilter({ ...NO_FILTER }) }, 'Clear') : null)
+    stageObj.label + '  ×') : null,
+    hasFilter && saving === null ? h('button', { type: 'button', className: 'stoa-toggle', title: 'Save this filtered view to the sidebar', onClick: () => setSaving(defaultName()) }, '+  Save view') : null,
+    saving !== null ? h('span', { className: 'stoa-viewsave' },
+      h('input', { autoFocus: true, value: saving, placeholder: 'Name this view…', 'aria-label': 'View name', maxLength: 48,
+        onChange: event => setSaving(event.target.value),
+        onKeyDown: event => { if (event.key === 'Enter' && saving.trim()) saveView(saving); if (event.key === 'Escape') setSaving(null) } }),
+      h(Btn, { kind: 'primary', disabled: !saving.trim(), onClick: () => saveView(saving) }, 'Save'),
+      h(Btn, { kind: 'quiet', onClick: () => setSaving(null) }, 'Cancel')) : null,
+    hasFilter ? h('button', { type: 'button', className: 'stoa-toggle', onClick: () => { setSaving(null); setFilter({ ...NO_FILTER }) } }, 'Clear') : null)
 }
 
 // -- the funnel: how many reach each stage, and what share moves on ------------------------------
@@ -4519,47 +6400,339 @@ function Funnel({ state }) {
   const flow = state.flow, pb = state.playbook
   const filter = useValue($filter)
   if (!flow || !flow.total) return null
-  const steps = flow.stages.map(stage => ({ id: stage.id, label: stage.label, reached: stage.reached, here: stage.here, lost: stage.lost, value: stage.value }))
-    .concat([{ id: '', label: flow.won_label, reached: flow.won, won: true, value: flow.won_value }])
-  const W = 1000, H = 196, mid = 102, tall = 100, col = W / steps.length, block = col * 0.5
-  const height = step => Math.max(3, (tall * step.reached) / flow.total)
+  const hideFees = noFees(state)
+  const steps = flow.stages.map((stage, index) => ({
+    id: stage.id, label: stage.label, reached: stage.reached, here: stage.here, lost: stage.lost,
+    value: hideFees ? 0 : (stage.value || 0), index
+  })).concat([{ id: '', label: flow.won_label, reached: flow.won, here: flow.won, won: true, value: hideFees ? 0 : (flow.won_value || 0), index: flow.stages.length }])
   const closed = flow.won + flow.lost
+  const activeStage = filter.stage ? steps.find(step => step.id === filter.stage) : null
+  const W = 1040, H = 162, mid = 80, tall = 72, minH = 12, col = W / steps.length
+  const padX = 8, block = Math.min(78, col * 0.44)
+  const barH = step => Math.max(minH, Math.round((tall * step.reached) / Math.max(1, flow.total)))
   const links = [], groups = []
   steps.forEach((step, index) => {
-    const x = index * col, tallness = height(step), next = steps[index + 1]
-    if (next) {
-      const after = height(next), right = (index + 1) * col, centre = x + block + (col - block) / 2
-      links.push(h('polygon', { key: 'l' + index, className: 'stoa-fn-link', mask: 'url(#stoa-fn-mask)',
-        points: [x + block, mid - tallness / 2, right, mid - after / 2, right, mid + after / 2, x + block, mid + tallness / 2].join(' ') }))
-      links.push(h('rect', { key: 'q' + index, className: 'stoa-fn-pill', x: centre - 19, y: mid - 10, width: 38, height: 20, rx: 2 }))
-      links.push(h('text', { key: 'p' + index, className: 'stoa-fn-pct', x: centre, y: mid + 4, textAnchor: 'middle' },
-        step.reached ? Math.round((100 * next.reached) / step.reached) + '%' : '–'))
-    }
+    const colX = index * col, x = colX + padX, h1 = barH(step), next = steps[index + 1]
     const on = Boolean(step.id) && filter.stage === step.id
-    groups.push(h('g', { key: 'g' + index, className: 'stoa-fn-step', 'data-on': on ? '1' : '0', 'data-press': step.id ? '1' : '0',
-      'data-heat': Math.min(6, 1 + Math.round((5 * index) / Math.max(1, steps.length - 2))),
-      onClick: step.id ? () => setFilter({ stage: on ? '' : step.id }) : undefined },
-      h('title', null, step.id ? plural(step.reached, pb.terms.deal + ' has', pb.terms.deals + ' have') + ' got as far as ' + step.label + ', counting those now further on or ' + pb.won.label.toLowerCase()
-        + '. ' + step.here + ' ' + (step.here === 1 ? 'is' : 'are') + ' in it now. ' + (on ? 'Press to let go of it.' : 'Press to pick out its column on the board.') : step.label),
-      h('rect', { className: 'stoa-fn-hit', x: x - 4, y: 0, width: col - 2, height: H }),
-      h('rect', { className: step.won ? 'stoa-fn-won' : 'stoa-fn-block', mask: step.won ? undefined : 'url(#stoa-fn-mask)', x, y: mid - tallness / 2, width: block, height: tallness,
-        style: { animationDelay: index * 55 + 'ms' } }),
-      h('text', { className: 'stoa-fn-label', x, y: 11 }, step.label.toUpperCase().slice(0, Math.max(6, Math.floor(col / 7.6)))),
-      h('text', { className: 'stoa-fn-num', x, y: 31 }, String(step.reached), step.won ? null : h('tspan', { className: 'stoa-fn-unit', dx: 7 }, 'got this far')),
-      h('text', { className: 'stoa-fn-sub', x, y: mid + tall / 2 + 22 },
-        step.won ? (step.value ? money(step.value, pb.currency) : '') : step.here + ' here now' + (step.value ? ' · ' + money(step.value, pb.currency) : '')),
-      step.lost ? h('text', { className: 'stoa-fn-sub', x, y: mid + tall / 2 + 35 }, step.lost + ' lost here') : null))
+    const dim = Boolean(filter.stage) && !on
+    if (next) {
+      const h2 = barH(next), x1 = x + block - 2, x2 = (index + 1) * col + padX + 2, mx = (x1 + x2) / 2
+      const y1t = mid - h1 / 2, y1b = mid + h1 / 2, y2t = mid - h2 / 2, y2b = mid + h2 / 2
+      const pathD = 'M' + x1.toFixed(1) + ',' + y1t.toFixed(1)
+        + ' C' + mx.toFixed(1) + ',' + y1t.toFixed(1) + ' ' + mx.toFixed(1) + ',' + y2t.toFixed(1) + ' ' + x2.toFixed(1) + ',' + y2t.toFixed(1)
+        + ' L' + x2.toFixed(1) + ',' + y2b.toFixed(1)
+        + ' C' + mx.toFixed(1) + ',' + y2b.toFixed(1) + ' ' + mx.toFixed(1) + ',' + y1b.toFixed(1) + ' ' + x1.toFixed(1) + ',' + y1b.toFixed(1) + ' Z'
+      const movePct = step.reached ? Math.round((100 * next.reached) / step.reached) + '%' : '–'
+      links.push(h('path', { key: 'l' + index, className: 'stoa-fn-link', 'data-won': next.won ? '1' : '0', 'data-dim': dim ? '1' : '0', d: pathD }))
+      links.push(h('rect', { key: 'q' + index, className: 'stoa-fn-pill', x: (mx - 19).toFixed(1), y: (mid - 10).toFixed(1), width: 38, height: 20, rx: 10 }))
+      links.push(h('text', { key: 'p' + index, className: 'stoa-fn-pct', x: mx.toFixed(1), y: (mid + 3.5).toFixed(1), textAnchor: 'middle' }, movePct))
+    }
+    const pct = Math.round((100 * step.reached) / Math.max(1, flow.total))
+    const valText = !hideFees && step.value ? money(step.value, pb.currency) : ''
+    const sub1 = step.won
+      ? [valText, step.reached + ' won'].filter(Boolean).join(' · ')
+      : [valText, step.here + ' here'].filter(Boolean).join(' · ')
+    const sub2 = step.lost ? (step.lost + ' lost · ' + pct + '%') : (pct + '% of total')
+    const shortName = step.label.length > Math.max(8, Math.floor((col - 36) / 6.8))
+      ? step.label.slice(0, Math.max(7, Math.floor((col - 40) / 6.8))) + '…' : step.label
+    const toggle = step.id ? () => setFilter({ stage: on ? '' : step.id }) : undefined
+    groups.push(h('g', { key: step.id || 'won', className: 'stoa-fn-step', 'data-tone': String(Math.min(5, index)),
+      'data-on': on ? '1' : '0', 'data-dim': dim ? '1' : '0', 'data-press': step.id ? '1' : '0',
+      tabIndex: step.id ? 0 : undefined, role: step.id ? 'button' : undefined, 'aria-pressed': step.id ? on : undefined,
+      'aria-label': step.label + ': ' + step.reached + ' reached, ' + step.here + ' here now' + (valText ? ', ' + valText : ''),
+      onClick: toggle,
+      onKeyDown: toggle ? event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle() } } : undefined },
+    h('title', null, step.id
+      ? plural(step.reached, pb.terms.deal + ' has', pb.terms.deals + ' have') + ' reached ' + step.label + '. ' + step.here + ' here now.' + (step.lost ? ' ' + step.lost + ' lost here.' : '') + ' ' + (on ? 'Press to show all stages.' : 'Press to pick out its column on the board.')
+      : step.label + ': ' + step.reached + (valText ? ' · ' + valText : '')),
+    h('rect', { className: 'stoa-fn-hit', x: (colX + 1).toFixed(1), y: 1, width: Math.max(20, col - 8).toFixed(1), height: H - 2, rx: 10 }),
+    h('circle', { className: 'stoa-fn-dot', 'data-won': step.won ? '1' : '0', cx: (x + 3.5).toFixed(1), cy: 17.5, r: 3.2,
+      style: step.won ? undefined : { opacity: 0.36 + Math.min(0.64, index * 0.15) } }),
+    h('text', { className: 'stoa-fn-label', x: (x + 11).toFixed(1), y: 21 }, shortName,
+      h('tspan', { className: 'stoa-fn-num', dx: 6 }, String(step.reached))),
+    h('rect', { className: step.won ? 'stoa-fn-won' : 'stoa-fn-block', x: x.toFixed(1), y: (mid - h1 / 2).toFixed(1), width: block.toFixed(1), height: h1, rx: 6,
+      style: { animationDelay: index * 45 + 'ms' } }),
+    h('text', { className: 'stoa-fn-sub', x: x.toFixed(1), y: 136 }, sub1),
+    h('text', { className: 'stoa-fn-sub2', x: x.toFixed(1), y: 151 }, sub2)))
   })
   return h('div', { className: 'stoa-funnel' },
-    h('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'How many records reach each stage, and what share moves on' },
-      h('defs', null,       // a mask of dots: whatever is drawn through it comes out stippled
-        h('pattern', { id: 'stoa-fn-dots', width: 4, height: 4, patternUnits: 'userSpaceOnUse' }, h('rect', { width: 2.4, height: 2.4, fill: '#fff' })),
-        h('mask', { id: 'stoa-fn-mask', maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: W, height: H }, h('rect', { width: W, height: H, fill: 'url(#stoa-fn-dots)' }))),
-      links, groups),
+    h('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'Stage conversion funnel: how many records reach each stage and what share moves on' }, links, groups),
     h('div', { className: 'stoa-funnel-foot' },
-      h('span', null, h('b', null, closed ? Math.round((100 * flow.won) / closed) + '%' : '–'), ' win rate' + (closed ? ' (' + flow.won + ' of ' + closed + ' closed)' : '')),
-      h('span', null, h('b', null, Math.round((100 * flow.won) / flow.total) + '%'), ' of everything that entered has been ' + flow.won_label.toLowerCase()),
-      h('span', null, 'The large number is every ' + pb.terms.deal + ' that got as far as that stage, those now further on included; “here now” is what its column holds. Percentages are the share that reached the next stage.')))
+      h('div', { className: 'stoa-fn-flow' },
+        h('span', null, h('b', null, closed ? Math.round((100 * flow.won) / closed) + '%' : '–'), ' win rate' + (closed ? ' (' + flow.won + ' of ' + closed + ' closed)' : '')),
+        h('span', { 'aria-hidden': true }, '·'),
+        h('span', null, h('b', null, Math.round((100 * flow.won) / flow.total) + '%'), ' of entered ' + flow.won_label.toLowerCase()),
+        h('span', { 'aria-hidden': true }, '·'),
+        h('span', null, 'Click any stage to isolate its column')),
+      activeStage ? h('button', { type: 'button', className: 'stoa-fn-chip', onClick: () => setFilter({ stage: '' }) },
+        h('span', null, 'Stage: ' + activeStage.label), h('span', { 'aria-hidden': true }, '×')) : null))
+}
+
+/** Live Pipeline Ribbon on Board: proportional to what is currently in each stage (live-filtered), with
+    Value / Deals / Weighted toggle, clickable Due/Quiet pills, hover detail popover, and an optional
+    collapsible inline Conversion flow drawer. */
+function PipelineRibbon({ state, openVelocity }) {
+  const pb = state.playbook
+  const flow = state.flow
+  const filter = useValue($filter)
+  const modeRaw = useValue($ribbonMode)
+  const convOpen = useValue($ribbonConv)
+  const [hoverId, setHoverId] = useState('')
+  const hideFees = noFees(state)
+  const mode = hideFees ? 'count' : modeRaw
+  const allOpen = (state.deals || []).filter(deal => deal.status === 'open')
+  const baseFilter = { ...filter, due: false, quiet: false }
+  const scopeOpen = allOpen.filter(deal => matches(deal, baseFilter))
+  const shownOpen = allOpen.filter(deal => matches(deal, filter))
+  const wonDeals = (state.deals || []).filter(deal => deal.status === 'won' && matches(deal, baseFilter))
+  const lostDeals = (state.deals || []).filter(deal => deal.status === 'lost' && matches(deal, baseFilter))
+  const dueCount = scopeOpen.filter(deal => deal.due).length
+  const quietCount = scopeOpen.filter(deal => deal.stale && !deal.due).length
+  const staged = stageSums(shownOpen, state)
+  const oddsMap = new Map(((state.cash && state.cash.forecast && state.cash.forecast.odds) || []).map(item => [item.stage, (item.odds || 0) / 100]))
+  const flowStages = (flow && flow.stages) || []
+  const flowMap = new Map(flowStages.map((s, idx) => [s.id, { ...s, idx }]))
+  const known = new Set(pb.stages.map(s => s.id))
+  const strays = shownOpen.filter(deal => !known.has(deal.stage))
+
+  const rawStages = pb.stages.map((stage, index) => {
+    const here = shownOpen.filter(deal => deal.stage === stage.id)
+    const count = here.length
+    const value = hideFees ? 0 : (staged.get(stage.id) || 0)
+    const odds = oddsMap.has(stage.id) ? oddsMap.get(stage.id) : (index + 1) / (pb.stages.length + 1)
+    const weighted = hideFees ? 0 : Math.round(value * odds)
+    const dueHere = here.filter(deal => deal.due).length
+    const quietHere = here.filter(deal => deal.stale && !deal.due).length
+    const days = here.map(deal => (Date.now() - Date.parse(deal.stage_at || '')) / 864e5).filter(v => Number.isFinite(v) && v >= 0)
+    const avgDays = days.length ? Math.round(days.reduce((a, b) => a + b, 0) / days.length) : null
+    const fs = flowMap.get(stage.id)
+    const nextFs = fs ? (flowStages[fs.idx + 1] || (flow ? { label: flow.won_label, reached: flow.won, won: true } : null)) : null
+    const convPct = fs && fs.reached && nextFs ? Math.round((100 * nextFs.reached) / fs.reached) : null
+    const metric = mode === 'count' ? count : mode === 'weighted' ? weighted : value
+    return {
+      id: stage.id, label: stage.label, staleDays: stage.stale_days || 0, index,
+      count, value, odds, weighted, dueHere, quietHere, avgDays,
+      reached: fs ? fs.reached : 0, lostHere: fs ? (fs.lost || 0) : 0,
+      convPct, nextLabel: nextFs ? nextFs.label : '', metric
+    }
+  })
+  if (strays.length) {
+    const val = hideFees ? 0 : [...new Set(strays.map(d => d.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0)
+    rawStages.push({
+      id: '~other', label: 'Other', staleDays: 0, index: rawStages.length, other: true,
+      count: strays.length, value: val, odds: 0.25, weighted: Math.round(val * 0.25),
+      dueHere: strays.filter(d => d.due).length, quietHere: strays.filter(d => d.stale && !d.due).length,
+      avgDays: null, reached: 0, lostHere: 0, convPct: null, nextLabel: '',
+      metric: mode === 'count' ? strays.length : mode === 'weighted' ? Math.round(val * 0.25) : val
+    })
+  }
+
+  const totalMetric = rawStages.reduce((sum, s) => sum + s.metric, 0)
+  const totalInPlay = hideFees ? 0 : inPlay(shownOpen, state)
+  const totalWeighted = hideFees ? 0 : rawStages.reduce((sum, s) => sum + s.weighted, 0)
+  const totalWonVal = hideFees ? 0 : inPlay(wonDeals, state)
+  const isFiltered = filtering(filter)
+  const closedTotal = flow ? (flow.won + flow.lost) : (wonDeals.length + lostDeals.length)
+  const winRate = flow && closedTotal ? Math.round((100 * flow.won) / closedTotal)
+    : (closedTotal ? Math.round((100 * wonDeals.length) / closedTotal) : null)
+
+  // Compute cumulative midpoint % for hover popover anchoring
+  let cursor = 0
+  const stages = rawStages.map(s => {
+    const share = totalMetric > 0 ? (s.metric / totalMetric) : (1 / Math.max(1, rawStages.length))
+    const midPct = (cursor + share / 2) * 100
+    cursor += share
+    return { ...s, sharePct: totalMetric > 0 ? Math.round((100 * s.metric) / totalMetric) : 0, midPct }
+  })
+
+  const activeStageId = filter.stage && known.has(filter.stage) ? filter.stage : ''
+  const hovered = hoverId ? stages.find(s => s.id === hoverId) : null
+  const primaryText = s => mode === 'count'
+    ? String(s.count)
+    : mode === 'weighted'
+      ? (s.weighted ? money(s.weighted, pb.currency) : '—')
+      : (s.value ? money(s.value, pb.currency) : (s.count ? '—' : '0'))
+  const secondaryText = s => mode === 'count'
+    ? (!hideFees && s.value ? money(s.value, pb.currency) : '')
+    : mode === 'weighted'
+      ? Math.round(s.odds * 100) + '%'
+      : String(s.count)
+
+  // Conversion drawer data (historical throughput across stages -> won)
+  const convSteps = flow && flow.total
+    ? flowStages.map((s, idx) => ({
+      id: s.id, label: s.label, reached: s.reached, here: s.here, lost: s.lost || 0, idx
+    })).concat([{ id: '', label: flow.won_label, reached: flow.won, here: flow.won, lost: 0, won: true, idx: flowStages.length }])
+    : []
+  const convTransitions = convSteps.slice(0, -1).map((step, i) => {
+    const next = convSteps[i + 1]
+    return step.reached ? Math.round((100 * next.reached) / step.reached) : null
+  })
+  const validRates = convTransitions.filter(v => v !== null)
+  const minConvRate = validRates.length > 1 ? Math.min(...validRates) : null
+
+  const toggleStage = s => {
+    if (s.other || !s.id) return
+    setFilter({ stage: activeStageId === s.id ? '' : s.id })
+  }
+
+  return h('section', { className: 'stoa-ribbon', 'aria-label': 'Live pipeline summary' },
+    h('div', { className: 'stoa-rb-head' },
+      h('div', { className: 'stoa-rb-stats' },
+        h('span', { className: 'stoa-rb-stat' },
+          h('b', null, String(shownOpen.length)),
+          isFiltered && shownOpen.length !== allOpen.length ? ' of ' + allOpen.length + ' open' : ' open'),
+        !hideFees ? h('span', { className: 'stoa-rb-stat' },
+          h('b', null, totalInPlay ? money(totalInPlay, pb.currency) : money(0, pb.currency)), ' in play') : null,
+        !hideFees && totalWeighted > 0 ? h('span', { className: 'stoa-rb-stat stoa-rb-muted',
+          title: 'Probability-weighted value using each stage’s forecast odds' },
+          h('b', null, money(totalWeighted, pb.currency)), ' weighted') : null,
+        h('span', { className: 'stoa-rb-sep', 'aria-hidden': true }, '·'),
+        dueCount > 0 || filter.due ? h('button', { type: 'button', className: 'stoa-rb-pill', 'data-tone': 'warn',
+          'data-on': filter.due ? '1' : '0', 'aria-pressed': Boolean(filter.due),
+          title: filter.due ? 'Showing due only — click to clear' : 'Filter board to due next steps',
+          onClick: () => setFilter({ due: !filter.due }) },
+          h('i', { className: 'stoa-rb-pdot', 'aria-hidden': true }),
+          h('b', null, String(dueCount)), ' due') : null,
+        quietCount > 0 || filter.quiet ? h('button', { type: 'button', className: 'stoa-rb-pill', 'data-tone': 'bad',
+          'data-on': filter.quiet ? '1' : '0', 'aria-pressed': Boolean(filter.quiet),
+          title: filter.quiet ? 'Showing quiet only — click to clear' : 'Filter board to quiet deals',
+          onClick: () => setFilter({ quiet: !filter.quiet }) },
+          h('i', { className: 'stoa-rb-pdot', 'aria-hidden': true }),
+          h('b', null, String(quietCount)), ' quiet') : null,
+        wonDeals.length > 0 ? h('span', { className: 'stoa-rb-stat stoa-rb-won',
+          title: wonDeals.length + ' ' + pb.won.label.toLowerCase() + (lostDeals.length ? ' · ' + lostDeals.length + ' lost' : '') + (winRate !== null ? ' (' + winRate + '% win rate)' : '') },
+          h('b', null, !hideFees && totalWonVal ? money(totalWonVal, pb.currency) : String(wonDeals.length)),
+          ' ' + pb.won.label.toLowerCase()) : null),
+      h('div', { className: 'stoa-rb-ctrls' },
+        !hideFees ? h('div', { className: 'stoa-rb-seg', role: 'group', 'aria-label': 'Size ribbon by' },
+          [['value', 'Value'], ['count', 'Deals'], ['weighted', 'Weighted']].map(([id, label]) =>
+            h('button', { type: 'button', key: id, className: 'stoa-rb-segbtn', 'data-on': mode === id ? '1' : '0',
+              'aria-pressed': mode === id, onClick: () => $ribbonMode.set(id) }, label))) : null,
+        convSteps.length > 1 ? h('button', { type: 'button', className: 'stoa-rb-convbtn', 'data-on': convOpen ? '1' : '0',
+          'aria-expanded': convOpen, title: convOpen ? 'Hide stage-to-stage conversion flow' : 'Show stage-to-stage conversion flow',
+          onClick: () => $ribbonConv.set(!convOpen) },
+          h('span', null, 'Conversion'),
+          winRate !== null ? h('small', null, winRate + '%') : null,
+          h('span', { className: 'stoa-rb-caret', 'aria-hidden': true }, convOpen ? '▴' : '▾')) : null)),
+
+    h('div', { className: 'stoa-rb-barwrap' },
+      totalMetric > 0
+        ? h('div', { className: 'stoa-rb-track', role: 'group', 'aria-label': 'Live distribution across stages' },
+          stages.map(s => {
+            const on = Boolean(activeStageId && activeStageId === s.id)
+            const isHover = hoverId === s.id
+            const dim = Boolean(activeStageId && activeStageId !== s.id) || Boolean(!activeStageId && hoverId && hoverId !== s.id)
+            const empty = s.metric <= 0
+            return h('button', {
+              key: s.id, type: 'button', className: 'stoa-rb-segbar',
+              style: empty ? undefined : { flexGrow: s.metric },
+              'data-tone': String(Math.min(4, s.index)),
+              'data-empty': empty ? '1' : '0',
+              'data-zero': empty && s.count > 0 ? '1' : '0',
+              'data-on': on ? '1' : '0',
+              'data-hover': isHover ? '1' : '0',
+              'data-dim': dim ? '1' : '0',
+              'aria-pressed': s.other ? undefined : on,
+              'aria-label': s.label + ': ' + s.count + ' ' + (s.count === 1 ? pb.terms.deal : pb.terms.deals) + (!hideFees && s.value ? ', ' + money(s.value, pb.currency) : '') + ' (' + s.sharePct + '%)',
+              onClick: () => toggleStage(s),
+              onMouseEnter: () => setHoverId(s.id),
+              onMouseLeave: () => setHoverId(''),
+              onFocus: () => setHoverId(s.id),
+              onBlur: () => setHoverId('')
+            })
+          }))
+        : h('div', { className: 'stoa-rb-empty' }, 'No matching ' + pb.terms.deals + ' in active stages'),
+
+      hovered ? h('div', { className: 'stoa-rb-peek', role: 'status',
+        style: hovered.midPct >= 72
+          ? { right: 0, left: 'auto', transform: 'none' }
+          : hovered.midPct <= 24
+            ? { left: 0, transform: 'none' }
+            : { left: hovered.midPct.toFixed(1) + '%', transform: 'translateX(-50%)' } },
+        h('div', { className: 'stoa-rb-peek-top' },
+          h('span', { className: 'stoa-rb-peek-name' },
+            h('i', { className: 'stoa-rb-dot', 'data-tone': String(Math.min(4, hovered.index)), 'aria-hidden': true }),
+            hovered.label),
+          h('span', { className: 'stoa-rb-peek-share' },
+            totalMetric > 0 ? hovered.sharePct + '% of ' + (mode === 'count' ? 'open ' + pb.terms.deals : mode === 'weighted' ? 'weighted' : 'in play') : 'Empty')),
+        h('div', { className: 'stoa-rb-peek-grid' },
+          h('span', null, h('b', null, String(hovered.count)), ' ' + (hovered.count === 1 ? pb.terms.deal : pb.terms.deals)),
+          !hideFees ? h('span', null, h('b', null, money(hovered.value, pb.currency)), ' in play') : null,
+          !hideFees ? h('span', null, h('b', null, money(hovered.weighted, pb.currency)), ' wtd (' + Math.round(hovered.odds * 100) + '%)') : null),
+        h('div', { className: 'stoa-rb-peek-meta' },
+          hovered.avgDays !== null ? h('span', null, 'Avg ' + hovered.avgDays + 'd here' + (hovered.staleDays ? ' · quiet after ' + hovered.staleDays + 'd' : '')) : (hovered.staleDays ? h('span', null, 'Quiet after ' + hovered.staleDays + 'd') : null),
+          hovered.dueHere > 0 ? h('span', { className: 'stoa-rb-peek-warn' }, hovered.dueHere + ' due') : null,
+          hovered.quietHere > 0 ? h('span', { className: 'stoa-rb-peek-bad' }, hovered.quietHere + ' quiet') : null),
+        hovered.convPct !== null ? h('div', { className: 'stoa-rb-peek-conv' },
+          h('b', null, hovered.convPct + '%'), ' historically move to ' + hovered.nextLabel,
+          hovered.lostHere ? ' · ' + hovered.lostHere + ' lost here' : '') : null,
+        !hovered.other ? h('div', { className: 'stoa-rb-peek-hint' },
+          activeStageId === hovered.id ? 'Click to show all stages' : 'Click to isolate column') : null) : null),
+
+    h('div', { className: 'stoa-rb-legend' },
+      stages.map(s => {
+        const on = Boolean(activeStageId && activeStageId === s.id)
+        const isHover = hoverId === s.id
+        const dim = Boolean(activeStageId && activeStageId !== s.id)
+        return h('button', {
+          key: s.id, type: 'button', className: 'stoa-rb-item',
+          'data-on': on ? '1' : '0',
+          'data-hover': isHover ? '1' : '0',
+          'data-dim': dim ? '1' : '0',
+          'data-empty': s.count === 0 ? '1' : '0',
+          'aria-pressed': s.other ? undefined : on,
+          onClick: () => toggleStage(s),
+          onMouseEnter: () => setHoverId(s.id),
+          onMouseLeave: () => setHoverId(''),
+          onFocus: () => setHoverId(s.id),
+          onBlur: () => setHoverId('')
+        },
+        h('i', { className: 'stoa-rb-dot', 'data-tone': String(Math.min(4, s.index)), 'aria-hidden': true }),
+        h('span', { className: 'stoa-rb-iname' }, s.label),
+        h('b', { className: 'stoa-rb-ival' }, primaryText(s)),
+        secondaryText(s) ? h('small', { className: 'stoa-rb-isub' }, secondaryText(s)) : null,
+        s.quietHere > 0 ? h('i', { className: 'stoa-rb-flag', 'data-tone': 'bad', title: s.quietHere + ' quiet here', 'aria-hidden': true }) : null)
+      }),
+      activeStageId ? h('button', { type: 'button', className: 'stoa-rb-clear', onClick: () => setFilter({ stage: '' }) }, 'All stages ×') : null),
+
+    convOpen && convSteps.length > 1 ? h('div', { className: 'stoa-rb-conv' },
+      h('div', { className: 'stoa-rb-flow', role: 'group', 'aria-label': 'Historical stage-to-stage conversion flow' },
+        convSteps.map((step, i) => {
+          const on = Boolean(step.id && activeStageId === step.id)
+          const dim = Boolean(activeStageId && step.id && activeStageId !== step.id)
+          const barW = Math.max(6, Math.round((100 * step.reached) / Math.max(1, flow.total)))
+          const rate = i < convTransitions.length ? convTransitions[i] : null
+          const isDrop = rate !== null && minConvRate !== null && rate === minConvRate && rate < 75
+          return [
+            h('button', {
+              key: 'n-' + (step.id || 'won'), type: 'button', className: 'stoa-rb-fnode',
+              disabled: !step.id,
+              'data-won': step.won ? '1' : '0',
+              'data-on': on ? '1' : '0',
+              'data-dim': dim ? '1' : '0',
+              onClick: step.id ? () => setFilter({ stage: on ? '' : step.id }) : undefined
+            },
+            h('span', { className: 'stoa-rb-fnhead' },
+              h('span', { className: 'stoa-rb-fnlabel' }, step.label),
+              h('b', null, String(step.reached))),
+            h('span', { className: 'stoa-rb-fnbar', 'aria-hidden': true },
+              h('i', { style: { width: barW + '%' }, 'data-won': step.won ? '1' : '0', 'data-tone': String(Math.min(4, i)) })),
+            h('span', { className: 'stoa-rb-fnsub' },
+              step.won ? (step.reached + ' won') : (step.here + ' here' + (step.lost ? ' · ' + step.lost + ' lost' : '')))),
+            i < convSteps.length - 1 ? h('span', { key: 'a-' + i, className: 'stoa-rb-fstep', 'data-drop': isDrop ? '1' : '0',
+              title: isDrop ? 'Biggest drop-off step (' + rate + '% advance to ' + convSteps[i + 1].label + ')' : (rate !== null ? rate + '% advance to ' + convSteps[i + 1].label : '') },
+              h('span', { className: 'stoa-rb-fpct' }, rate !== null ? rate + '%' : '–'),
+              h('span', { className: 'stoa-rb-farr', 'aria-hidden': true }, '→')) : null
+          ]
+        })),
+      h('div', { className: 'stoa-rb-convfoot' },
+        h('div', { className: 'stoa-fn-flow' },
+          h('span', null, h('b', null, winRate !== null ? winRate + '%' : '–'), ' win rate' + (closedTotal ? ' (' + flow.won + ' of ' + closedTotal + ' closed)' : '')),
+          h('span', { 'aria-hidden': true }, '·'),
+          h('span', null, h('b', null, Math.round((100 * flow.won) / Math.max(1, flow.total)) + '%'), ' of entered ' + flow.won_label.toLowerCase()),
+          minConvRate !== null && minConvRate < 75 ? [h('span', { key: 'd1', 'aria-hidden': true }, '·'), h('span', { key: 'd2' }, 'Steepest drop highlighted')] : null),
+        openVelocity ? h('button', { type: 'button', className: 'stoa-rb-velbtn', onClick: openVelocity }, 'Open Velocity →') : null)) : null)
 }
 
 // -- the pane beside the conversation ------------------------------------------------------------
@@ -4669,6 +6842,7 @@ const ICON = {
   down: 'M6 9.5l6 6 6-6',
   upchev: 'M6 14.5l6-6 6 6',
   x: 'M6.5 6.5l11 11M17.5 6.5l-11 11',
+  find: 'M10.8 17.3a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5l4.7 4.7',
   back: 'M9 14.5L4 9.5l5-5M4 9.5h10.5a5.5 5.5 0 0 1 0 11H11'
 }
 const Icon = ({ name, size }) => h('svg', { width: size || 17, height: size || 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -4776,7 +6950,7 @@ function lateWords() {
   const idle = () => !document.activeElement || document.activeElement === document.body
   // The caret comes back only where nothing has been focused since it left: to nothing, or to the row whose click left
   // the box. Anything focused since (a button, a field, a frame) is where the person is, and its keys are its own.
-  const free = () => idle() || (document.activeElement === watch.from && !document.querySelector('[aria-modal="true"]') &&
+  const free = () => idle() || (document.activeElement === watch.from && !document.querySelector('[aria-modal="true"], dialog[open]') &&
     !document.activeElement.matches('input, textarea, select, [contenteditable], iframe, webview') && !document.activeElement.closest('[role="dialog"], [role="menu"], [role="listbox"]'))
   const unwatch = () => {
     if (watch.key) document.removeEventListener('keydown', watch.key, true)          // whichever box put it there
@@ -4788,7 +6962,7 @@ function lateWords() {
     const el = watch.box
     watch.until = 0
     watch.box = null
-    if (el && el.isConnected && !el.disabled && !document.querySelector('[aria-modal="true"]') && free()) el.focus()
+    if (el && el.isConnected && !el.disabled && !document.querySelector('[aria-modal="true"], dialog[open]') && free()) el.focus()
   }
   // Typing puts the caret back at once, and the key lands in the box. (An input method is not engaged until the caret
   // is back: the first key typed through one inside that moment lands as the plain letter.)
@@ -4844,13 +7018,28 @@ function Dock({ state }) {
   const talk = useValue($talk)
   const files = useValue($attached)
   const { asking } = useValue($model)
+  const curTab = useValue($tab)
+  const activeDeal = useValue($activeDeal)
   const [text, setText] = useState('')
   const [listening, setListening] = useState(false)
-  const area = useRef(null), picker = useRef(null), sheet = useRef(null), ear = useRef(null), before = useRef('')
+  const [dockFocus, setDockFocus] = useState(false)
+  const dockRef = useRef(null), area = useRef(null), picker = useRef(null), sheet = useRef(null), ear = useRef(null), before = useRef('')
   const draft = useValue($draft)
   const [late] = useState(lateWords)
   const held = useRef('')
   held.current = text
+  // Keep the dock expanded while interacting with it (including portaled model menus), collapsing cleanly on outside click.
+  useEffect(() => {
+    if (!dockFocus) return undefined
+    const onDown = event => {
+      const t = event.target
+      if (!t || (dockRef.current && dockRef.current.contains(t))) return
+      if (t.closest && t.closest('[role="menu"], [data-radix-popper-content-wrapper], .stoa-menulist')) return
+      setDockFocus(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [dockFocus])
   // Left with words still marked: they stay out of the box on the next screen, and are here when this one is back.
   useEffect(() => () => { if (late.leaving(null) && held.current) $draft.set(held.current) }, [])
   useEffect(() => {
@@ -4926,8 +7115,45 @@ function Dock({ state }) {
       setListening(false)
     }
   }
-  const hints = ['What needs me today?', 'Who has gone quiet?', 'What moved this week?']
-  return h('div', { className: 'stoa-dockzone' }, h('div', { className: 'stoa-dock' },
+  const terms = (state && state.playbook && state.playbook.terms) || { deal: 'deal', deals: 'deals' }
+  const pillarKey = curTab === 'activity' ? 'today' : curTab === 'database' ? 'pipeline' : curTab
+  const hints = activeDeal
+    ? [
+        ['Summarize ' + activeDeal.name.split(' ')[0], 'Summarize where things stand with ' + activeDeal.name + ' and what matters next.'],
+        ['Draft follow-up', 'Draft a concise follow-up for ' + activeDeal.name + ' from the record and its log.'],
+        ['Prep for call', 'Give me a 3-bullet call prep brief for ' + activeDeal.name + '.']
+      ]
+    : pillarKey === 'pipeline'
+      ? [
+          ['Stalled ' + terms.deals, 'Which open ' + terms.deals + ' look stalled or need a nudge right now?'],
+          ['What moved this week?', 'What moved this week?'],
+          ['Pipeline report', 'Pipeline report']
+        ]
+      : pillarKey === 'market'
+        ? [
+            ['Find 5 lookalikes', 'Suggest 5 strong lookalike companies for this market map and why they fit.'],
+            ['Scan buying signals', 'Check the top-fit companies on this map for recent buying signals.'],
+            ['Summarize map', 'Summarize what this market map says about where to focus next.']
+          ]
+        : pillarKey === 'cash'
+          ? [
+              ['Overdue reminders', 'List overdue invoices and offer to draft polite payment reminders.'],
+              ['Uninvoiced wins', 'Which won ' + terms.deals + ' still need to be invoiced?'],
+              ['60-day cash outlook', 'Summarize expected cash coming in over the next 60 days.']
+            ]
+          : pillarKey === 'reports'
+            ? [
+                ['Win rate by owner', 'Show me win rate and pipeline value by owner.'],
+                ['Stage bottlenecks', 'Where are ' + terms.deals + ' getting stuck or lost by stage?'],
+                ['Pipeline report', 'Pipeline report']
+              ]
+            : [
+                ['What needs me today?', 'What needs me today?'],
+                ['Who has gone quiet?', 'Who has gone quiet?'],
+                ['Morning brief', 'Morning brief']
+              ]
+  const expanded = Boolean(dockFocus || text.trim() || files.length || talk.busy || talk.open || listening)
+  return h('div', { className: 'stoa-dockzone' }, h('div', { className: 'stoa-dock', ref: dockRef, 'data-active': expanded ? '1' : '0', onFocusCapture: () => setDockFocus(true) },
     h(UndoBar),
     talk.turns.length && talk.open ? h('div', { className: 'stoa-glass stoa-sheet', ref: sheet },
       h('div', { className: 'stoa-sheethead' },
@@ -4939,22 +7165,22 @@ function Dock({ state }) {
         h('div', { className: 'stoa-youline' }, h('span', { className: 'stoa-you' }, turn.you, turn.file ? h('small', null, turn.file) : null, turn.lane === 'maps' ? h('small', null, 'Map research') : null)),
         turn.reply ? h(Words, { text: turn.reply }) : null,
         turn.note ? h('div', { className: 'stoa-sub stoa-working', style: { marginTop: 8 } }, turn.note) : null,
-        turn.error ? h('div', { style: { marginTop: 8, color: 'var(--ui-red)' } }, turn.error) : null,
+        turn.error ? h('div', { style: { marginTop: 8, color: 'var(--ui-red-text, var(--ui-red))' } }, turn.error) : null,
         turn.hint ? h('div', { className: 'stoa-turnhint', role: 'note' }, turn.hint) : null,
         turn.instant ? h('div', { className: 'stoa-turninstant' }, h('span', null, turn.instant),
           h('button', { type: 'button', className: 'stoa-linkbtn', disabled: talk.busy, title: 'Send the same question to Hermes, which reads the desk with its tools and answers in its own words',
             onClick: () => say(turn.you, null, 'desk', false, true) }, 'Ask Hermes instead')) : null)))
       : talk.turns.length ? h('div', { className: 'stoa-hints' },
         h('button', { type: 'button', className: 'stoa-hint', onClick: () => setTalk({ open: true }) }, 'Show the conversation'))
-        : !text && !files.length ? h('div', { className: 'stoa-hints' }, hints.map(hint =>
-          h('button', { type: 'button', key: hint, className: 'stoa-hint', disabled: talk.busy, onClick: () => send(hint) }, hint))) : null,
+        : !text && !files.length ? h('div', { className: 'stoa-hints', 'data-suggest': '1' }, hints.map(pair =>
+          h('button', { type: 'button', key: pair[0], className: 'stoa-hint', disabled: talk.busy, onClick: () => send(pair[1]) }, pair[0]))) : null,
     asking ? h('div', { className: 'stoa-glass stoa-ask', role: 'alertdialog', 'aria-label': 'Confirm the model' },
       h('span', { className: 'stoa-askwords' }, asking.message.replace(/^[!\s]+[A-Z ]+[!\s]+/, '')),
       h(Btn, { kind: 'primary', title: 'Leaves this conversation as it is and begins a new one on the model you picked, so nothing long is re-read. The desk keeps everything.',
         onClick: () => { const lane = asking.lane || 'desk'; keep(lane, { model: asking.pick }); setModel({ [lane]: asking.pick, asking: null }); freshTalk(lane) } }, 'Start a new conversation on it'),
       h(Btn, { onClick: () => pickModel(asking.pick, true, asking.usual, asking.lane || 'desk') }, 'Switch this conversation'),
       h(Btn, { kind: 'quiet', onClick: () => setModel({ asking: null }) }, 'Cancel')) : null,
-    h('div', { className: 'stoa-glass stoa-composer' },
+    h('div', { className: 'stoa-glass stoa-composer', 'data-expanded': expanded ? '1' : '0' },
       files.length ? h('div', { className: 'stoa-filechips' }, files.map(item => h('div', { key: item.name, className: 'stoa-filechip', title: typeof item.text === 'string' ? 'Goes in the message as text' : item.image ? 'Hermes is shown this picture with your message' : 'Handed to Hermes with your message, to read with its own tools' },
         h(Icon, { name: 'clip', size: 13 }), item.name,
         h('button', { type: 'button', className: 'stoa-icon', style: { width: 22, height: 22 }, 'aria-label': 'Remove ' + item.name, onClick: () => $attached.set($attached.get().filter(other => other !== item)) }, h(Icon, { name: 'x', size: 13 }))))) : null,
@@ -4963,14 +7189,18 @@ function Dock({ state }) {
           onClick: () => picker.current && picker.current.click() }, h(Icon, { name: 'clip' })),
         h('input', { ref: picker, type: 'file', hidden: true, multiple: true,
           onChange: async event => { const picked = [...event.target.files]; event.target.value = ''; for (const one of picked) await takeFile(one) } }),
-        h('span', { className: 'stoa-prompt', 'aria-hidden': true }, '›'),
+        activeDeal ? h('span', { className: 'stoa-dockscope', title: 'Context attached: ' + activeDeal.name + (activeDeal.company ? ' · ' + activeDeal.company : '') },
+          h('i', { 'aria-hidden': true }), h('span', null, activeDeal.name)) : h('span', { className: 'stoa-prompt', 'aria-hidden': true }, '›'),
         h('textarea', { ref: area, rows: 1, value: text, disabled: talk.busy, 'aria-label': 'Talk to the desk',
-          placeholder: listening ? 'Listening…' : 'Tell Stoa what happened, ask it anything, or drop a list on the page…',
+          placeholder: listening ? 'Listening…' : activeDeal ? 'Ask about ' + activeDeal.name + ', log a note, or draft a follow-up…' : 'Tell Stoa what happened, ask anything, or drop a CSV…',
           ...late.marks,
           onChange: event => setText(event.target.value),
           onKeyDown: event => {
             if (late.sends(event)) { event.preventDefault(); send() }
-            else if (event.key === 'Escape' && talk.open) { event.preventDefault(); setTalk({ open: false }) }
+            else if (event.key === 'Escape') {
+              if (talk.open) { event.preventDefault(); setTalk({ open: false }) }
+              else if (!text.trim()) { event.currentTarget.blur(); setDockFocus(false) }
+            }
           } }),
         Recognition ? h('button', { type: 'button', className: 'stoa-icon', 'data-on': listening ? '1' : '0', disabled: talk.busy,
           title: listening ? 'Stop dictating' : 'Dictate (your browser\'s speech recognition)', 'aria-label': listening ? 'Stop dictating' : 'Dictate', onClick: dictate },
@@ -4987,7 +7217,7 @@ function Dock({ state }) {
 
 // -- Today: what wants you, most pressing first, one move per row ---------------------------------
 const tomorrow = () => { const d = new Date(Date.now() + 864e5); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') }
-const shortDate = iso => { const d = new Date(iso + 'T12:00:00'); return isNaN(d) ? iso : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
+const shortDate = iso => { if (!iso) return ''; const s = String(iso); const d = new Date(s.includes('T') ? s : s + 'T12:00:00'); return isNaN(d) ? s : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
 const asleep = deal => Boolean(deal.snoozed_until) && deal.snoozed_until > today()
 
 /** What comes after a step is done, or the first step for a record that has none. Nothing is saved until the button. */
@@ -5061,15 +7291,18 @@ function names(list, limit = 3) {
   return all.length > 1 ? all.slice(0, -1).join(', ') + ' and ' + all[all.length - 1] : all.join('')
 }
 
-function Fold({ id, count, tone, title, help, summary, aside, children }) {
-  const open = Boolean(useValue($folds)[id])
+function Fold({ id, count, tone, title, help, hint, summary, aside, defaultOpen, children }) {
+  const folds = useValue($folds)
+  const open = id in folds ? Boolean(folds[id]) : Boolean(defaultOpen)
   return h('section', { className: 'stoa-fold', 'data-open': open ? '1' : '0' },
     h('div', { className: 'stoa-foldhead' },
       h('button', { type: 'button', className: 'stoa-foldmain', 'aria-expanded': open, title: help, onClick: () => setFold(id, !open) },
-        h('span', { className: 'stoa-foldmark', 'aria-hidden': true }, open ? '[−]' : '[+]'),
-        h('b', { className: 'stoa-foldcount', 'data-tone': tone || '' }, String(count)),
+        h('span', { className: 'stoa-foldmark', 'aria-hidden': true },
+          h('svg', { width: 10, height: 10, viewBox: '0 0 10 10', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+            h('path', { d: 'M3.5 2l3 3-3 3' }))),
         h('span', { className: 'stoa-foldtitle' }, title),
-        h('span', { className: 'stoa-foldsum stoa-clip' }, open ? '' : summary)),
+        h('b', { className: 'stoa-foldcount', 'data-tone': tone || '' }, String(count)),
+        h('span', { className: 'stoa-foldsum stoa-clip' }, open ? (hint || '') : summary)),
       open && aside ? h('span', { className: 'stoa-foldaside' }, aside) : null),
     open ? h('div', { className: 'stoa-foldbody' }, children) : null)
 }
@@ -5097,112 +7330,620 @@ const dayFacts = pb => ({
   unplanned: (deal, row) => ['In ' + (row.delivery || 'delivery').toLowerCase() + ' · nothing planned', row.days ? row.days + 'd' : 'today']
 })
 
-function Today({ state, openId, setOpenId, openClient }) {
-  const pb = state.playbook, day = state.today
-  const [form, setForm] = useState(null) // the row with its "what comes next" form open: { id, mode }
-  const [busy, setBusy] = useState('')
-  const byId = new Map(state.deals.map(deal => [deal.id, deal]))
-  const run = (id, body) => { setBusy(id); return act(id, body).then(() => setBusy('')) }
+const $pulsePeak = new Map() // key: tour/own + pipeline + date -> { approvals: n, needs: n }
+
+const QUICK_DATES = [['Tomorrow', 1], ['+3 days', 3], ['Next week', 7], ['+2 weeks', 14]]
+
+function buildTriageQueue(state) {
+  if (!state || !state.today || !state.playbook) return []
+  const day = state.today, pb = state.playbook
+  const byId = new Map((state.deals || []).map(deal => [deal.id, deal]))
   const facts = dayFacts(pb)
-  const moves = {
-    overdue: deal => [h(Btn, { key: 'done', kind: 'go', title: 'Log it as done and say what comes next', onClick: () => setForm({ id: deal.id, mode: 'done' }) }, '✓  Done'),
-      h(Btn, { key: 'draft', title: 'Hermes drafts what this step needs', onClick: () => draftFor(deal) }, 'Draft it'),
-      h(Snooze, { key: 'snooze', deal, busy: busy === deal.id, run: body => run(deal.id, body) })],
-    invoices_overdue: (deal, row) => [
-      h(Btn, { key: 'paid', kind: 'go', title: 'Everything still owed came in', onClick: () => bill(deal.id, { verb: 'pay', invoice: String(row.invoice) }) }, 'Paid'),
-      h(Btn, { key: 'remind', title: 'Hermes drafts a payment reminder', onClick: () => toChat('On the Stoa desk, ' + deal.name + ' (record ' + deal.id + ') has an invoice'
-        + (row.number ? ' #' + row.number : '') + ' with ' + exact(row.owed, pb.currency) + ' still owed, ' + row.days + ' days past due. Draft a short, polite payment reminder and show me.') }, 'Draft a reminder'),
-      h(Snooze, { key: 'snooze', deal, busy: busy === deal.id, run: body => run(deal.id, body) })],
-    to_invoice: deal => [
-      h(Btn, { key: 'bill', kind: 'go', onClick: () => { $billing.set(deal.id); setOpenId(deal.id) } }, 'Add invoice'),
-      h(Snooze, { key: 'snooze', deal, busy: busy === deal.id, run: body => run(deal.id, body) })],
-    drafts: deal => [h(Btn, { key: 'write', kind: 'go', onClick: () => toChat('Do the writing task waiting on ' + deal.name + ' on the Stoa desk (record ' + deal.id + ').') }, 'Write it now')],
-    quiet: deal => [h(Btn, { key: 'draft', kind: 'go', title: 'Hermes drafts a follow-up from the record and its log', onClick: () => draftFor(deal, true) }, 'Draft a nudge'),
-      h(Snooze, { key: 'snooze', deal, busy: busy === deal.id, run: body => run(deal.id, body) })],
-    new: deal => [h(Btn, { key: 'plan', kind: 'go', onClick: () => setForm({ id: deal.id, mode: 'plan' }) }, 'Plan the next step')],
-    unplanned: (deal, row) => [h(Btn, { key: 'plan', kind: 'go', onClick: () => setForm({ id: deal.id, mode: 'plan' }) }, 'Plan the ' + (row.delivery || 'next').toLowerCase() + ' step')],
-  }
-  moves.due_today = moves.overdue
-  const rows = (key, tone) => (day[key] || []).map(row => {
-    const deal = byId.get(row.id)
-    if (!deal) return null
-    const [sub, right] = facts[key](deal, row)
-    const open = Boolean(form) && form.id === deal.id
-    return h('div', { key: key + deal.id + ':' + (row.invoice || ''), className: 'stoa-trow', 'data-open': openId === deal.id ? '1' : '0' },
-      h('button', { type: 'button', className: 'stoa-tmain', title: 'Open the record', onClick: () => setOpenId(openId === deal.id ? '' : deal.id) },
-        h('i', { className: 'stoa-dot', 'data-tone': tone }),
-        h('span', { className: 'stoa-grow' },
-          h('span', { className: 'stoa-name stoa-clip', style: { display: 'block' } }, deal.name,
-            deal.value ? h('span', { className: 'stoa-sub', style: { fontWeight: 400 } }, '  ' + money(deal.value, pb.currency)) : null),
-          h('span', { className: 'stoa-sub stoa-clip', style: { display: 'block' } }, sub))),
-      right ? h('span', { className: 'stoa-num', 'data-tone': tone }, right) : null,
-      h('span', { className: 'stoa-tacts' }, moves[key](deal, row)),
-      open ? h(NextStep, { deal, mode: form.mode, close: () => setForm(null) }) : null)
+  const out = []
+  const rawApps = (day.approvals || []).filter(item => !item.list)
+  const order = {}
+  rawApps.forEach((item, index) => {
+    const about = item.deal || (item.intake + ':' + item.n)
+    if (!(about in order)) order[about] = index
   })
-  const counts = day.counts
-  // What a closed group says about itself: who is in it, and the one figure that matters most.
-  const brief = key => {
-    const list = day[key] || []
-    const most = Math.max(0, ...list.map(row => row.days || 0))
-    const sum = field => exact(list.reduce((total, row) => total + (row[field] || 0), 0), pb.currency)
-    const tail = key === 'overdue' && most ? 'oldest ' + most + 'd' : key === 'quiet' && most ? 'longest ' + most + 'd'
-      : key === 'invoices_overdue' ? sum('owed') + ' owed' : key === 'to_invoice' ? sum('amount') : ''
-    return [names(list.map(row => (byId.get(row.id) || {}).name)), tail].filter(Boolean).join(' · ')
+  rawApps.slice().sort((a, b) => (order[a.deal || (a.intake + ':' + a.n)] - order[b.deal || (b.intake + ':' + b.n)]))
+    .forEach(item => {
+      out.push({
+        uid: 'approval:' + item.intake + ':' + item.n,
+        kind: 'approval',
+        category: 'Waiting for your approval',
+        tone: 'good',
+        meta: [item.source, ago(item.at)].filter(Boolean).join(' · '),
+        item,
+        deal: item.deal ? (byId.get(item.deal) || null) : null
+      })
+    })
+  for (const list of TODAY_LISTS) {
+    const entries = day[list.key] || []
+    for (const row of entries) {
+      const deal = byId.get(row.id)
+      if (!deal) continue
+      const [sub, right] = facts[list.key](deal, row)
+      out.push({
+        uid: list.key + ':' + deal.id + ':' + (row.invoice || ''),
+        kind: list.key,
+        category: list.key === 'to_invoice' ? pb.won.label + ', not invoiced' : list.title,
+        tone: list.tone || '',
+        meta: right || '',
+        sub,
+        row,
+        deal
+      })
+    }
   }
-  const hour = new Date().getHours()
-  const hello = hour >= 5 && hour < 12 ? 'Good morning' : hour >= 12 && hour < 18 ? 'Good afternoon' : 'Good evening'
-  return h('div', { className: 'stoa-today' },
-    h('div', { className: 'stoa-todayhead' },
-      h('h2', { className: 'stoa-hello' }, hello + '. ' + (day.needs ? plural(day.needs, 'thing needs you', 'things need you') : 'Nothing needs you today') + '.'),
-      h('p', { className: 'stoa-sub' }, day.needs ? 'Most pressing first. Open a group to see what is in it and deal with it.'
-        : counts.coming ? 'What is coming up is on the right.' : state.deals.length ? 'No next step is due and nobody has gone quiet.' : '')),
-    h('div', { className: 'stoa-folds' },
-      h(Approvals, { state, setOpenId }),
-      (day.to_bill || []).length ? h(Fold, { id: 'to_bill', count: day.to_bill.length, tone: 'warn', title: 'To bill',
-        help: 'Months that have ended for clients billed by the month, not billed yet', summary: names(day.to_bill.map(row => row.client)) },
-      day.to_bill.map(row => h(BillMonth, { key: row.client + row.period, row, pb, showClient: true, openClient }))) : null,
-      (day.client_overdue || []).length ? h(Fold, { id: 'client_overdue', count: day.client_overdue.length, tone: 'bad', title: 'Client invoices overdue',
-        help: 'Sent to a client, not paid in full, and past the due date.',
-        summary: [names(day.client_overdue.map(row => row.client)), exact(day.client_overdue.reduce((total, row) => total + (row.owed || 0), 0), pb.currency) + ' owed'].join(' · ') },
-      day.client_overdue.map(row => h('div', { key: row.invoice, className: 'stoa-irow' },
-        h('span', { className: 'stoa-grow' },
-          h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => openClient(row.client) }, row.client),
-          h('span', { className: 'stoa-sub', style: { display: 'block' } }, [row.period ? monthLabel(row.period) : '', row.number ? '#' + row.number : '', exact(row.owed, pb.currency) + ' owed'].filter(Boolean).join(' · '))),
-        h('span', { className: 'stoa-num', 'data-tone': 'bad' }, row.days + 'd late'),
-        h('span', { className: 'stoa-tacts' }, h(Btn, { kind: 'go', onClick: () => billClient(row.client, { verb: 'pay', invoice: String(row.invoice) }) }, 'Paid'))))) : null,
-      TODAY_LISTS.map(list => (day[list.key] || []).length ? h(Fold, { key: list.key, id: list.key, count: counts[list.key], tone: list.tone,
-        title: list.key === 'to_invoice' ? pb.won.label + ', not invoiced' : list.title, help: list.help, summary: brief(list.key) },
-      rows(list.key, list.tone)) : null)))
+  return out
 }
 
-/** Beside Today while no record is open: what is coming, how the week is going, and what is put aside. */
-function Ahead({ state, setOpenId }) {
-  const day = state.today, totals = state.totals, pb = state.playbook
-  const byId = new Map(state.deals.map(deal => [deal.id, deal]))
-  const line = (row, right, extra) => {
-    const deal = byId.get(row.id)
-    return deal ? h('div', { key: row.id, className: 'stoa-aheadrow' },
-      h('button', { type: 'button', className: 'stoa-row', style: { padding: '5px 6px' }, title: 'Open the record', onClick: () => setOpenId(deal.id) },
-        h('span', { className: 'stoa-grow' },
-          h('span', { className: 'stoa-name stoa-clip', style: { display: 'block' } }, deal.name),
-          h('span', { className: 'stoa-sub stoa-clip', style: { display: 'block' } }, deal.next_step || deal.stage_label)),
-        h('span', { className: 'stoa-num' }, right)), extra || null) : null
+/** Morning Triage Focus Mode (⌘E): step through every pending decision, overdue step, and quiet deal one card at a time. */
+function TriageView({ state, inspectId, setOpenId, openCall, onExit, setTab }) {
+  const pb = state.playbook
+  const last = useValue($last)
+  const queue = buildTriageQueue(state)
+  const [cursor, setCursor] = useState(0)
+  const [cleared, setCleared] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [completing, setCompleting] = useState(false)
+  const [nextStep, setNextStep] = useState('')
+  const [nextDue, setNextDue] = useState('')
+  const [draftText, setDraftText] = useState('')
+  const stepInputRef = useRef(null)
+
+  const idx = queue.length ? Math.min(cursor, queue.length - 1) : 0
+  const current = queue[idx] || null
+  const curUid = current ? current.uid : ''
+  const isPlanOnly = Boolean(current && (current.kind === 'new' || current.kind === 'unplanned' || (current.deal && !current.deal.next_step)))
+  const baseDraft = current && current.kind === 'approval'
+    ? String(current.item.draft || current.item.reply || current.item.message || current.item.body || '').trim() : ''
+
+  useEffect(() => {
+    const active = document.activeElement
+    if (active && active.closest && active.closest('.stoa-composer')) active.blur()
+  }, [])
+
+  useEffect(() => {
+    const autoPlan = Boolean(current && (current.kind === 'new' || current.kind === 'unplanned'))
+    setCompleting(autoPlan)
+    setNextStep('')
+    setNextDue(plusDaysIso(3))
+    setDraftText(baseDraft)
+  }, [curUid])
+
+  useEffect(() => {
+    if (completing && stepInputRef.current) setTimeout(() => stepInputRef.current && stepInputRef.current.focus(), 20)
+  }, [completing, curUid])
+
+  const activeDealId = current && current.deal ? current.deal.id : ''
+  const detailQ = useQuery({
+    queryKey: ['stoa', 'deal', activeDealId],
+    queryFn: () => rest('/deal/' + encodeURIComponent(activeDealId)),
+    enabled: Boolean(activeDealId),
+    staleTime: 5000
+  })
+  const fullDeal = (detailQ.data && detailQ.data.id === activeDealId) ? detailQ.data : (current && current.deal)
+
+  const skip = delta => {
+    if (!queue.length) return
+    setCursor((idx + delta + queue.length) % queue.length)
   }
-  const coming = day.coming || [], snoozed = day.snoozed || []
-  return h('div', { className: 'stoa-box stoa-ahead' },
-    h('div', { className: 'stoa-sechead', style: { padding: 0 } }, h('span', { className: 'stoa-eyebrow' }, 'Coming up this week'), h('span', { className: 'stoa-num' }, String(coming.length))),
-    coming.length ? coming.slice(0, 8).map(row => line(row, shortDate(row.due)))
-      : h('div', { className: 'stoa-sub', style: { padding: '6px 0 2px' } }, 'No next step is dated in the next seven days.'),
-    coming.length > 8 ? h('div', { className: 'stoa-sub', style: { padding: '4px 6px 0' } }, 'and ' + (coming.length - 8) + ' more') : null,
-    h('div', { className: 'stoa-edit', style: { paddingTop: 10 } },
-      h('div', { className: 'stoa-eyebrow' }, 'The last seven days'),
-      h('div', { className: 'stoa-weekline' }, [[totals.new_week, 'new'], [totals.moves_week, totals.moves_week === 1 ? 'stage move' : 'stage moves']].map(pair =>
-        h('span', { key: pair[1] }, h('b', null, String(pair[0])), ' ' + pair[1])))),
-    snoozed.length ? h('div', { className: 'stoa-edit', style: { paddingTop: 10 } },
-      h('div', { className: 'stoa-sechead', style: { padding: 0 } }, h('span', { className: 'stoa-eyebrow', title: 'Put aside until a date: on no list until then' }, 'Snoozed'),
-        h('span', { className: 'stoa-num' }, String(snoozed.length))),
-      snoozed.slice(0, 8).map(row => line(row, 'to ' + shortDate(row.until),
-        h(Btn, { kind: 'quiet', title: 'Bring it back now', onClick: () => act(row.id, { verb: 'snooze', days: 0 }) }, 'Wake')))) : null)
+  const doApprove = async () => {
+    if (!current || current.kind !== 'approval' || busy) return
+    setBusy(true)
+    const res = await decide(current.item, 'approve')
+    if (res && baseDraft && draftText.trim()) {
+      toChat('Follow-up draft for ' + current.item.name + (current.item.deal ? ' (record ' + current.item.deal + ')' : '') + ':\n\n' + draftText.trim())
+    }
+    setBusy(false)
+    if (res) setCleared(c => c + 1)
+  }
+  const doDecline = async () => {
+    if (!current || current.kind !== 'approval' || busy) return
+    setBusy(true)
+    const res = await decide(current.item, 'decline')
+    setBusy(false)
+    if (res) setCleared(c => c + 1)
+  }
+  const doCompleteStep = async () => {
+    if (!current || !current.deal || busy) return
+    if (isPlanOnly && !nextStep.trim()) return
+    setBusy(true)
+    const res = await act(current.deal.id, { verb: isPlanOnly ? 'update' : 'done', next_step: nextStep.trim(), next_due: nextDue })
+    setBusy(false)
+    if (res) setCleared(c => c + 1)
+  }
+  const doSnooze = async days => {
+    if (!current || !current.deal || busy) return
+    setBusy(true)
+    const res = await act(current.deal.id, { verb: 'snooze', days })
+    setBusy(false)
+    if (res) setCleared(c => c + 1)
+  }
+  const doPaid = async () => {
+    if (!current || current.kind !== 'invoices_overdue' || !current.deal || busy) return
+    setBusy(true)
+    const res = await bill(current.deal.id, { verb: 'pay', invoice: String(current.row.invoice) })
+    setBusy(false)
+    if (res) setCleared(c => c + 1)
+  }
+  const doDraft = () => {
+    if (!current || !current.deal || busy) return
+    if (current.kind === 'invoices_overdue') {
+      const row = current.row
+      toChat('On the Stoa desk, ' + current.deal.name + ' (record ' + current.deal.id + ') has an invoice'
+        + (row.number ? ' #' + row.number : '') + ' with ' + exact(row.owed, pb.currency) + ' still owed, ' + row.days + ' days past due. Draft a short, polite payment reminder and show me.')
+      return
+    }
+    if (current.kind === 'drafts') {
+      toChat('Do the writing task waiting on ' + current.deal.name + ' on the Stoa desk (record ' + current.deal.id + ').')
+      return
+    }
+    draftFor(current.deal, current.kind === 'quiet')
+  }
+  const doUndo = async () => {
+    const l = $last.get()
+    if (!l || busy) return
+    setBusy(true)
+    await undo(l.deal, l.op)
+    setBusy(false)
+    setCleared(c => Math.max(0, c - 1))
+  }
+
+  useEffect(() => {
+    const onKey = event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || !deskShowing()) return
+      if (inspectId || $callMode.get()) return
+      if (document.querySelector('[aria-modal="true"], dialog[open], .stoa-stagemenu, .sd-create-menu, .sd-tour-menu')) return
+      const el = event.target
+      const inField = Boolean(el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName || '')))
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        if (completing && current && current.kind !== 'new' && current.kind !== 'unplanned') { setCompleting(false); return }
+        onExit()
+        return
+      }
+      if (inField || event.metaKey || event.ctrlKey || event.altKey) return
+      const k = String(event.key || '').toLowerCase()
+      if (k === 'j' || event.key === 'ArrowRight') { event.preventDefault(); skip(1); return }
+      if (k === 'k' || event.key === 'ArrowLeft') { event.preventDefault(); skip(-1); return }
+      if (k === 'z' && $last.get()) { event.preventDefault(); doUndo(); return }
+      if (!current) return
+      if (k === 'o' && current.deal) { event.preventDefault(); setOpenId(current.deal.id); return }
+      if (k === 'm' && current.deal && openCall) { event.preventDefault(); openCall(current.deal.id); return }
+      if (current.kind === 'approval') {
+        if (k === 'a') { event.preventDefault(); doApprove() }
+        else if (k === 'd') { event.preventDefault(); doDecline() }
+        return
+      }
+      if (k === 'c') { event.preventDefault(); setCompleting(v => !v); return }
+      if (k === 'f') { event.preventDefault(); doDraft(); return }
+      if (k === 'p' && current.kind === 'invoices_overdue') { event.preventDefault(); doPaid(); return }
+      if (k === '1') { event.preventDefault(); doSnooze(1); return }
+      if (k === '3') { event.preventDefault(); doSnooze(3); return }
+      if (k === '7') { event.preventDefault(); doSnooze(7) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const total = cleared + queue.length
+  const pct = total > 0 ? Math.round((cleared / total) * 100) : 100
+
+  return h('div', { className: 'stoa-triage', role: 'region', 'aria-label': 'Focus mode' },
+    h('div', { className: 'stoa-triage-head' },
+      h('div', { className: 'stoa-triage-stat' },
+        h('b', null, queue.length ? ('Cleared ' + cleared + ' of ' + total) : 'All clear'),
+        h('div', { className: 'stoa-triage-prog', 'aria-hidden': true }, h('i', { style: { width: pct + '%' } })),
+        queue.length ? h('span', null, queue.length + ' left') : null),
+      h('div', { className: 'stoa-triage-nav' },
+        last ? h(Btn, { kind: 'quiet', disabled: busy, onClick: doUndo }, 'Undo ', h('kbd', { className: 'stoa-kbd' }, 'Z')) : null,
+        queue.length > 1 ? h(Btn, { kind: 'quiet', disabled: busy, title: 'Previous item (K or ←)', onClick: () => skip(-1) }, '← ', h('kbd', { className: 'stoa-kbd' }, 'K')) : null,
+        queue.length ? h('span', { className: 'stoa-sub', style: { padding: '0 4px', fontVariantNumeric: 'tabular-nums' } }, (idx + 1) + ' / ' + queue.length) : null,
+        queue.length > 1 ? h(Btn, { kind: 'quiet', disabled: busy, title: 'Skip to next item (J or →)', onClick: () => skip(1) }, 'Next ', h('kbd', { className: 'stoa-kbd' }, 'J')) : null,
+        h(Btn, { onClick: onExit }, 'Exit focus ', h('kbd', { className: 'stoa-kbd' }, 'Esc')))),
+    !current
+      ? h('div', { className: 'stoa-triage-zero' },
+          h('div', { className: 'stoa-triage-zero-ico', 'aria-hidden': true }, '✓'),
+          h('h2', { style: { margin: '0 0 6px', fontSize: 21, fontWeight: 700, letterSpacing: '-.02em' } }, 'Today is clear.'),
+          h('p', { className: 'stoa-sub', style: { margin: '0 0 18px', fontSize: 13.5 } },
+            cleared ? 'You cleared ' + plural(cleared, 'item', 'items') + ' in this triage session.' : 'Every approval and due step on this pipeline has been handled.'),
+          h('div', { style: { display: 'inline-flex', gap: 8 } },
+            h(Btn, { kind: 'primary', onClick: onExit }, 'Back to Briefing'),
+            setTab ? h(Btn, { onClick: () => { onExit(); setTab('pipeline', 'board') } }, 'Open Pipeline Board →') : null))
+      : current.kind === 'approval'
+        ? (() => {
+            const item = current.item
+            const what = item.kind === 'new' ? 'New' + (item.stage ? ' at ' + item.stage : '') : cap((item.changes || []).map(changeText).join(' · '))
+            const where = [item.company !== item.name ? item.company : '', item.group !== item.company ? item.group : ''].filter(Boolean).join(' · ')
+            const evList = item.evidence || []
+            const bullets = Array.isArray(item.bullets) ? item.bullets : []
+            return h('div', { key: current.uid, className: 'stoa-triage-card' },
+              h('div', { className: 'stoa-triage-top' },
+                h('span', { className: 'stoa-triage-cat', 'data-tone': 'good' },
+                  h('i', { className: 'stoa-dot', 'data-tone': 'good', style: { marginTop: 0 } }),
+                  current.category,
+                  current.meta ? h('span', { className: 'stoa-sub', style: { textTransform: 'none', letterSpacing: 0, fontWeight: 450 } }, '· ' + current.meta) : null),
+                h('div', { className: 'stoa-triage-topacts' },
+                  current.deal ? h(Btn, { kind: 'quiet', onClick: () => setOpenId(current.deal.id) }, 'Inspect ', h('kbd', { className: 'stoa-kbd' }, 'O')) : null,
+                  current.deal && openCall ? h(Btn, { kind: 'quiet', onClick: () => openCall(current.deal.id) }, 'Call Mode ', h('kbd', { className: 'stoa-kbd' }, 'M')) : null)),
+              h('div', { className: 'stoa-triage-body' },
+                h('div', { className: 'stoa-triage-hrow' },
+                  h('h2', { className: 'stoa-triage-title' }, item.name),
+                  current.deal && current.deal.value ? h('span', { className: 'stoa-triage-val' }, money(current.deal.value, pb.currency)) : null),
+                where ? h('div', { className: 'stoa-triage-meta' }, where) : null,
+                h('div', { className: 'stoa-triage-box', 'data-tone': 'good' },
+                  h('div', { className: 'stoa-eyebrow', style: { marginBottom: 4 } }, 'Proposed update'),
+                  h('div', { className: 'stoa-triage-step' }, what),
+                  item.case ? h('div', { className: 'stoa-sub', style: { marginTop: 6, color: 'var(--ui-text-secondary)' } }, item.case) : null,
+                  evList.map((entry, eIdx) => h('div', { key: eIdx, className: 'stoa-ev-entry', style: { marginTop: 8 } },
+                    h('div', { className: 'stoa-ev-meta' }, [EVIDENCE[entry.kind] || cap(entry.kind) || 'Evidence', entry.who, entry.at].filter(Boolean).join(' · ')),
+                    (entry.text || entry.quote || entry.summary) ? h('blockquote', { className: 'stoa-ev-quote' }, entry.text || entry.quote || entry.summary) : null)),
+                  !evList.length && item.quote ? h('blockquote', { className: 'stoa-ev-quote', style: { marginTop: 8 } }, item.quote) : null,
+                  bullets.length ? h('ul', { className: 'stoa-ev-bullets', style: { marginTop: 8 } }, bullets.map((b, bIdx) => h('li', { key: bIdx }, b))) : null,
+                  baseDraft ? h('div', { className: 'stoa-ev-draftblock', style: { marginTop: 10 } },
+                    h('div', { className: 'stoa-ev-drafthead' }, h('span', null, 'Draft message')),
+                    h('textarea', { className: 'stoa-ev-draft', value: draftText, 'aria-label': 'Draft message', onChange: e => setDraftText(e.target.value) })) : null)),
+              h('div', { className: 'stoa-triage-foot' },
+                h('div', { className: 'stoa-triage-pri' },
+                  h(Btn, { kind: 'primary', disabled: busy, onClick: doApprove }, '✓  ' + (baseDraft ? 'Approve & Send ' : 'Approve '), h('kbd', { className: 'stoa-kbd' }, 'A')),
+                  h(Btn, { disabled: busy, onClick: doDecline }, 'Decline ', h('kbd', { className: 'stoa-kbd' }, 'D'))),
+                h('div', { className: 'stoa-triage-sec' },
+                  queue.length > 1 ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => skip(1) }, 'Skip for now → ', h('kbd', { className: 'stoa-kbd' }, 'J')) : null)))
+          })()
+        : (() => {
+            const deal = fullDeal || current.deal
+            const recentTouches = ((deal && deal.activity) || []).filter(e => !e.undone).slice(0, 2)
+            const peopleList = ((deal && deal.people) || []).slice(0, 3)
+            const whereParts = [deal.company && deal.company !== deal.name ? deal.company : (deal.group || ''), deal.stage_label, deal.owner].filter(Boolean)
+            return h('div', { key: current.uid, className: 'stoa-triage-card' },
+              h('div', { className: 'stoa-triage-top' },
+                h('span', { className: 'stoa-triage-cat', 'data-tone': current.tone },
+                  h('i', { className: 'stoa-dot', 'data-tone': current.tone || 'good', style: { marginTop: 0 } }),
+                  current.category,
+                  current.meta ? h('span', { className: 'stoa-sub', style: { textTransform: 'none', letterSpacing: 0, fontWeight: 500 } }, '· ' + current.meta) : null),
+                h('div', { className: 'stoa-triage-topacts' },
+                  h(Btn, { kind: 'quiet', onClick: () => setOpenId(deal.id) }, 'Inspect ', h('kbd', { className: 'stoa-kbd' }, 'O')),
+                  openCall ? h(Btn, { kind: 'quiet', onClick: () => openCall(deal.id) }, 'Call Mode ', h('kbd', { className: 'stoa-kbd' }, 'M')) : null)),
+              h('div', { className: 'stoa-triage-body' },
+                h('div', { className: 'stoa-triage-hrow' },
+                  h('h2', { className: 'stoa-triage-title' }, deal.name),
+                  deal.value ? h('span', { className: 'stoa-triage-val' }, money(deal.value, pb.currency)) : null),
+                whereParts.length ? h('div', { className: 'stoa-triage-meta' }, whereParts.join(' · ')) : null,
+                h('div', { className: 'stoa-triage-box', 'data-tone': current.tone },
+                  h('div', { className: 'stoa-eyebrow', style: { marginBottom: 4 } },
+                    current.kind === 'invoices_overdue' || current.kind === 'to_invoice' ? 'Billing action' : (deal.next_step ? 'Current next step' : 'Needs attention')),
+                  h('div', { className: 'stoa-triage-step' },
+                    current.kind === 'overdue' || current.kind === 'due_today' ? (deal.next_step || current.sub) : current.sub),
+                  (peopleList.length || recentTouches.length || deal.notes) ? h('div', { className: 'stoa-triage-ctx' },
+                    peopleList.length ? h('div', { className: 'stoa-triage-ctxrow' },
+                      h('b', null, 'People'),
+                      h('span', null, peopleList.map(p => p.name + (p.title ? ' (' + p.title + ')' : '')).join(' · '))) : null,
+                    deal.notes ? h('div', { className: 'stoa-triage-ctxrow' },
+                      h('b', null, 'Notes'),
+                      h('span', { className: 'stoa-clamp' }, deal.notes)) : null,
+                    recentTouches.map((t, tIdx) => h('div', { key: tIdx, className: 'stoa-triage-ctxrow' },
+                      h('b', null, tIdx === 0 ? 'Latest' : 'Prior'),
+                      h('span', null, (LOG_KINDS[t.kind] || cap(t.kind)) + ': ' + t.text + ' (' + ago(t.at) + ')')))) : null),
+                completing ? h('div', { className: 'stoa-triage-plan' },
+                  h('div', { className: 'stoa-eyebrow' },
+                    isPlanOnly ? 'Set the next concrete move' : '✓ Marking “' + deal.next_step + '” done — what comes next?'),
+                  h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 144px', gap: 8 } },
+                    h('input', { ref: stepInputRef, className: 'stoa-field', style: { marginTop: 0 }, value: nextStep,
+                      placeholder: isPlanOnly ? 'e.g. Send pricing options & book review call' : 'Next step (or leave empty if none yet)',
+                      'aria-label': 'Next step', onChange: e => setNextStep(e.target.value),
+                      onKeyDown: e => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); doCompleteStep() }
+                        if (e.key === 'Escape' && !isPlanOnly) { e.preventDefault(); e.stopPropagation(); setCompleting(false) }
+                      } }),
+                    h('input', { className: 'stoa-field', style: { marginTop: 0 }, type: 'date', min: today(), value: nextDue,
+                      'aria-label': 'Due date', onChange: e => setNextDue(e.target.value) })),
+                  h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+                    h('div', { className: 'stoa-qdates' },
+                      QUICK_DATES.map(([lbl, d]) => {
+                        const iso = plusDaysIso(d)
+                        return h('button', { type: 'button', key: lbl, className: 'stoa-qdate', 'data-on': nextDue === iso ? '1' : '0',
+                          onClick: () => setNextDue(iso) }, lbl)
+                      })),
+                    h('div', { style: { display: 'inline-flex', gap: 6 } },
+                      !isPlanOnly ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => setCompleting(false) }, 'Cancel') : null,
+                      h(Btn, { kind: 'primary', disabled: busy || (isPlanOnly && !nextStep.trim()), onClick: doCompleteStep },
+                        isPlanOnly ? 'Save step ↵' : 'Mark done & next ↵')))) : null),
+              h('div', { className: 'stoa-triage-foot' },
+                h('div', { className: 'stoa-triage-pri' },
+                  current.kind === 'invoices_overdue'
+                    ? h(Btn, { kind: 'primary', disabled: busy, onClick: doPaid }, '✓  Mark Paid ', h('kbd', { className: 'stoa-kbd' }, 'P'))
+                    : current.kind === 'to_invoice'
+                      ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => { $billing.set(deal.id); setOpenId(deal.id) } }, '+  Add invoice')
+                      : !completing
+                        ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => setCompleting(true) },
+                            (isPlanOnly ? '+  Plan step ' : '✓  Complete '), h('kbd', { className: 'stoa-kbd' }, 'C'))
+                        : null,
+                  h(Btn, { kind: 'go', disabled: busy, onClick: doDraft },
+                    '✦  ' + (current.kind === 'quiet' ? 'Draft nudge ' : current.kind === 'invoices_overdue' ? 'Draft reminder ' : 'Draft follow-up '),
+                    h('kbd', { className: 'stoa-kbd' }, 'F'))),
+                h('div', { className: 'stoa-triage-sec' },
+                  current.kind !== 'drafts' ? [
+                    h(Btn, { key: 's1', kind: 'quiet', disabled: busy, title: 'Snooze until tomorrow (1)', onClick: () => doSnooze(1) }, '1d ', h('kbd', { className: 'stoa-kbd' }, '1')),
+                    h(Btn, { key: 's3', kind: 'quiet', disabled: busy, title: 'Snooze 3 days (3)', onClick: () => doSnooze(3) }, '3d ', h('kbd', { className: 'stoa-kbd' }, '3')),
+                    h(Btn, { key: 's7', kind: 'quiet', disabled: busy, title: 'Snooze 1 week (7)', onClick: () => doSnooze(7) }, '1w ', h('kbd', { className: 'stoa-kbd' }, '7'))
+                  ] : null,
+                  queue.length > 1 ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => skip(1) }, 'Skip → ', h('kbd', { className: 'stoa-kbd' }, 'J')) : null)))
+          })())
+}
+
+// -- a calm Today: one sentence, three quiet numbers, and the work grouped by what it asks of you ------------
+const NUM_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve']
+const countWords = (n, one, many) => (n < NUM_WORDS.length ? NUM_WORDS[n] : String(n)) + ' ' + (n === 1 ? one : many)
+const joinWords = parts => (parts.length <= 1 ? parts.join('') : parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1])
+function greetingNow() {
+  const hour = new Date().getHours()
+  return hour >= 5 && hour < 12 ? 'Good morning' : hour >= 12 && hour < 17 ? 'Good afternoon' : 'Good evening'
+}
+function longDate(iso) {
+  const d = iso ? new Date(iso + 'T12:00:00') : new Date()
+  return isNaN(d) ? '' : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+}
+/** A date as a person says it, from today: Today, Tomorrow, Friday, or Dec 12. */
+function calmDay(iso) {
+  if (!iso) return 'Later'
+  const then = Date.parse(iso + 'T12:00:00'), now = Date.parse(today() + 'T12:00:00')
+  if (!then || !now) return shortDate(iso)
+  const days = Math.round((then - now) / 864e5)
+  if (days < 0) return 'Earlier'
+  if (days === 0) return 'Today'
+  if (days === 1) return 'Tomorrow'
+  if (days < 7) return new Date(then).toLocaleDateString(undefined, { weekday: 'long' })
+  return shortDate(iso)
+}
+
+/** A row that is on its way out: it fades and slides a little before the desk takes it away. */
+function useLeave() {
+  const [leaving, setLeaving] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  const leave = fn => {
+    setLeaving(true)
+    return new Promise(resolve => setTimeout(resolve, 220))
+      .then(() => Promise.resolve(fn()))
+      .then(result => { if (alive.current && !result) setLeaving(false); return result })
+      .catch(() => { if (alive.current) setLeaving(false); return null })
+  }
+  return [leaving, leave]
+}
+
+/** One thing on Today, quiet at rest: who, the one line that matters, and a small tag. Its moves appear on hover or focus. */
+function CalmRow({ deal, pb, tone, tag, sub, open, onOpen, acts, form }) {
+  const [leaving, leave] = useLeave()
+  return h('div', { className: 'stoa-crow', 'data-open': open ? '1' : '0', 'data-leaving': leaving ? '1' : '0', 'data-form': form ? '1' : '0' },
+    h('button', { type: 'button', className: 'stoa-crow-main', title: 'Open ' + deal.name, onClick: onOpen },
+      h('i', { className: 'stoa-crow-dot', 'data-tone': tone || '', 'aria-hidden': true }),
+      h('span', { className: 'stoa-crow-text' },
+        h('span', { className: 'stoa-crow-name' }, h('span', { className: 'stoa-clip' }, deal.name),
+          deal.value ? h('span', { className: 'stoa-crow-val' }, money(deal.value, pb.currency)) : null),
+        sub ? h('span', { className: 'stoa-crow-sub' }, sub) : null)),
+    h('span', { className: 'stoa-crow-side' },
+      tag ? h('span', { className: 'stoa-crow-tag', 'data-tone': tone || '' }, tag) : null,
+      h('span', { className: 'stoa-crow-acts' }, acts(leave))),
+    form || null)
+}
+
+/** The colonnade, drawn in a few lines: shown when Today has nothing left to ask. */
+function ColonnadeMark() {
+  return h('svg', { className: 'stoa-calm-mark', width: 64, height: 52, viewBox: '0 0 64 52', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('path', { d: 'M6 15 L32 4 L58 15 Z' }),
+    h('path', { d: 'M8 19 H56' }),
+    h('path', { d: 'M13 23 V43 M23 23 V43 M32 23 V43 M41 23 V43 M51 23 V43' }),
+    h('path', { d: 'M6 47 H58' }))
+}
+
+// What each kind of row says: its tag (on the right, at rest) and its one line (under the name).
+const CALM_TAGS = (pb) => ({
+  overdue: (deal, row) => [row.days + 'd overdue', deal.next_step || deal.stage_label],
+  due_today: deal => ['due today', deal.next_step || deal.stage_label],
+  drafts: deal => ['draft waiting', deal.stage_label],
+  invoices_overdue: (deal, row) => [exact(row.owed, pb.currency) + ' · ' + row.days + 'd late', 'Invoice' + (row.number ? ' #' + row.number : '')],
+  to_invoice: (deal, row) => [exact(row.amount, pb.currency) + ' to bill', pb.won.label + (row.days ? ' ' + row.days + 'd ago' : ' today')],
+  quiet: (deal, row) => ['quiet ' + row.days + 'd', deal.stage_label + ' · nudge after ' + row.expected + 'd'],
+  new: deal => ['new', [deal.company, 'added ' + ago(deal.created_at)].filter(Boolean).join(' · ')],
+  unplanned: (deal, row) => ['no plan yet', 'In ' + (row.delivery || 'delivery').toLowerCase() + ' · nothing planned']
+})
+
+const TODAY_BUCKETS = [
+  { id: 'do', title: 'Follow up', hint: 'Next steps that are due', lists: ['overdue', 'due_today', 'drafts'] },
+  { id: 'money', title: 'Money', hint: 'Invoices to chase and wins to bill', lists: ['invoices_overdue', 'to_invoice'] },
+  { id: 'checkin', title: 'Check in', hint: 'Quiet records, and new ones with no plan', lists: ['quiet', 'new', 'unplanned'] }
+]
+
+function Today({ state, openId, setOpenId, openClient, setTab, cashShown }) {
+  const pb = state.playbook, day = state.today, totals = state.totals || {}
+  const goTab = setTab || (name => $tab.set(name))
+  const [form, setForm] = useState(null) // the row with its "what comes next" form open: { id, mode }
+  const [busy, setBusy] = useState('')
+  const [openProp, setOpenProp] = useState('')
+  const byId = new Map(state.deals.map(deal => [deal.id, deal]))
+  const listMeta = new Map(TODAY_LISTS.map(list => [list.key, list]))
+  const tags = CALM_TAGS(pb)
+  const run = (id, body) => { setBusy(id); return act(id, body).then(result => { setBusy(''); return result }) }
+  const snooze = (deal, leave) => h(Snooze, { key: 'snooze', deal, busy: busy === deal.id, run: body => leave(() => run(deal.id, body)) })
+  const moves = {
+    overdue: (deal, row, leave) => [
+      h(Btn, { key: 'done', kind: 'go', title: 'Log it as done and say what comes next', onClick: () => setForm({ id: deal.id, mode: 'done' }) }, '✓  Done'),
+      h(Btn, { key: 'draft', kind: 'quiet', title: 'Hermes drafts what this step needs', onClick: () => draftFor(deal) }, 'Draft it'),
+      snooze(deal, leave)],
+    invoices_overdue: (deal, row, leave) => [
+      h(Btn, { key: 'paid', kind: 'go', title: 'Everything still owed came in', onClick: () => leave(() => bill(deal.id, { verb: 'pay', invoice: String(row.invoice) })) }, 'Paid'),
+      h(Btn, { key: 'remind', kind: 'quiet', title: 'Hermes drafts a payment reminder', onClick: () => toChat('On the Stoa desk, ' + deal.name + ' (record ' + deal.id + ') has an invoice'
+        + (row.number ? ' #' + row.number : '') + ' with ' + exact(row.owed, pb.currency) + ' still owed, ' + row.days + ' days past due. Draft a short, polite payment reminder and show me.') }, 'Draft reminder'),
+      snooze(deal, leave)],
+    to_invoice: (deal, row, leave) => [
+      h(Btn, { key: 'bill', kind: 'go', onClick: () => { $billing.set(deal.id); setOpenId(deal.id) } }, 'Add invoice'),
+      snooze(deal, leave)],
+    drafts: deal => [h(Btn, { key: 'write', kind: 'go', onClick: () => toChat('Do the writing task waiting on ' + deal.name + ' on the Stoa desk (record ' + deal.id + ').') }, 'Write it now')],
+    quiet: (deal, row, leave) => [
+      h(Btn, { key: 'draft', kind: 'go', title: 'Hermes drafts a follow-up from the record and its log', onClick: () => draftFor(deal, true) }, 'Draft a nudge'),
+      snooze(deal, leave)],
+    new: deal => [h(Btn, { key: 'plan', kind: 'go', onClick: () => setForm({ id: deal.id, mode: 'plan' }) }, 'Plan next step')],
+    unplanned: (deal, row) => [h(Btn, { key: 'plan', kind: 'go', onClick: () => setForm({ id: deal.id, mode: 'plan' }) }, 'Plan the ' + (row.delivery || 'next').toLowerCase() + ' step')]
+  }
+  moves.due_today = moves.overdue
+
+  // Decide: suggestions waiting for a yes. A record with one is shown there, once, with what else it owes.
+  const approvalsRaw = day.approvals || []
+  const approvalDeals = new Set(approvalsRaw.filter(item => !item.list && item.deal).map(item => item.deal))
+  const alsoFor = new Map()
+  for (const row of (day.overdue || [])) if (approvalDeals.has(row.id) && !alsoFor.has(row.id)) alsoFor.set(row.id, 'also ' + row.days + 'd overdue')
+  for (const row of (day.due_today || [])) if (approvalDeals.has(row.id) && !alsoFor.has(row.id)) alsoFor.set(row.id, 'also due today')
+  // The other groups, each record once, in the order that matters most.
+  const seen = new Set(approvalDeals)
+  const buckets = TODAY_BUCKETS.map(bucket => {
+    const items = []
+    for (const key of bucket.lists) {
+      for (const row of (day[key] || [])) {
+        const deal = byId.get(row.id)
+        if (!deal) continue
+        if (bucket.id !== 'money') { if (seen.has(deal.id)) continue; seen.add(deal.id) }
+        const [tag, sub] = tags[key](deal, row)
+        items.push({ key, row, deal, tag, sub, tone: (listMeta.get(key) || {}).tone || '' })
+      }
+    }
+    const extra = bucket.id === 'money' ? (day.to_bill || []).length + (day.client_overdue || []).length : 0
+    return { ...bucket, items, count: items.length + extra }
+  })
+  const bucketBy = Object.fromEntries(buckets.map(bucket => [bucket.id, bucket]))
+  const decideN = approvalsRaw.length
+  const doN = bucketBy.do.count, moneyN = bucketBy.money.count, checkN = bucketBy.checkin.count
+  const total = decideN + doN + moneyN + checkN
+  // What a person has got through today: once every decision is made, the line says so.
+  const peakKey = (state.tour ? 'tour:' : 'own:') + (state.pipeline || 'main') + ':' + (day.date || today())
+  const prevPeak = $pulsePeak.get(peakKey) || { approvals: 0, needs: 0 }
+  const peak = { approvals: Math.max(prevPeak.approvals || 0, decideN), needs: Math.max(prevPeak.needs || 0, total) }
+  $pulsePeak.set(peakKey, peak)
+  const parts = []
+  if (decideN) parts.push(countWords(decideN, 'decision', 'decisions'))
+  if (doN) parts.push(countWords(doN, 'follow-up', 'follow-ups'))
+  if (moneyN) parts.push(countWords(moneyN, 'invoice to sort', 'invoices to sort'))
+  if (checkN) parts.push(countWords(checkN, 'check-in', 'check-ins'))
+  const minutes = Math.max(5, Math.ceil((decideN * 1 + doN * 2 + moneyN * 2 + checkN * 1.5) / 5) * 5)
+  const firstUp = decideN ? 'the decisions' : doN ? 'the follow-ups' : moneyN ? 'the money' : 'the check-ins'
+  const subLine = [peak.approvals > 0 && !decideN ? 'Decisions done.' : '', 'About ' + minutes + ' minutes.', 'Start with ' + firstUp + '.'].filter(Boolean).join(' ')
+
+  // Three quiet numbers: how the pipeline stands, what is owed, and how the week has gone.
+  const openCount = totals.open ?? state.deals.filter(d => d.status === 'open').length
+  const quietCount = (day.quiet || []).length
+  const strip = (state.cash && state.cash.strip) || {}
+  const overdueAmt = (strip.overdue && strip.overdue.value) || 0
+  const toBillAmt = (strip.to_bill && strip.to_bill.value) || 0
+  const collectedAmt = (strip.collected_month && strip.collected_month.value) || 0
+  const cashTone = overdueAmt > 0 ? 'bad' : toBillAmt > 0 ? 'warn' : 'good'
+  const openGroup = id => {
+    setFold(id, true)
+    setTimeout(() => { const el = document.getElementById('stoa-today-' + id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, 30)
+  }
+  const stats = h('div', { className: 'stoa-calm-stats', role: 'group', 'aria-label': 'At a glance' },
+    h('button', { type: 'button', className: 'stoa-calm-stat', title: quietCount ? 'See who has gone quiet' : 'Open the pipeline', onClick: () => (quietCount ? openGroup('checkin') : goTab('pipeline')) },
+      h('i', { 'data-tone': quietCount ? 'warn' : 'good', 'aria-hidden': true }),
+      h('b', null, String(Math.max(0, openCount - quietCount))), ' on track',
+      quietCount ? h('span', { className: 'stoa-calm-statsub' }, ' · ' + quietCount + ' quiet') : null),
+    cashShown ? h('button', { type: 'button', className: 'stoa-calm-stat', title: 'Open Cash', onClick: () => goTab('cash') },
+      h('i', { 'data-tone': cashTone, 'aria-hidden': true }),
+      overdueAmt > 0 ? [h('b', { key: 'v' }, exact(overdueAmt, pb.currency)), ' overdue']
+        : toBillAmt > 0 ? [h('b', { key: 'v' }, exact(toBillAmt, pb.currency)), ' to bill']
+          : [h('b', { key: 'v' }, exact(collectedAmt, pb.currency) || moneyOrZero(0, pb.currency)), ' collected this month']) : null,
+    h('button', { type: 'button', className: 'stoa-calm-stat', title: 'Open the pipeline', onClick: () => goTab('pipeline') },
+      h('b', null, String(totals.new_week || 0)), ' new',
+      h('span', { className: 'stoa-calm-statsub' }, ' · '), h('b', null, String(totals.moves_week || 0)), (totals.moves_week === 1 ? ' move' : ' moves') + ' this week'))
+
+  if (!total) {
+    const coming = day.coming || []
+    const next = coming[0] ? byId.get(coming[0].id) : null
+    return h('div', { className: 'stoa-today stoa-calm' },
+      h('div', { className: 'stoa-calm-clear' },
+        h(ColonnadeMark),
+        h('h2', null, state.deals.length ? 'You’re clear for today.' : 'A quiet desk.'),
+        h('p', null, !state.deals.length ? 'Add a ' + pb.terms.deal + ' or tell Stoa about one below, and Today fills in as the work arrives.'
+          : coming.length && next ? cap(countWords(coming.length, 'thing', 'things')) + ' coming up this week — ' + next.name + ' ' + calmDay(coming[0].due).toLowerCase() + '.'
+            : 'Nothing is due and nobody has gone quiet. Enjoy the calm.')),
+      state.deals.length ? stats : null)
+  }
+
+  const rowFor = item => {
+    const open = Boolean(form) && form.id === item.deal.id
+    return h(CalmRow, { key: item.key + ':' + item.deal.id + ':' + (item.row.invoice || ''), deal: item.deal, pb, tone: item.tone, tag: item.tag, sub: item.sub,
+      open: openId === item.deal.id || open, onOpen: () => setOpenId(openId === item.deal.id ? '' : item.deal.id),
+      acts: leave => moves[item.key](item.deal, item.row, leave),
+      form: open ? h(NextStep, { deal: item.deal, mode: form.mode, close: () => setForm(null) }) : null })
+  }
+  const summaryOf = bucket => {
+    const most = Math.max(0, ...bucket.items.filter(item => item.key === 'overdue').map(item => item.row.days || 0))
+    const owed = bucket.items.filter(item => item.key === 'invoices_overdue').reduce((sum, item) => sum + (item.row.owed || 0), 0)
+      + (day.client_overdue || []).reduce((sum, row) => sum + (row.owed || 0), 0)
+    const who = names(bucket.items.map(item => item.deal.name).concat((day.to_bill || []).map(row => row.client)))
+    const tail = bucket.id === 'do' && most ? 'oldest ' + most + 'd' : bucket.id === 'money' && owed ? exact(owed, pb.currency) + ' owed' : ''
+    return [who, tail].filter(Boolean).join(' · ')
+  }
+  const toneOf = bucket => (bucket.items.some(item => item.tone === 'bad') || (bucket.id === 'money' && (day.client_overdue || []).length) ? 'bad'
+    : bucket.items.some(item => item.tone === 'warn') || (bucket.id === 'money' && (day.to_bill || []).length) ? 'warn' : '')
+  const firstOpen = decideN ? 'approvals' : (buckets.find(bucket => bucket.count) || {}).id
+  return h('div', { className: 'stoa-today stoa-calm' },
+    h('div', { className: 'stoa-calm-intro' },
+      h('h2', { className: 'stoa-calm-lede' }, cap(joinWords(parts)) + '.'),
+      h('p', { className: 'stoa-calm-sub' }, subLine)),
+    stats,
+    h('div', { className: 'stoa-folds stoa-calm-groups' },
+      h(Approvals, { state, setOpenId, openKey: openProp, setOpenKey: setOpenProp, alsoFor, defaultOpen: firstOpen === 'approvals' }),
+      buckets.filter(bucket => bucket.count).map(bucket => h('div', { key: bucket.id, id: 'stoa-today-' + bucket.id },
+        h(Fold, { id: bucket.id, count: bucket.count, tone: toneOf(bucket), title: bucket.title, help: bucket.hint, hint: bucket.hint,
+          summary: summaryOf(bucket), defaultOpen: firstOpen === bucket.id },
+        bucket.items.map(rowFor),
+        bucket.id === 'money' ? (day.to_bill || []).map(row => h(BillMonth, { key: 'tb:' + row.client + row.period, row, pb, showClient: true, openClient })) : null,
+        bucket.id === 'money' ? (day.client_overdue || []).map(row => h('div', { key: 'co:' + row.invoice, className: 'stoa-irow' },
+          h('span', { className: 'stoa-grow' },
+            h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => openClient(row.client) }, row.client),
+            h('span', { className: 'stoa-sub', style: { display: 'block' } }, [row.period ? monthLabel(row.period) : '', row.number ? '#' + row.number : '', exact(row.owed, pb.currency) + ' owed'].filter(Boolean).join(' · '))),
+          h('span', { className: 'stoa-num', 'data-tone': 'bad' }, row.days + 'd late'),
+          h('span', { className: 'stoa-tacts' }, h(Btn, { kind: 'go', onClick: () => billClient(row.client, { verb: 'pay', invoice: String(row.invoice) }) }, 'Paid')))) : null)))))
+}
+
+/** Beside Today: what is coming, a day at a time, and what was put aside. */
+function Ahead({ state, setOpenId }) {
+  const day = state.today
+  const [all, setAll] = useState(false)
+  const [asleepOpen, setAsleepOpen] = useState(false)
+  const byId = new Map(state.deals.map(deal => [deal.id, deal]))
+  const coming = (day.coming || []).filter(row => byId.has(row.id))
+  const snoozed = (day.snoozed || []).filter(row => byId.has(row.id))
+  const shown = all ? coming : coming.slice(0, 5)
+  const groups = []
+  for (const row of shown) {
+    const label = calmDay(row.due)
+    const last = groups[groups.length - 1]
+    if (last && last.label === label) last.rows.push(row)
+    else groups.push({ label, rows: [row] })
+  }
+  const line = (row, extra) => {
+    const deal = byId.get(row.id)
+    return h('div', { key: row.id, className: 'stoa-side-row' },
+      h('button', { type: 'button', className: 'stoa-side-item', title: 'Open ' + deal.name, onClick: () => setOpenId(deal.id) },
+        h('span', { className: 'stoa-side-name stoa-clip' }, deal.name),
+        h('span', { className: 'stoa-side-sub stoa-clip' }, deal.next_step || deal.stage_label)),
+      extra || null)
+  }
+  return h('aside', { className: 'stoa-box stoa-ahead', 'aria-label': 'Coming up' },
+    h('div', { className: 'stoa-side-head' }, h('span', null, 'Coming up'), h('small', null, 'Next seven days')),
+    groups.length ? groups.map(group => h('div', { key: group.label, className: 'stoa-side-day' },
+      h('div', { className: 'stoa-side-daylbl' }, group.label),
+      group.rows.map(row => line(row))))
+      : h('p', { className: 'stoa-side-empty' }, 'Nothing is dated in the next seven days.'),
+    coming.length > 5 ? h('button', { type: 'button', className: 'stoa-side-more', onClick: () => setAll(!all) }, all ? 'Show less' : 'See all ' + coming.length) : null,
+    snoozed.length ? h('div', { className: 'stoa-side-asleep' },
+      h('button', { type: 'button', className: 'stoa-side-toggle', 'aria-expanded': asleepOpen, onClick: () => setAsleepOpen(!asleepOpen) },
+        h('span', { className: 'stoa-side-chev', 'data-open': asleepOpen ? '1' : '0', 'aria-hidden': true }, '›'),
+        'Snoozed', h('small', null, String(snoozed.length))),
+      asleepOpen ? snoozed.slice(0, 8).map(row => line(row,
+        h(Btn, { kind: 'quiet', title: 'Bring it back now (snoozed to ' + shortDate(row.until) + ')', onClick: () => act(row.id, { verb: 'snooze', days: 0 }) }, 'Wake'))) : null) : null)
 }
 
 // -- the way in: a desk nobody has set up yet --------------------------------------------------------
@@ -5288,7 +8029,14 @@ function SetupFlow() {
   }, [flow, Boolean(data)])
   useEffect(() => {
     if (!flow) return undefined
-    const key = event => { if (event.key === 'Escape') close() }
+    const key = event => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape' && !document.querySelector('.sd-pal, .sd-preview, dialog[open]')) {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      }
+    }
     document.addEventListener('keydown', key)
     return () => document.removeEventListener('keydown', key)
   }, [flow, busy])
@@ -5647,7 +8395,7 @@ function NotesSources({ setup }) {
         !looked ? h('div', { className: 'stoa-btns', style: { margin: 0 } }, h(Btn, { onClick: () => setLooked(true) }, 'See what is waiting'))
           : !waiting ? h('p', { className: 'stoa-sub', style: { margin: 0 } }, preview.error ? 'The notes could not be listed: ' + why(preview.error) : 'Looking…')
             : h('div', null,
-              (waiting.problems || []).map(problem => h('p', { key: problem, style: { margin: '0 0 6px', color: 'var(--ui-red)' } }, problem)),
+              (waiting.problems || []).map(problem => h('p', { key: problem, style: { margin: '0 0 6px', color: 'var(--ui-red-text, var(--ui-red))' } }, problem)),
               waiting.notes.length ? [
                 h('p', { key: 'sum', style: { margin: '0 0 6px' } }, plural(waiting.waiting, 'note', 'notes') + ' waiting, ' + (waiting.matched === waiting.notes.length && waiting.waiting === waiting.notes.length ? 'each' : waiting.matched) + ' matched to a record'
                   + (waiting.waiting > waiting.notes.length ? ' among the newest ' + waiting.notes.length : '') + '.'),
@@ -5891,6 +8639,18 @@ function Setup({ state, go }) {
 // -- what Hermes proposes: one decision each, with what it rests on -------------------------------
 const EVIDENCE = { email: 'Email', call: 'Call', slack: 'Slack', meeting: 'Meeting', note: 'Note', calendar: 'Calendar' }
 
+function evidenceSvg(kind) {
+  const k = String(kind || '').toLowerCase()
+  if (k === 'email') return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('rect', { x: 2, y: 3.5, width: 12, height: 9, rx: 1.5 }), h('path', { d: 'M2.5 4.2l5.5 4.3 5.5-4.3' }))
+  if (k === 'call') return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('path', { d: 'M3.5 2.5h2.6l1.2 3.1-1.6 1.2a8.2 8.2 0 0 0 3.5 3.5l1.2-1.6 3.1 1.2v2.6a1.4 1.4 0 0 1-1.5 1.4C6.2 13.5 2.5 9.8 2.1 4A1.4 1.4 0 0 1 3.5 2.5z' }))
+  if (k === 'calendar' || k === 'meeting') return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('rect', { x: 2.5, y: 3.5, width: 11, height: 10, rx: 1.5 }), h('path', { d: 'M5.5 2v2.5M10.5 2v2.5M2.5 6.5h11' }))
+  return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('rect', { x: 3, y: 2.5, width: 10, height: 11, rx: 1.5 }), h('path', { d: 'M5.5 6h5M5.5 8.5h5M5.5 11h3' }))
+}
+
 async function decide(item, verb) {
   try {
     const result = await rest('/intake/' + encodeURIComponent(item.intake) + '/row', { method: 'POST', body: { n: item.n, verb } })
@@ -5904,24 +8664,73 @@ async function decide(item, verb) {
   }
 }
 
-function Proposal({ item, busy, run, open, follow }) {
+function Proposal({ item, busy, run, open, follow, expanded, onToggle, dealRecord, also }) {
   const what = item.kind === 'new' ? 'New' + (item.stage ? ' at ' + item.stage : '') : cap(item.changes.map(changeText).join(' · '))
   const where = [item.company !== item.name ? item.company : '', item.group !== item.company ? item.group : ''].filter(Boolean).join(' · ')
-  return h('div', { className: 'stoa-proposal', 'data-follow': follow ? '1' : '0' },
-    h('div', { className: 'stoa-prophead' },
-      follow ? h('span', { className: 'stoa-sub' }, 'Also for ' + item.name)
-        : item.deal ? h('button', { type: 'button', className: 'stoa-proplink stoa-name', title: 'Open the record', onClick: open }, item.name) : h('span', { className: 'stoa-name' }, item.name),
-      h('span', { className: 'stoa-sub stoa-clip stoa-grow' }, follow ? '' : where),
-      h('span', { className: 'stoa-sub', style: { flex: 'none' } }, item.source + ' · ' + ago(item.at))),
-    h('div', { className: 'stoa-propchange' }, what),
-    item.case ? h('div', { className: 'stoa-sub', style: { marginTop: 2 } }, item.case) : null,
-    (item.evidence || []).map((entry, index) => h('blockquote', { key: index, className: 'stoa-evidence' },
-      h('small', { className: 'stoa-eyebrow' }, [EVIDENCE[entry.kind] || cap(entry.kind) || 'Evidence', entry.at, entry.who].filter(Boolean).join(' · ')),
-      entry.text ? h('span', null, entry.text) : null)),
-    (item.warnings || []).map((warning, index) => h('div', { key: 'w' + index, className: 'stoa-sub' }, warning)),
-    h('div', { className: 'stoa-btns', style: { marginTop: 10 } },
-      h(Btn, { kind: 'go', disabled: busy, onClick: () => run('approve') }, 'Approve'),
-      h(Btn, { kind: 'quiet', disabled: busy, title: 'Leave the desk as it is. Hermes will not propose this again.', onClick: () => run('decline') }, 'Decline')))
+  const evList = item.evidence || []
+  const bullets = Array.isArray(item.bullets) ? item.bullets : []
+  const baseDraft = String(item.draft || item.reply || item.message || item.body || '').trim()
+  const [draftText, setDraftText] = useState(baseDraft)
+  const [leaving, leave] = useLeave()
+  useEffect(() => { setDraftText(baseDraft) }, [baseDraft, item.intake, item.n])
+  const hasDraft = baseDraft.length > 0
+  const draftEdited = hasDraft && draftText.trim() !== baseDraft
+  const hasDetails = Boolean(evList.length || hasDraft || item.case || item.quote || bullets.length || (item.warnings || []).length)
+  const firstKind = evList[0] && evList[0].kind
+  const recipient = (dealRecord && dealRecord.email) || (evList[0] && evList[0].who) || item.name
+  const approveRow = () => leave(async () => {
+    const result = await run('approve')
+    if (result && hasDraft && draftText.trim()) {
+      toChat('Follow-up draft for ' + item.name + (item.deal ? ' (record ' + item.deal + ')' : '') + ':\n\n' + draftText.trim())
+    }
+    return result
+  })
+  const declineRow = () => leave(() => run('decline'))
+  const toggle = () => { if (onToggle) onToggle() }
+  return h('div', { className: 'stoa-propitem', 'data-follow': follow ? '1' : '0', 'data-open': expanded ? '1' : '0', 'data-leaving': leaving ? '1' : '0' },
+    h('div', { className: 'stoa-proprow' },
+      h('button', { type: 'button', className: 'stoa-propcheck', disabled: busy || leaving, title: 'Approve' + (hasDraft ? ' and send' : ''), 'aria-label': 'Approve ' + item.name, onClick: approveRow },
+        h('svg', { width: 11, height: 11, viewBox: '0 0 12 12', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('path', { d: 'M2.5 6.2l2.3 2.3 4.7-4.8' }))),
+      h('div', { className: 'stoa-propbody', onClick: event => { if (event.target && event.target.closest && event.target.closest('button, a, input, textarea, select')) return; toggle() } },
+        h('div', { className: 'stoa-prophead' },
+          follow ? h('span', { className: 'stoa-sub' }, 'Also for ' + item.name)
+            : item.deal ? h('button', { type: 'button', className: 'stoa-proplink stoa-name', title: 'Open the record',
+                onClick: event => { event.stopPropagation(); open() } }, item.name)
+            : h('span', { className: 'stoa-name' }, item.name),
+          !follow && where ? h('span', { className: 'stoa-sub stoa-clip' }, where) : null,
+          also ? h('span', { className: 'stoa-proptag' }, also) : null),
+        h('div', { className: 'stoa-propchange', role: 'button', tabIndex: 0, 'aria-expanded': Boolean(expanded), title: expanded ? undefined : what,
+          onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle() } } }, what)),
+      h('div', { className: 'stoa-propside' },
+        h('span', { className: 'stoa-proptime', title: item.source }, ago(item.at)),
+        h('div', { className: 'stoa-propacts' },
+          h('button', { type: 'button', className: 'stoa-ev-btn', 'aria-expanded': Boolean(expanded), onClick: toggle },
+            hasDetails ? 'Why' : 'Details',
+            h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+              h('path', { d: 'M3 4.5l3 3 3-3' }))),
+          h(Btn, { kind: 'quiet', disabled: busy || leaving, title: 'Leave the desk as it is. Hermes will not propose this again.', onClick: declineRow }, 'Decline'),
+          !(expanded && hasDraft) ? h(Btn, { kind: 'go', disabled: busy || leaving, onClick: approveRow }, hasDraft ? 'Approve & send' : 'Approve') : null))),
+    expanded ? h('div', { className: 'stoa-ev-drawer' },
+      h('div', { className: 'stoa-ev-head' },
+        h('span', { className: 'stoa-ev-src' }, evidenceSvg(firstKind), h('span', null, item.source || EVIDENCE[firstKind] || 'Evidence')),
+        h('span', { className: 'stoa-sub' }, ago(item.at))),
+      item.case ? h('div', { className: 'stoa-ev-case' }, item.case) : null,
+      evList.map((entry, index) => h('div', { key: index, className: 'stoa-ev-entry' },
+        h('div', { className: 'stoa-ev-meta' }, [EVIDENCE[entry.kind] || cap(entry.kind) || 'Evidence', entry.who, entry.at].filter(Boolean).join(' · ')),
+        (entry.text || entry.quote || entry.summary) ? h('blockquote', { className: 'stoa-ev-quote' }, entry.text || entry.quote || entry.summary) : null)),
+      !evList.length && item.quote ? h('blockquote', { className: 'stoa-ev-quote' }, item.quote) : null,
+      bullets.length ? h('ul', { className: 'stoa-ev-bullets' }, bullets.map((bullet, index) => h('li', { key: index }, bullet))) : null,
+      (item.warnings || []).map((warning, index) => h('div', { key: 'w' + index, className: 'stoa-sub', style: { marginTop: 6 } }, warning)),
+      hasDraft ? h('div', { className: 'stoa-ev-draftblock' },
+        h('div', { className: 'stoa-ev-drafthead' },
+          h('span', null, 'Draft for ' + recipient),
+          draftEdited ? h(Btn, { kind: 'quiet', onClick: () => setDraftText(baseDraft) }, 'Reset draft') : null),
+        h('textarea', { className: 'stoa-ev-draft', value: draftText, 'aria-label': 'Draft message', onChange: event => setDraftText(event.target.value) })) : null,
+      (item.deal || hasDraft) ? h('div', { className: 'stoa-ev-foot' },
+        h('div', { className: 'stoa-ev-footleft' },
+          item.deal ? h('button', { type: 'button', className: 'stoa-linkbtn', onClick: open }, 'Open record ›') : null),
+        hasDraft ? h(Btn, { kind: 'primary', disabled: busy || leaving, onClick: approveRow }, 'Approve & send') : null) : null) : null)
 }
 
 /** What sort of change a proposal is, by the heaviest thing it would do. */
@@ -5937,10 +8746,14 @@ function kindOf(item) {
 }
 
 /** The top of Today: everything waiting on a yes or a no. Nothing here has been written. */
-function Approvals({ state, setOpenId }) {
+function Approvals({ state, setOpenId, openKey, setOpenKey, sectionRef, alsoFor, defaultOpen = true }) {
   const items = (state.today && state.today.approvals) || []
   const [busy, setBusy] = useState('')
+  const [localOpen, setLocalOpen] = useState('')
+  const activeKey = setOpenKey ? openKey : localOpen
+  const setActiveKey = setOpenKey || setLocalOpen
   if (!items.length) return null
+  const byId = new Map((state.deals || []).map(deal => [deal.id, deal]))
   const key = item => item.intake + ':' + item.n
   // Suggestions about one record sit together, in the order the first of them arrived.
   const order = {}
@@ -5948,7 +8761,7 @@ function Approvals({ state, setOpenId }) {
   const sorted = items.map((item, index) => ({ item, index, at: order[item.list ? 'list:' + item.intake : item.deal || key(item)] }))
     .sort((a, b) => a.at - b.at || a.index - b.index).map(entry => entry.item)
   const proposals = sorted.filter(item => !item.list)
-  const run = (item, verb) => { setBusy(key(item)); return decide(item, verb).then(() => setBusy('')) }
+  const run = (item, verb) => { setBusy(key(item)); return decide(item, verb).then(res => { setBusy(''); return res }) }
   const many = async (which, label) => {
     setBusy(label)
     try {
@@ -5961,17 +8774,22 @@ function Approvals({ state, setOpenId }) {
     setBusy('')
   }
   const kinds = KINDS.map(kind => ({ id: kind[0], one: kind[1], several: kind[2], items: proposals.filter(item => kindOf(item) === kind[0]) })).filter(kind => kind.items.length > 1)
-  return h(Fold, { id: 'approvals', count: items.length, tone: 'good', title: 'Waiting for your approval',
-    help: 'Changes Hermes suggests and lists you were sent. Nothing is written until you approve it.',
-    summary: names(sorted.map(item => (item.list ? 'a list you were sent' : item.name))),
-    aside: proposals.length > 1 ? h(Btn, { disabled: Boolean(busy), onClick: () => many(proposals, 'all') }, 'Approve all ' + proposals.length) : null },
-    kinds.length && kinds[0].items.length < proposals.length ? h('div', { className: 'stoa-kinds' }, kinds.map(kind =>
-      h(Btn, { key: kind.id, disabled: Boolean(busy), title: 'Approve every waiting ' + kind.one + ' at once. Each can still be taken back by itself.',
-        onClick: () => many(kind.items, kind.id) }, 'Approve ' + kind.items.length + ' ' + kind.several))) : null,
-    sorted.map((item, index) => item.list
-      ? h('div', { key: item.intake, style: { marginBottom: 10 } }, h(Review, { id: item.intake }))
-      : h(Proposal, { key: key(item), item, follow: index > 0 && !sorted[index - 1].list && Boolean(item.deal) && sorted[index - 1].deal === item.deal,
-        busy: busy === 'all' || busy === kindOf(item) || busy === key(item), run: verb => run(item, verb), open: () => setOpenId(item.deal) })))
+  return h('div', { ref: sectionRef, id: 'stoa-today-approvals' },
+    h(Fold, { id: 'approvals', defaultOpen, count: items.length, tone: 'good', title: 'Decide',
+      help: 'Changes Hermes suggests and lists you were sent. Nothing is written until you approve it.',
+      hint: 'Nothing changes until you approve',
+      summary: names(sorted.map(item => (item.list ? 'a list you were sent' : item.name))),
+      aside: proposals.length > 1 ? h(Btn, { kind: 'quiet', disabled: Boolean(busy), onClick: () => many(proposals, 'all') }, 'Approve all') : null },
+      kinds.length && kinds[0].items.length < proposals.length ? h('div', { className: 'stoa-kinds' }, kinds.map(kind =>
+        h(Btn, { key: kind.id, disabled: Boolean(busy), title: 'Approve every waiting ' + kind.one + ' at once. Each can still be taken back by itself.',
+          onClick: () => many(kind.items, kind.id) }, 'Approve ' + kind.items.length + ' ' + kind.several))) : null,
+      h('div', { className: 'stoa-proplist' }, sorted.map((item, index) => item.list
+        ? h('div', { key: item.intake, style: { marginBottom: 10 } }, h(Review, { id: item.intake }))
+        : h(Proposal, { key: key(item), item, follow: index > 0 && !sorted[index - 1].list && Boolean(item.deal) && sorted[index - 1].deal === item.deal,
+          busy: busy === 'all' || busy === kindOf(item) || busy === key(item), run: verb => run(item, verb), open: () => setOpenId(item.deal),
+          expanded: activeKey === key(item), onToggle: () => setActiveKey(activeKey === key(item) ? '' : key(item)),
+          dealRecord: item.deal ? byId.get(item.deal) : null,
+          also: alsoFor && item.deal && (index === 0 || sorted[index - 1].deal !== item.deal) ? alsoFor.get(item.deal) : '' })))))
 }
 
 // -- taking a change back ----------------------------------------------------------------------------
@@ -5985,10 +8803,36 @@ function UndoBar() {
 }
 
 // -- the other people on a record ---------------------------------------------------------------------
+function RoleBadge({ role, onClick, title }) {
+  const info = roleInfo(role)
+  if (!info) return null
+  const Tag = onClick ? 'button' : 'span'
+  return h(Tag, {
+    type: onClick ? 'button' : undefined,
+    className: 'stoa-rolebadge',
+    'data-role': info.kind,
+    title: title || undefined,
+    onClick
+  }, h('i', { 'aria-hidden': true }), h('span', null, String(role).trim()))
+}
+
+function RolePresets({ value, onPick }) {
+  const cur = String(value || '').trim().toLowerCase()
+  return h('div', { className: 'stoa-rolepicks', role: 'group', 'aria-label': 'Buying committee roles' },
+    ROLE_PRESETS.map(preset => h('button', {
+      type: 'button',
+      key: preset,
+      className: 'stoa-rolepick',
+      'data-on': cur === preset.toLowerCase() ? '1' : '0',
+      onClick: () => onPick(cur === preset.toLowerCase() ? '' : preset)
+    }, preset)))
+}
+
 function People({ deal, term, title, whole }) {
   const pipe = useContext(InPipe)
   const blank = { name: '', email: '', title: '', role: '', phone: '' }
   const [adding, setAdding] = useState(false)
+  const [editRoleId, setEditRoleId] = useState(null)
   const [v, setV] = useState(blank)
   const [busy, setBusy] = useState(false)
   const set = key => event => setV({ ...v, [key]: event.target.value })
@@ -6008,29 +8852,59 @@ function People({ deal, term, title, whole }) {
       setAdding(false)
     })
   }
+  const setPersonRole = (person, nextRole) => {
+    setEditRoleId(null)
+    if (String(person.role || '').trim() === String(nextRole || '').trim()) return
+    send({ verb: 'update', person: String(person.id), role: nextRole })
+  }
   const enter = event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) add() }
   const people = deal.people || []
+  const covered = new Set(people.map(p => (roleInfo(p.role) || {}).kind).filter(k => k && k !== 'other'))
+  const lateStage = deal.status === 'open' && (deal.position || 0) >= 1
+  const needsBuyerWarn = deal.status === 'open' && (deal.position || 0) >= 3 && !covered.has('buyer')
+  const singleThreaded = whole && lateStage && people.length === 0
   return h('div', { className: 'stoa-log' },
     h('div', { className: 'stoa-sechead', style: { padding: 0, alignItems: 'center' } },
       h('small', { className: 'stoa-eyebrow', title: 'Email, calls and messages from these people are filed on this record too' }, title || 'Also on this ' + term),
       h(Btn, { kind: 'quiet', onClick: () => setAdding(!adding) }, adding ? 'Close' : '+  Person')),
-    people.map(person => h('div', { key: person.id, className: 'stoa-person' },
-      h('span', { className: 'stoa-grow' },
-        h('span', { className: 'stoa-name' }, person.name),
-        person.role || person.title ? h('span', { className: 'stoa-sub' }, '  ' + [person.role, person.title].filter(Boolean).join(' · ')) : null,
-        person.email || person.phone || person.linkedin || person.also_on ? h('span', { className: 'stoa-sub', style: { display: 'block', overflowWrap: 'anywhere' } },
-          [person.email, person.phone, person.linkedin, person.also_on ? 'also on ' + plural(person.also_on, 'other record', 'other records') : ''].filter(Boolean).join(' · ')) : null),
-      h('button', { type: 'button', className: 'stoa-icon', style: { width: 24, height: 24 }, disabled: busy, title: 'Take ' + person.name + ' off this record',
-        'aria-label': 'Remove ' + person.name, onClick: () => send({ verb: 'remove', person: String(person.id) }) }, h(Icon, { name: 'x', size: 12 })))),
-    !people.length && !adding ? h('div', { className: 'stoa-sub' }, whole ? 'Nobody yet. Add the people on this ' + term + ' (the buyer, their boss, finance), and what they send is filed here too.'
+    whole && (singleThreaded || people.length > 0) && !adding ? h('div', { className: 'stoa-committee', 'data-warn': singleThreaded || needsBuyerWarn ? '1' : '0' },
+      singleThreaded
+        ? [
+            h('span', { key: 'st' }, 'Single-threaded · only primary contact in ' + (deal.stage_label || 'stage')),
+            h('button', { key: 'btn', type: 'button', className: 'stoa-proplink', style: { fontWeight: 600 }, onClick: () => setAdding(true) }, '+ Map stakeholder')
+          ]
+        : [
+            h('span', { key: 'cnt', className: 'stoa-committee-roles' },
+              h('b', { style: { fontWeight: 600, color: 'var(--ui-text-primary)' } }, plural(people.length, 'stakeholder', 'stakeholders')),
+              covered.has('buyer') ? h('span', null, '· Economic Buyer ✓') : (needsBuyerWarn ? h('span', null, '· No Economic Buyer yet') : null),
+              covered.has('champion') ? h('span', null, '· Champion ✓') : null,
+              covered.has('evaluator') ? h('span', null, '· Evaluator ✓') : null)
+          ]) : null,
+    people.map(person => h('div', { key: person.id },
+      h('div', { className: 'stoa-person' },
+        h('span', { className: 'stoa-grow' },
+          h('span', { style: { display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 } },
+            h('span', { className: 'stoa-name' }, person.name),
+            person.role
+              ? h(RoleBadge, { role: person.role, title: 'Click to change buying committee role', onClick: () => setEditRoleId(editRoleId === person.id ? null : person.id) })
+              : h('button', { type: 'button', className: 'stoa-proplink stoa-sub', style: { fontSize: 11 }, onClick: () => setEditRoleId(editRoleId === person.id ? null : person.id) }, '+ role'),
+            person.title ? h('span', { className: 'stoa-sub' }, person.title) : null),
+          person.email || person.phone || person.linkedin || person.also_on ? h('span', { className: 'stoa-sub', style: { display: 'block', overflowWrap: 'anywhere', marginTop: 2 } },
+            [person.email, person.phone, person.linkedin, person.also_on ? 'also on ' + plural(person.also_on, 'other record', 'other records') : ''].filter(Boolean).join(' · ')) : null),
+        h('button', { type: 'button', className: 'stoa-icon', style: { width: 24, height: 24 }, disabled: busy, title: 'Take ' + person.name + ' off this record',
+          'aria-label': 'Remove ' + person.name, onClick: () => send({ verb: 'remove', person: String(person.id) }) }, h(Icon, { name: 'x', size: 12 }))),
+      editRoleId === person.id ? h('div', { style: { paddingBottom: 8 } },
+        h(RolePresets, { value: person.role, onPick: nextRole => setPersonRole(person, nextRole) })) : null)),
+    !people.length && !adding && !singleThreaded ? h('div', { className: 'stoa-sub' }, whole ? 'Nobody yet. Add the people on this ' + term + ' (the buyer, their boss, finance), and what they send is filed here too.'
       : 'Nobody else yet. Add the people around this ' + term + ' (a hiring manager, an assistant, finance), and what they send is filed here too.') : null,
     adding ? h('div', null,
       h('div', { className: 'stoa-form', style: { marginTop: 8 } },
         h(Field, { label: 'Name', autoFocus: true, value: v.name, onChange: set('name'), onKeyDown: enter }),
-        h(Field, { label: 'Role here', value: v.role, placeholder: 'Decision maker, finance…', onChange: set('role'), onKeyDown: enter }),
+        h(Field, { label: 'Role here', value: v.role, placeholder: 'Economic buyer, champion…', onChange: set('role'), onKeyDown: enter }),
         h(Field, { label: 'Title', value: v.title, onChange: set('title'), onKeyDown: enter }),
         h(Field, { label: 'Email', type: 'email', value: v.email, onChange: set('email'), onKeyDown: enter }),
         h(Field, { label: 'Phone', type: 'tel', value: v.phone, onChange: set('phone'), onKeyDown: enter })),
+      whole ? h(RolePresets, { value: v.role, onPick: role => setV({ ...v, role }) }) : null,
       h('div', { className: 'stoa-btns', style: { marginTop: 8 } }, h(Btn, { kind: 'primary', disabled: busy || !v.name.trim(), onClick: add }, 'Add'))) : null)
 }
 
@@ -6041,14 +8915,14 @@ function Companies({ state, current, openCompany }) {
   const text = filter.text.toLowerCase()
   const rows = (state.companies || []).filter(row => !text || row.name.toLowerCase().includes(text))
   if (!rows.length) return h('p', { className: 'stoa-sub' }, text ? 'No company matches “' + filter.text + '”.' : 'No company is named on any record yet.')
-  return h('div', { className: 'stoa-companies' },
+  return h('div', { className: 'stoa-tablewrap' }, h('div', { className: 'stoa-companies' },
     h('div', { className: 'stoa-crow stoa-chead' }, ['Company', 'Open', pb.won.label, 'People', 'Last touch'].map(label => h('span', { key: label, className: 'stoa-eyebrow' }, label))),
     rows.map(row => h('button', { type: 'button', key: row.key, className: 'stoa-crow', 'data-open': current && current.toLowerCase() === row.name.toLowerCase() ? '1' : '0', onClick: () => openCompany(row.name) },
       h('span', { className: 'stoa-name stoa-clip' }, row.name),
       h('span', { className: 'stoa-num' }, row.open ? row.open + (row.open_value ? ' · ' + money(row.open_value, pb.currency) : '') : '—'),
       h('span', { className: 'stoa-num' }, row.won ? row.won + (row.won_value ? ' · ' + money(row.won_value, pb.currency) : '') : '—'),
       h('span', { className: 'stoa-num' }, String(row.people)),
-      h('span', { className: 'stoa-num' }, ago(row.last_touch) || '—'))))
+      h('span', { className: 'stoa-num' }, ago(row.last_touch) || '—')))))
 }
 
 // -- a group: a search, an account, a client. Who it is for, where it stands, its terms, who is on their side ----
@@ -6078,17 +8952,18 @@ function Groups({ state, current, openGroup }) {
       h(Field, { label: 'Client', value: client, placeholder: 'The company it is for', onChange: event => setClient(event.target.value), onKeyDown: enter }),
       h(Btn, { disabled: busy || !name.trim(), onClick: open }, 'Open it')),
     !rows.length ? h('p', { className: 'stoa-sub' }, text ? 'No ' + term + ' matches “' + filter.text + '”.' : 'No ' + term + ' yet. Open one above, or name one on a ' + pb.terms.deal + '.') : null,
-    rows.length ? h('div', { className: 'stoa-crow stoa-chead', 'data-cols': '7' }, [cap(term), 'Client', 'Status', 'Open', pb.won.label, 'People', 'Last touch'].map(label =>
-      h('span', { key: label, className: 'stoa-eyebrow' }, label))) : null,
-    rows.map(row => h('button', { type: 'button', key: row.key, className: 'stoa-crow', 'data-cols': '7', 'data-dim': row.status === 'open' ? '0' : '1',
-      'data-open': current && current.toLowerCase() === row.name.toLowerCase() ? '1' : '0', onClick: () => openGroup(row.name) },
-    h('span', { className: 'stoa-name stoa-clip' }, row.name),
-    h('span', { className: 'stoa-clip' }, row.client || '—'),
-    h('span', { className: 'stoa-num' }, row.status_label),
-    h('span', { className: 'stoa-num' }, row.open ? row.open + (row.open_value ? ' · ' + money(row.open_value, pb.currency) : '') : '—'),
-    h('span', { className: 'stoa-num' }, row.won ? row.won + (row.won_value ? ' · ' + money(row.won_value, pb.currency) : '') : '—'),
-    h('span', { className: 'stoa-num' }, String(row.people)),
-    h('span', { className: 'stoa-num' }, ago(row.last_touch) || '—'))))
+    rows.length ? h('div', { className: 'stoa-tablewrap' }, h('div', { className: 'stoa-companies' },
+      h('div', { className: 'stoa-crow stoa-chead', 'data-cols': '7' }, [cap(term), 'Client', 'Status', 'Open', pb.won.label, 'People', 'Last touch'].map(label =>
+        h('span', { key: label, className: 'stoa-eyebrow' }, label))),
+      rows.map(row => h('button', { type: 'button', key: row.key, className: 'stoa-crow', 'data-cols': '7', 'data-dim': row.status === 'open' ? '0' : '1',
+        'data-open': current && current.toLowerCase() === row.name.toLowerCase() ? '1' : '0', onClick: () => openGroup(row.name) },
+      h('span', { className: 'stoa-name stoa-clip' }, row.name),
+      h('span', { className: 'stoa-clip' }, row.client || '—'),
+      h('span', { className: 'stoa-num' }, row.status_label),
+      h('span', { className: 'stoa-num' }, row.open ? row.open + (row.open_value ? ' · ' + money(row.open_value, pb.currency) : '') : '—'),
+      h('span', { className: 'stoa-num' }, row.won ? row.won + (row.won_value ? ' · ' + money(row.won_value, pb.currency) : '') : '—'),
+      h('span', { className: 'stoa-num' }, String(row.people)),
+      h('span', { className: 'stoa-num' }, ago(row.last_touch) || '—'))))) : null)
 }
 
 // -- how much a scheduled job may change by itself ----------------------------------------------------
@@ -6256,30 +9131,220 @@ const BASIS = {
   even: 'Each stage counts for an even step toward closing. Your own history takes over once twelve have closed.'
 }
 
+function roundedRectPath(x, y, w, h_, rTL, rTR, rBR, rBL) {
+  if (h_ <= 0 || w <= 0) return ''
+  const maxR = Math.min(w / 2, h_ / 2)
+  const tl = Math.min(rTL, maxR), tr = Math.min(rTR, maxR), br = Math.min(rBR, maxR), bl = Math.min(rBL, maxR)
+  return [
+    'M', (x + tl).toFixed(2), y.toFixed(2),
+    'H', (x + w - tr).toFixed(2),
+    tr > 0 ? ('A ' + tr.toFixed(2) + ' ' + tr.toFixed(2) + ' 0 0 1 ' + (x + w).toFixed(2) + ' ' + (y + tr).toFixed(2)) : ('L ' + (x + w).toFixed(2) + ' ' + y.toFixed(2)),
+    'V', (y + h_ - br).toFixed(2),
+    br > 0 ? ('A ' + br.toFixed(2) + ' ' + br.toFixed(2) + ' 0 0 1 ' + (x + w - br).toFixed(2) + ' ' + (y + h_).toFixed(2)) : ('L ' + (x + w).toFixed(2) + ' ' + (y + h_).toFixed(2)),
+    'H', (x + bl).toFixed(2),
+    bl > 0 ? ('A ' + bl.toFixed(2) + ' ' + bl.toFixed(2) + ' 0 0 1 ' + x.toFixed(2) + ' ' + (y + h_ - bl).toFixed(2)) : ('L ' + x.toFixed(2) + ' ' + (y + h_).toFixed(2)),
+    'V', (y + tl).toFixed(2),
+    tl > 0 ? ('A ' + tl.toFixed(2) + ' ' + tl.toFixed(2) + ' 0 0 1 ' + (x + tl).toFixed(2) + ' ' + y.toFixed(2)) : ('L ' + x.toFixed(2) + ' ' + y.toFixed(2)),
+    'Z'
+  ].join(' ')
+}
+
+function niceCashScale(maxVal, minFloor = 10000) {
+  const safeMax = Math.max(maxVal || 0, minFloor)
+  const rawStep = safeMax / 4
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)))
+  const norm = rawStep / mag
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10
+  const step = Math.max(minFloor >= 10000 ? 2500 : 100, niceNorm * mag)
+  const ticks = Math.max(3, Math.ceil(safeMax / step))
+  return { max: ticks * step, step, ticks }
+}
+
+function filledOpenings(chances, openings) {
+  let spread = [1]
+  for (const raw of chances) {
+    const c = Math.min(1, Math.max(0, raw))
+    const next = new Array(spread.length + 1).fill(0)
+    for (let n = 0; n < spread.length; n++) {
+      next[n] += spread[n] * (1 - c)
+      next[n + 1] += spread[n] * c
+    }
+    spread = next
+  }
+  let sum = 0
+  for (let n = 0; n < spread.length; n++) sum += Math.min(openings, n) * spread[n]
+  return sum
+}
+
 /** The Production tab: what came in and what is owed, what the open pipeline is likely to bring, and where won work stands. */
 function Cash({ state, openId, setOpenId, openClient }) {
   const cash = state.cash, pb = state.playbook
+  const cashSub = useValue($cashSub)
   const [over, setOver] = useState('')
+  const [cashFilter, setCashFilter] = useState('all')      // all | paid | owing | overdue
+  const [scenario, setScenario] = useState('base')         // conservative | base | upside
+  const [selectedMonth, setSelectedMonth] = useState('')
+  const [fcTip, setFcTip] = useState(null)
   if (!cash) return h('p', { className: 'stoa-sub' }, 'The money side needs the gateway restarted after this update (hermes gateway restart).')
   const strip = cash.strip, forecast = cash.forecast, lane = cash.delivery
   const records = pb.billing !== 'none'          // records themselves are billed here (not only clients by the month)
+  const activeSub = !records && cashSub === 'delivery' ? 'overview' : cashSub
+  const hideFees = noFees(state)
   const toBill = cash.to_bill || []
-  const tiles = [
-    [pb.won.label + ' this month', strip.won_month.value, plural(strip.won_month.count, pb.terms.deal, pb.terms.deals), '', 'What was closed as ' + pb.won.label.toLowerCase() + ' since the first of the month.'],
-    ['Collected this month', strip.collected_month.value, 'payments recorded', 'good', 'Every payment recorded on an invoice this month.'],
-    ['Invoiced, not yet paid', strip.owed.value, plural(strip.owed.count, 'invoice', 'invoices'), '', 'What is still owed on invoices that have been sent.'],
-    ['Overdue', strip.overdue.value, plural(strip.overdue.count, 'invoice', 'invoices') + ' past due', strip.overdue.count ? 'bad' : '', 'Owed on invoices whose due date has passed.'],
-    [pb.won.label + ', not invoiced', strip.uninvoiced.value, plural(strip.uninvoiced.count, pb.terms.deal, pb.terms.deals), strip.uninvoiced.count ? 'warn' : '', 'Won work whose invoices add up to less than its value.'],
-    ['To bill', (strip.to_bill || { value: 0 }).value, plural((strip.to_bill || { count: 0 }).count, 'month', 'months') + ' ended, not billed', (strip.to_bill || { count: 0 }).count ? 'warn' : '', 'Months that have ended for clients billed by the month.']]
-    .filter((tile, index) => (records || (index !== 0 && index !== 4)) && (index !== 5 || toBill.length || (cash.invoices || []).some(item => item.client)))
-  const most = Math.max(1, ...forecast.buckets.map(bucket => bucket.value))
-  const shown = forecast.buckets.filter(bucket => bucket.count)
+  const openInvoices = key => { setCashFilter(key || 'all'); $cashSub.set('invoices') }
+  const openDelivery = () => { $cashSub.set('delivery') }
+  const cols = [
+    { key: 'won', label: pb.won.label + ' this month', val: strip.won_month.value, sub: plural(strip.won_month.count, pb.terms.deal, pb.terms.deals), tone: '', tip: 'What was closed as ' + pb.won.label.toLowerCase() + ' since the first of the month. Press to view Delivery.', onClick: openDelivery, active: false },
+    { key: 'paid', label: 'Collected this month', val: strip.collected_month.value, sub: 'payments recorded', tone: 'good', tip: 'Every payment recorded on an invoice this month. Press to view paid invoices.', onClick: () => openInvoices('paid'), active: false },
+    { key: 'owing', label: 'Invoiced, not yet paid', val: strip.owed.value, sub: plural(strip.owed.count, 'invoice', 'invoices'), tone: 'accent', tip: 'What is still owed on invoices that have been sent. Press to view owing invoices.', onClick: () => openInvoices('owing'), active: false },
+    { key: 'overdue', label: 'Overdue', val: strip.overdue.value, sub: strip.overdue.count ? plural(strip.overdue.count, 'invoice', 'invoices') + ' past due' : 'All clear', tone: strip.overdue.count ? 'bad' : '', tip: 'Owed on invoices whose due date has passed. Press to view overdue invoices.', onClick: () => openInvoices('overdue'), active: false },
+    { key: 'uninvoiced', label: pb.won.label + ', not invoiced', val: strip.uninvoiced.value, sub: plural(strip.uninvoiced.count, pb.terms.deal, pb.terms.deals), tone: strip.uninvoiced.count ? 'warn' : '', tip: 'Won work whose invoices add up to less than its value. Press to view Delivery.', onClick: openDelivery, active: false },
+    { key: 'to_bill', label: 'To bill', val: (strip.to_bill || { value: 0 }).value, sub: plural((strip.to_bill || { count: 0 }).count, 'month', 'months') + ' ended, not billed', tone: (strip.to_bill || { count: 0 }).count ? 'warn' : '', tip: 'Months that have ended for clients billed by the month. Press to bill.', onClick: () => openInvoices('all'), active: false }
+  ].filter(col => (records || (col.key !== 'won' && col.key !== 'uninvoiced'))
+    && (col.key !== 'uninvoiced' || col.val > 0 || strip.uninvoiced.count > 0)
+    && (col.key !== 'to_bill' || toBill.length || (cash.invoices || []).some(item => item.client)))
+
+  // Collection progress bar (prevent double-counting overdue inside owed, clamp negatives)
+  const paidVal = Math.max(0, Number(strip.collected_month?.value) || 0)
+  const overdueVal = Math.max(0, Number(strip.overdue?.value) || 0)
+  const invoicedNotOverdue = Math.max(0, (Number(strip.owed?.value) || 0) - overdueVal)
+  const uninvoicedVal = records ? Math.max(0, Number(strip.uninvoiced?.value) || 0) : 0
+  const colTotal = paidVal + invoicedNotOverdue + overdueVal + uninvoicedVal
+  const colSegs = [
+    { key: 'paid', label: 'collected', val: paidVal, filter: 'paid' },
+    { key: 'owing', label: 'invoiced', val: invoicedNotOverdue, filter: 'owing' },
+    { key: 'overdue', label: 'overdue', val: overdueVal, filter: 'overdue' },
+    { key: 'uninvoiced', label: 'not invoiced', val: uninvoicedVal, filter: '' }
+  ].filter(seg => seg.val > 0)
+
+  // 4-month stacked SVG forecast (when records && !hideFees)
+  const nowDate = new Date()
+  const months = []
+  for (let i = 0; i < 4; i++) {
+    const d = new Date(nowDate.getFullYear(), nowDate.getMonth() + i, 1)
+    const id = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+    months.push({ id, label: d.toLocaleDateString(undefined, { month: 'short' }), fullLabel: d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), committed: 0, weighted: 0, total: 0, items: [] })
+  }
+  const mMap = new Map(months.map(m => [m.id, m]))
+  const mult = scenario === 'conservative' ? 0.7 : scenario === 'upside' ? 1.15 : 1.0
+  const oddsMap = new Map(((forecast && forecast.odds) || []).map(item => [item.stage, (item.odds || 0) / 100]))
+  const stageIdxMap = new Map((pb.stages || []).map((s, idx) => [s.id, idx]))
+  if (records && !hideFees) {
+    for (const inv of (cash.invoices || [])) {
+      if (inv.state === 'paid' || inv.state === 'void' || !(inv.owed > 0)) continue
+      const dueM = inv.due_on ? String(inv.due_on).slice(0, 7) : ''
+      const target = mMap.get(dueM) || (dueM <= months[0].id ? months[0] : null)
+      if (!target) continue
+      target.committed += inv.owed
+      target.items.push({ kind: 'invoice', invoice: inv, dealId: inv.deal, client: inv.client, title: inv.name || inv.client || ('Invoice #' + inv.number),
+        subtitle: (inv.number ? '#' + inv.number + ' · ' : '') + (inv.due_on ? 'Due ' + shortDate(inv.due_on) : 'No due date'),
+        statusLabel: inv.state === 'overdue' ? inv.days_overdue + 'd overdue' : BILL_WORD[inv.state] || inv.state, overdue: inv.state === 'overdue', amount: inv.owed })
+    }
+    for (const row of toBill) {
+      if (!(row.amount > 0)) continue
+      months[0].committed += row.amount
+      months[0].items.push({ kind: 'to_bill', client: row.client, title: row.client, subtitle: row.label + ' · unbilled', statusLabel: 'to bill', overdue: false, amount: row.amount })
+    }
+  }
+  let laterWeighted = 0, laterCount = 0
+  const isContingent = ((state.billing || billingNow()).type === 'contingent')
+  const seats = isContingent
+    ? (Array.isArray(state.groups)
+      ? Object.fromEntries(state.groups.map(g => [groupName(g.name), seatsLeft(g)]))
+      : (SEATS[pipeKey(state.pipeline !== undefined ? state.pipeline : $pipe.get())] || {}))
+    : {}
+  if (records && !hideFees) {
+    const searches = new Map()
+    for (const deal of (state.deals || [])) {
+      if (deal.status !== 'open') continue
+      if (isContingent && !stageIdxMap.has(deal.stage)) continue
+      const baseVal = deal.value || 0
+      const stIdx = stageIdxMap.has(deal.stage) ? stageIdxMap.get(deal.stage) : (deal.position || 0)
+      const baseOdds = oddsMap.has(deal.stage) ? oddsMap.get(deal.stage) : ((stIdx + 1) / ((pb.stages || []).length + 1))
+      const adjOdds = Math.min(1, Math.max(0, baseOdds * mult))
+      const closeM = deal.close_on ? String(deal.close_on).slice(0, 7) : ''
+      let mIdx = 5
+      if (closeM) {
+        if (closeM <= months[0].id) mIdx = 0
+        else {
+          const foundIdx = months.findIndex(m => m.id === closeM)
+          mIdx = foundIdx >= 0 ? foundIdx : 4
+        }
+      }
+      if (isContingent) {
+        const search = groupName(deal.group)
+        const key = search || ('\x00' + deal.id)
+        if (!searches.has(key)) searches.set(key, { search, list: [] })
+        searches.get(key).list.push({ deal, baseVal, adjOdds, mIdx })
+        continue
+      }
+      if (!(baseVal > 0)) continue
+      const wVal = Math.round(baseVal * adjOdds)
+      if (mIdx < 4) {
+        months[mIdx].weighted += wVal
+        months[mIdx].items.push({ kind: 'deal', dealId: deal.id, title: deal.name,
+          subtitle: [deal.company || deal.group, deal.stage_label, Math.round(adjOdds * 100) + '%'].filter(Boolean).join(' · '),
+          statusLabel: deal.close_on ? 'Close ' + shortDate(deal.close_on) : 'Expected', overdue: false, amount: wVal })
+      } else {
+        laterWeighted += wVal
+        laterCount += 1
+      }
+    }
+    if (isContingent) {
+      for (const { search, list } of searches.values()) {
+        const cap = search && Object.hasOwn(seats, search) ? seats[search] : 1
+        const openings = Math.min(list.length, Math.max(0, cap))
+        if (!openings) continue
+        const top = list.map(x => x.baseVal).sort((a, b) => b - a).slice(0, openings).reduce((s, v) => s + v, 0)
+        if (!(top > 0)) continue
+        const expected = filledOpenings(list.map(x => x.adjOdds), openings)
+        const wVal = Math.round((top / openings) * expected)
+        const minM = list.reduce((mn, x) => Math.min(mn, x.mIdx), 5)
+        const lead = list.slice().sort((a, b) => (a.mIdx - b.mIdx) || (b.adjOdds - a.adjOdds) || (b.baseVal - a.baseVal))[0]
+        if (minM < 4) {
+          months[minM].weighted += wVal
+          const item = list.length === 1 || !search
+            ? { kind: 'deal', dealId: lead.deal.id, title: lead.deal.name,
+              subtitle: [lead.deal.company || lead.deal.group, lead.deal.stage_label, Math.round(lead.adjOdds * 100) + '%'].filter(Boolean).join(' · '),
+              statusLabel: lead.deal.close_on ? 'Close ' + shortDate(lead.deal.close_on) : 'Expected', overdue: false, amount: wVal }
+            : { kind: 'deal', dealId: lead.deal.id, title: (lead.deal.group || lead.deal.name) + ' · ' + lead.deal.name,
+              subtitle: [plural(openings, 'opening', 'openings'), list.length + ' candidates', Math.round((expected / openings) * 100) + '% expected'].join(' · '),
+              statusLabel: lead.deal.close_on ? 'Close ' + shortDate(lead.deal.close_on) : 'Expected', overdue: false, amount: wVal }
+          months[minM].items.push(item)
+        } else {
+          laterWeighted += wVal
+          laterCount += openings
+        }
+      }
+    }
+  }
+  for (const m of months) {
+    m.total = m.committed + m.weighted
+    m.items.sort((a, b) => (b.overdue ? 1 : 0) - (a.overdue ? 1 : 0) || b.amount - a.amount)
+  }
+  const fourMonthTotal = months.reduce((sum, m) => sum + m.total, 0)
+  const maxMonthVal = months.reduce((mx, m) => Math.max(mx, m.total), 0)
+  const scale = niceCashScale(maxMonthVal)
+  const svgW = 796, svgH = 194, padL = 56, padR = 18, padTop = 26, padBottom = 28
+  const plotW = svgW - padLeftOr(padL) - padR, plotH = svgH - padTop - padBottom, baselineY = padTop + plotH
+  function padLeftOr(v) { return v }
+  const colW = plotW / months.length, barW = Math.min(68, Math.floor(colW * 0.42))
+  const selMonthObj = selectedMonth ? months.find(m => m.id === selectedMonth) : null
+
   const stages = lane.stages.length ? lane.stages : [{ id: '', label: pb.won.label }]
   const invoiceProps = invoice => invoice.client
     ? { key: invoice.id, invoice, client: invoice.client, currency: pb.currency, name: invoice.client + (invoice.period ? ' · ' + monthLabel(invoice.period) : ''), onOpen: () => openClient(invoice.client) }
     : { key: invoice.id, invoice, dealId: invoice.deal, currency: pb.currency, name: invoice.name, onOpen: () => setOpenId(invoice.deal) }
-  const owing = cash.invoices.filter(invoice => invoice.state !== 'paid')
-  const settled = cash.invoices.filter(invoice => invoice.state === 'paid')
+  const allInvoices = cash.invoices || []
+  const matchesCashFilter = inv => {
+    if (cashFilter === 'paid') return inv.state === 'paid'
+    if (cashFilter === 'overdue') return inv.state === 'overdue'
+    if (cashFilter === 'owing') return inv.state !== 'paid' && inv.state !== 'void'
+    return true
+  }
+  const shownInvoices = allInvoices.filter(matchesCashFilter)
+  const owing = shownInvoices.filter(invoice => invoice.state !== 'paid')
+  const settled = shownInvoices.filter(invoice => invoice.state === 'paid')
   const drop = (event, stage) => {
     const id = event.dataTransfer.getData(DRAG)
     setOver('')
@@ -6289,53 +9354,164 @@ function Cash({ state, openId, setOpenId, openClient }) {
     if (record && record.delivery !== stage.id) act(id, { verb: 'update', delivery: stage.id })
   }
   return h('div', { className: 'stoa-cash' },
-    h(ProductionHead, { state, openClient, showPipe: id => { $pipe.set(id === 'main' ? '' : id); if (storage) storage.set('pipe', id === 'main' ? '' : id); refresh() } }),
-    h('div', { className: 'stoa-strip' }, tiles.map(tile => h('div', { key: tile[0], className: 'stoa-tile', 'data-tone': tile[3], title: tile[4] },
-      h('span', { className: 'stoa-eyebrow' }, tile[0]), h('b', null, money(tile[1], pb.currency) || '0'), h('span', { className: 'stoa-sub' }, tile[2])))),
-    toBill.length ? h('div', { className: 'stoa-h2' }, 'To bill') : null,
-    toBill.length ? h('div', { style: { maxWidth: 980 } }, toBill.map(row => h(BillMonth, { key: row.client + row.period, row, pb, showClient: true, openClient }))) : null,
-    records ? h('div', { className: 'stoa-h2' }, 'Likely to come in') : null,
-    records ? h('div', { className: 'stoa-box' },
-      h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 14px' } },
-        h('span', { className: 'stoa-name', style: { fontSize: 18 } }, money(forecast.weighted, pb.currency) || '0'),
-        h('span', { className: 'stoa-sub' }, 'weighted, of ' + (money(forecast.value, pb.currency) || '0') + ' open')),
-      shown.length ? h('div', { style: { marginTop: 10 } }, shown.map(bucket => h('div', { key: bucket.key, className: 'stoa-fc', 'data-key': bucket.key },
-        h('span', { className: 'stoa-clip' }, bucket.label),
-        h('u', null, h('i', { style: { width: (100 * bucket.value) / most + '%' } }), h('b', { style: { width: (100 * bucket.weighted) / most + '%' } })),
-        h('span', { className: 'stoa-num' }, (money(bucket.weighted, pb.currency) || '0') + ' of ' + (money(bucket.value, pb.currency) || '0') + ' · ' + bucket.count))))
-        : h('div', { className: 'stoa-sub', style: { marginTop: 6 } }, 'Nothing is open.'),
-      h('div', { className: 'stoa-sub', style: { marginTop: 10 } }, BASIS[forecast.basis] + ' A ' + pb.terms.deal + ' goes in a month by its expected close date (Edit on the record).'),
-      h('div', { className: 'stoa-chain', style: { margin: '6px 0 0' } }, forecast.odds.map(item => item.label + ' ' + item.odds + '%').join('  ·  '))) : null,
-    records ? h('div', { className: 'stoa-h2' }, 'After the win') : null,
-    !records ? null : lane.records.length ? h('div', { className: 'stoa-board', style: { gridAutoColumns: 'minmax(200px, 1fr)' } }, stages.map(stage => {
-      const here = lane.records.filter(record => (record.delivery || '') === stage.id)
-      return h('div', { key: stage.id || 'won', className: 'stoa-col', 'data-over': over === stage.id && stage.id ? '1' : '0',
-        onDragOver: event => { if (dragging(event) && stage.id) { event.preventDefault(); if (over !== stage.id) setOver(stage.id) } },
-        onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
-        onDrop: event => drop(event, stage) },
-      h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-eyebrow stoa-clip' }, stage.label), h('span', { className: 'stoa-num' }, String(here.length))),
-      h('div', { className: 'stoa-weight' }),
-      here.length ? here.map(record => h('button', { type: 'button', key: record.id, className: 'stoa-card', 'data-open': openId === record.id ? '1' : '0',
-        draggable: Boolean(stage.id), title: stage.id ? 'Drag to another column as the work moves on' : undefined,
-        onDragStart: event => { event.dataTransfer.setData(DRAG, record.id); event.dataTransfer.effectAllowed = 'move' }, onDragEnd: () => setOver(''),
-        onClick: () => setOpenId(openId === record.id ? '' : record.id) },
-      h('h5', null, h('span', { className: 'stoa-clip' }, record.name), record.value ? h('span', { className: 'stoa-num' }, money(record.value, pb.currency)) : null),
-      h('div', { className: 'stoa-sub stoa-clip' }, record.company || ' '),
-      record.next_step ? h('div', { className: 'stoa-clip', style: { marginTop: 6, fontSize: 12 } }, record.next_step, record.next_due ? h('span', { className: 'stoa-sub' }, '  ' + shortDate(record.next_due)) : null) : null,
-      record.value ? h(BillBar, { value: record.value, invoiced: record.invoiced, paid: record.paid }) : null,
-      h('div', { className: 'stoa-chips', style: { marginTop: 6 } },
-        record.overdue ? h(Chip, { tone: 'bad' }, 'invoice overdue') : null,
-        !record.invoiced && record.value ? h(Chip, { tone: 'warn' }, 'not invoiced')
-          : record.uninvoiced ? h(Chip, null, (money(record.uninvoiced, pb.currency) || '') + ' to bill') : null,
-        record.value && record.paid >= record.value ? h(Chip, { tone: 'good' }, 'paid') : record.owed && !record.overdue ? h(Chip, null, 'awaiting payment') : null)))
-        : h('div', { className: 'stoa-empty' }, over === stage.id && stage.id ? 'Drop it here' : '—'))
-    })) : h('p', { className: 'stoa-sub' }, 'Nothing has been ' + pb.won.label.toLowerCase() + ' yet. When something is, it lands here: where the work stands, and whether it has been billed.'),
-    h('div', { className: 'stoa-h2' }, 'Invoices'),
-    owing.length || settled.length ? h('div', { style: { maxWidth: 980 } },
-      owing.map(invoice => h(Invoice, invoiceProps(invoice))),
-      settled.length ? h('div', { className: 'stoa-eyebrow', style: { margin: '14px 0 2px' } }, 'Lately paid') : null,
-      settled.map(invoice => h(Invoice, invoiceProps(invoice))))
-      : h('p', { className: 'stoa-sub' }, 'No invoices yet. Open a record and press + Invoice, or tell Stoa: “I invoiced Kestrel 12k today, net 30.”'))
+    activeSub === 'overview' ? [
+      h(ProductionHead, { state, openClient, showPipe: id => { $pipe.set(id === 'main' ? '' : id); if (storage) storage.set('pipe', id === 'main' ? '' : id); refresh() }, key: 'prodhead' }),
+      h('div', { key: 'strip', className: 'stoa-cashstrip', role: 'group', 'aria-label': 'Production totals and ledger filters' }, cols.map(col =>
+        h('button', { type: 'button', key: col.key, className: 'stoa-cashcol', 'data-tone': col.tone, 'data-on': col.active ? '1' : '0',
+          'aria-pressed': col.active, title: col.tip, onClick: col.onClick },
+        h('span', { className: 'stoa-cashcol-lbl' },
+          col.tone ? h('span', { className: 'stoa-cashdot', 'data-tone': col.tone, 'aria-hidden': true }) : null,
+          h('span', null, col.label)),
+        h('span', { className: 'stoa-cashcol-val' }, moneyOrZero(col.val, pb.currency)),
+        h('span', { className: 'stoa-cashcol-sub' }, col.sub)))),
+      colTotal > 0 ? h('div', { key: 'colbar', className: 'stoa-colbar', 'aria-label': 'Collection breakdown' },
+        h('div', {
+          className: 'stoa-coltrack',
+          role: 'progressbar',
+          'aria-valuemin': 0,
+          'aria-valuemax': 100,
+          'aria-valuenow': Math.max(0, Math.min(100, Math.round((100 * paidVal) / Math.max(1, colTotal)))),
+          'aria-label': 'Collection progress',
+        }, colSegs.map(seg => {
+          const pct = Math.max(2, Math.round((100 * seg.val) / colTotal))
+          return h('button', { type: 'button', key: seg.key, className: 'stoa-colseg', 'data-k': seg.key, 'data-dim': '0',
+            style: { flexGrow: seg.val, flexShrink: 1, flexBasis: 0 },
+            title: seg.label + ': ' + exact(seg.val, pb.currency) + ' (' + pct + '%)',
+            'aria-label': 'View ' + seg.label + ' (' + pct + '%)',
+            onClick: seg.filter ? () => openInvoices(seg.filter) : openDelivery })
+        })),
+        h('div', { className: 'stoa-colmeta' },
+          h('div', { className: 'stoa-collegend' }, colSegs.map(seg => {
+            const pct = Math.round((100 * seg.val) / colTotal)
+            const dotTone = seg.key === 'paid' ? 'good' : seg.key === 'overdue' ? 'bad' : seg.key === 'uninvoiced' ? 'warn' : 'accent'
+            return h('button', { type: 'button', key: seg.key, className: 'stoa-colbtn', 'data-on': '0',
+              onClick: seg.filter ? () => openInvoices(seg.filter) : openDelivery },
+            h('span', { className: 'stoa-cashdot', 'data-tone': dotTone }),
+            h('span', null, pct + '% ' + seg.label))
+          })))) : null,
+      records && !hideFees ? h('div', { key: 'fch', className: 'stoa-h2', style: { marginTop: 20 } }, 'Likely to come in') : null,
+      records && !hideFees ? h('div', { key: 'fc', className: 'stoa-box' },
+        h('div', { className: 'stoa-fchead' },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 12px' } },
+            h('span', { className: 'stoa-name', style: { fontSize: 18, fontVariantNumeric: 'tabular-nums' } }, moneyOrZero(fourMonthTotal, pb.currency)),
+            h('span', { className: 'stoa-sub' }, '4-month forecast' + (forecast && forecast.weighted ? ' · ' + moneyOrZero(forecast.weighted, pb.currency) + ' open weighted' : '')),
+            laterCount ? h('span', { className: 'stoa-sub' }, '· ' + moneyOrZero(laterWeighted, pb.currency) + ' unscheduled/later (' + laterCount + ')') : null),
+          h('div', { className: 'stoa-tabs', role: 'group', 'aria-label': 'Forecast scenario' },
+            [['conservative', 'Conservative'], ['base', 'Base'], ['upside', 'Optimistic']].map(item =>
+              h('button', { type: 'button', key: item[0], className: 'stoa-tab', style: { height: 24, padding: '0 10px', fontSize: 11.5 },
+                'data-on': scenario === item[0] ? '1' : '0', 'aria-pressed': scenario === item[0], onClick: () => setScenario(item[0]) }, item[1])))),
+        h('div', { className: 'stoa-fclegend' },
+          h('div', { style: { display: 'flex', gap: 14, flexWrap: 'wrap' } },
+            h('span', null, h('span', { className: 'stoa-fcswatch' }), 'Committed & invoiced'),
+            h('span', null, h('span', { className: 'stoa-fcswatch', 'data-k': 'wtd' }), 'Weighted pipeline')),
+          h('span', { className: 'stoa-sub' }, selMonthObj ? 'Inspecting ' + selMonthObj.fullLabel : 'Press any month bar to inspect deals & invoices')),
+        h('div', { className: 'stoa-fcwrap' },
+          h('svg', { className: 'stoa-fcsv', viewBox: '0 0 ' + svgW + ' ' + svgH, role: 'img', 'aria-label': '4-month stacked cash forecast' },
+            Array.from({ length: scale.ticks + 1 }, (_, t) => {
+              const val = t * scale.step, y = baselineY - (val / scale.max) * plotH
+              return h('g', { key: 'g' + t },
+                h('line', { className: 'stoa-fcgrid', x1: padL, y1: y.toFixed(1), x2: svgW - padR, y2: y.toFixed(1) }),
+                h('text', { className: 'stoa-fcaxis', x: padL - 10, y: (y + 3.5).toFixed(1), textAnchor: 'end' }, moneyOrZero(val, pb.currency)))
+            }),
+            months.map((m, idx) => {
+              const colX = padL + idx * colW, centerX = colX + colW / 2, barX = centerX - barW / 2
+              let commH = m.committed > 0 ? Math.max((m.committed / scale.max) * plotH, 4) : 0
+              let weightH = m.weighted > 0 ? Math.max((m.weighted / scale.max) * plotH, 4) : 0
+              const stackGap = (commH > 0 && weightH > 0) ? 2 : 0
+              if (commH + weightH + stackGap > plotH) {
+                const f = (plotH - stackGap) / (commH + weightH)
+                commH *= f; weightH *= f
+              }
+              const commY = baselineY - commH, weightY = commY - stackGap - weightH
+              const topY = weightH > 0 ? weightY : (commH > 0 ? commY : baselineY)
+              const commPath = commH > 0 ? roundedRectPath(barX, commY, barW, commH, weightH > 0 ? 2 : 6, weightH > 0 ? 2 : 6, 3, 3) : ''
+              const weightPath = weightH > 0 ? roundedRectPath(barX, weightY, barW, weightH, 6, 6, commH > 0 ? 2 : 3, commH > 0 ? 2 : 3) : ''
+              const isSel = selectedMonth === m.id
+              return h('g', { key: m.id, className: 'stoa-fccol', 'data-on': isSel ? '1' : '0', tabIndex: 0, role: 'button', 'aria-pressed': isSel,
+                'aria-label': m.fullLabel + ' forecast: ' + exact(m.total, pb.currency),
+                onClick: () => setSelectedMonth(now => (now === m.id ? '' : m.id)),
+                onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedMonth(now => (now === m.id ? '' : m.id)) } },
+                onMouseEnter: () => setFcTip({ m, idx }), onFocus: () => setFcTip({ m, idx }),
+                onMouseLeave: () => setFcTip(null), onBlur: () => setFcTip(null) },
+              h('rect', { className: 'stoa-fccolbg', x: (colX + 6).toFixed(1), y: padTop - 16, width: (colW - 12).toFixed(1), height: plotH + 40, rx: 8 }),
+              commPath ? h('path', { className: 'stoa-fccomm', d: commPath }) : null,
+              weightPath ? h('path', { className: 'stoa-fcwtd', d: weightPath }) : null,
+              m.total === 0 ? h('line', { x1: barX.toFixed(1), y1: baselineY - 1, x2: (barX + barW).toFixed(1), y2: baselineY - 1, stroke: 'var(--ui-stroke-primary)', strokeWidth: 2, strokeLinecap: 'round' }) : null,
+              h('text', { className: 'stoa-fctotal', x: centerX.toFixed(1), y: Math.max(12, topY - 8).toFixed(1), textAnchor: 'middle' }, moneyOrZero(m.total, pb.currency)),
+              h('text', { className: 'stoa-fcmonth', x: centerX.toFixed(1), y: (baselineY + 19).toFixed(1), textAnchor: 'middle' }, m.label))
+            })),
+          fcTip ? h('div', { className: 'stoa-svglayer-tip', role: 'status',
+            style: fcTip.idx >= 2 ? { top: 8, right: fcTip.idx >= months.length - 1 ? 14 : '18%' } : { top: 8, left: Math.max(8, Math.min(((padL + (fcTip.idx + 0.5) * colW) / svgW) * 100 - 10, 66)).toFixed(1) + '%' } },
+          h('b', null, fcTip.m.fullLabel),
+          h('span', null, 'Committed: ' + exact(fcTip.m.committed, pb.currency)),
+          h('span', null, 'Weighted: ' + exact(fcTip.m.weighted, pb.currency)),
+          h('span', { style: { fontWeight: 600, marginTop: 3 } }, 'Total: ' + exact(fcTip.m.total, pb.currency)),
+          h('em', null, selectedMonth === fcTip.m.id ? 'Click to close breakdown' : 'Click to inspect ' + fcTip.m.items.length + ' items')) : null),
+        selMonthObj ? h('div', { className: 'stoa-cashdrill', role: 'region', 'aria-label': selMonthObj.fullLabel + ' breakdown' },
+          h('div', { className: 'stoa-cashdrill-head' },
+            h('div', null,
+              h('div', { className: 'stoa-name' }, selMonthObj.fullLabel + ' · ' + exact(selMonthObj.total, pb.currency)),
+              h('div', { className: 'stoa-sub' }, exact(selMonthObj.committed, pb.currency) + ' committed · ' + exact(selMonthObj.weighted, pb.currency) + ' weighted pipeline')),
+            h(Btn, { kind: 'quiet', onClick: () => setSelectedMonth('') }, 'Close')),
+          selMonthObj.items.length ? selMonthObj.items.map((it, idx) => h('div', { key: idx, className: 'stoa-cashdrill-row' },
+            h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+              h('div', { className: 'stoa-name stoa-clip' }, it.title),
+              h('div', { className: 'stoa-sub stoa-clip' }, it.subtitle)),
+            h('span', { className: 'stoa-num', 'data-tone': it.overdue ? 'bad' : '' }, it.statusLabel + ' · ' + exact(it.amount, pb.currency)),
+            it.kind === 'invoice' && it.invoice
+              ? h('span', { style: { display: 'inline-flex', gap: 6 } },
+                h(Btn, { kind: 'go', onClick: () => (it.client ? billClient(it.client, { invoice: String(it.invoice.id), verb: 'pay' }) : bill(it.dealId, { invoice: String(it.invoice.id), verb: 'pay' })) }, 'Paid'),
+                it.dealId || it.client ? h(Btn, { kind: 'quiet', onClick: () => (it.dealId ? setOpenId(it.dealId) : openClient(it.client)) }, 'Open ›') : null)
+              : it.dealId ? h(Btn, { kind: 'quiet', onClick: () => setOpenId(it.dealId) }, 'Open ›')
+                : it.client ? h(Btn, { kind: 'quiet', onClick: () => openClient(it.client) }, 'Open ›') : null))
+            : h('p', { className: 'stoa-sub', style: { margin: '10px 0 2px' } }, 'No committed invoices or weighted deals scheduled for ' + selMonthObj.fullLabel + '.')) : null,
+        h('div', { className: 'stoa-sub', style: { marginTop: 10 } }, ((forecast && BASIS[forecast.basis]) ? BASIS[forecast.basis] + ' ' : '') + 'A ' + pb.terms.deal + ' goes in a month by its expected close date (Edit on the record).'),
+        forecast && Array.isArray(forecast.odds) && forecast.odds.length ? h('div', { className: 'stoa-chain', style: { margin: '6px 0 0' } }, forecast.odds.map(item => item.label + ' ' + item.odds + '%').join('  ·  ')) : null) : null
+    ] : null,
+    activeSub === 'delivery' && records ? [
+      h('div', { key: 'delhead', id: 'stoa-cash-delivery', className: 'stoa-sub', style: { margin: '0 0 12px' } }, 'After the win — drag cards between delivery stages as won work moves forward.'),
+      lane.records.length ? h('div', { key: 'delboard', className: 'stoa-board', style: { gridAutoColumns: 'minmax(200px, 1fr)' } }, stages.map(stage => {
+        const here = lane.records.filter(record => (record.delivery || '') === stage.id)
+        return h('div', { key: stage.id || 'won', className: 'stoa-col', 'data-over': over === stage.id && stage.id ? '1' : '0',
+          onDragOver: event => { if (dragging(event) && stage.id) { event.preventDefault(); if (over !== stage.id) setOver(stage.id) } },
+          onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
+          onDrop: event => drop(event, stage) },
+        h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-eyebrow stoa-clip' }, stage.label), h('span', { className: 'stoa-num' }, String(here.length))),
+        h('div', { className: 'stoa-weight' }),
+        here.length ? here.map(record => h('button', { type: 'button', key: record.id, className: 'stoa-card', 'data-open': openId === record.id ? '1' : '0',
+          draggable: Boolean(stage.id), title: stage.id ? 'Drag to another column as the work moves on' : undefined,
+          onDragStart: event => { event.dataTransfer.setData(DRAG, record.id); event.dataTransfer.effectAllowed = 'move' }, onDragEnd: () => setOver(''),
+          onClick: () => setOpenId(openId === record.id ? '' : record.id) },
+        h('h5', null, h('span', { className: 'stoa-clip' }, record.name), !hideFees && record.value ? h('span', { className: 'stoa-num' }, money(record.value, pb.currency)) : null),
+        h('div', { className: 'stoa-sub stoa-clip' }, record.company || ' '),
+        record.next_step ? h('div', { className: 'stoa-clip', style: { marginTop: 6, fontSize: 12 } }, record.next_step, record.next_due ? h('span', { className: 'stoa-sub' }, '  ' + shortDate(record.next_due)) : null) : null,
+        !hideFees && record.value ? h(BillBar, { value: record.value, invoiced: record.invoiced, paid: record.paid }) : null,
+        h('div', { className: 'stoa-chips', style: { marginTop: 6 } },
+          record.overdue ? h(Chip, { tone: 'bad' }, 'invoice overdue') : null,
+          !record.invoiced && record.value ? h(Chip, { tone: 'warn' }, 'not invoiced')
+            : record.uninvoiced ? h(Chip, null, (money(record.uninvoiced, pb.currency) || '') + ' to bill') : null,
+          record.value && record.paid >= record.value ? h(Chip, { tone: 'good' }, 'paid') : record.owed && !record.overdue ? h(Chip, null, 'awaiting payment') : null)))
+          : h('div', { className: 'stoa-empty' }, over === stage.id && stage.id ? 'Drop it here' : '—'))
+      })) : h('p', { key: 'delempty', className: 'stoa-sub' }, 'Nothing has been ' + pb.won.label.toLowerCase() + ' yet. When something is, it lands here: where the work stands, and whether it has been billed.')
+    ] : null,
+    activeSub === 'invoices' ? [
+      toBill.length ? h('div', { key: 'tbh', id: 'stoa-cash-tobill', className: 'stoa-h2', style: { marginTop: 0 } }, 'To bill') : null,
+      toBill.length ? h('div', { key: 'tbl', style: { maxWidth: 980, marginBottom: 20 } }, toBill.map(row => h(BillMonth, { key: row.client + row.period, row, pb, showClient: true, openClient }))) : null,
+      h('div', { key: 'invhead', id: 'stoa-cash-invoices', className: 'stoa-actbar' },
+        allInvoices.length ? h('div', { className: 'stoa-actpills', role: 'group', 'aria-label': 'Filter invoices' },
+          [['all', 'All'], ['owing', 'Owing'], ['overdue', 'Overdue'], ['paid', 'Paid']].map(item =>
+            h('button', { type: 'button', key: item[0], className: 'stoa-actpill', 'data-on': cashFilter === item[0] ? '1' : '0',
+              'aria-pressed': cashFilter === item[0], onClick: () => setCashFilter(item[0]) }, item[1]))) : h('span', null),
+        allInvoices.length ? h('span', { className: 'stoa-num' }, shownInvoices.length === allInvoices.length ? plural(allInvoices.length, 'invoice', 'invoices') : shownInvoices.length + ' of ' + allInvoices.length) : null),
+      allInvoices.length ? (owing.length || settled.length ? h('div', { key: 'ledger', className: 'stoa-cashledger', style: { maxWidth: 980 } },
+        owing.map(invoice => h(Invoice, invoiceProps(invoice))),
+        settled.length ? h('div', { className: 'stoa-eyebrow', style: { margin: '14px 0 4px' } }, 'Lately paid') : null,
+        settled.map(invoice => h(Invoice, invoiceProps(invoice))))
+        : h('div', { key: 'emptyf', className: 'stoa-box stoa-sub', style: { maxWidth: 980, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 } },
+          h('span', null, cashFilter === 'overdue' ? 'No overdue invoices — everything is up to date.' : 'No invoices match this filter.'),
+          h(Btn, { kind: 'quiet', onClick: () => setCashFilter('all') }, 'Show all invoices')))
+        : h('p', { key: 'emptyi', className: 'stoa-sub' }, 'No invoices yet. Open a record and press + Invoice, or tell Stoa: “I invoiced Kestrel 12k today, net 30.”')
+    ] : null)
 }
 
 // -- a record, a group, a company: each on a page of its own, laid out the way a CRM is read ----------
@@ -6391,15 +9567,77 @@ function RecordList({ rows, pb, openRecord, showCompany, underStage }) {
   }))
 }
 
+function StagePicker({ deal, pb, dotTone, busy, run }) {
+  const [open, setOpen] = useState(false)
+  const wrap = useRef(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = event => { if (wrap.current && !wrap.current.contains(event.target)) setOpen(false) }
+    const onEsc = event => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false) } }
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onEsc, true)
+    return () => { document.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onEsc, true) }
+  }, [open])
+  const pick = stageId => {
+    setOpen(false)
+    if (stageId && stageId !== deal.stage) run({ verb: 'move', stage: stageId })
+  }
+  return h('div', { className: 'stoa-stagepick-wrap', ref: wrap },
+    h('button', { type: 'button', className: 'stoa-stagepick', disabled: busy, 'aria-haspopup': 'listbox', 'aria-expanded': open,
+      'aria-label': 'Current stage: ' + (deal.stage_label || deal.stage), onClick: () => setOpen(v => !v) },
+      h('i', { className: 'stoa-path-dot', 'data-tone': dotTone, 'aria-hidden': true }),
+      h('span', null, deal.stage_label || deal.stage),
+      h('svg', { className: 'stoa-stagepick-chev', width: 11, height: 11, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M4.5 6.5 8 10l3.5-3.5' }))),
+    open ? h('div', { className: 'stoa-stagemenu', role: 'listbox', 'aria-label': 'Move to stage' },
+      pb.stages.map((stage, index) => {
+        const cur = stage.id === deal.stage
+        const done = index < deal.position
+        return h('button', { type: 'button', key: stage.id, role: 'option', 'aria-selected': cur, className: 'stoa-stageopt', 'data-on': cur ? '1' : '0',
+          onClick: () => pick(stage.id) },
+          h('span', { className: 'stoa-stageopt-mark' }, cur ? '●' : done ? '✓' : String(index + 1)),
+          h('span', { className: 'stoa-stageopt-lbl' }, stage.label))
+      }),
+      h('div', { className: 'stoa-stagesep', role: 'separator' }),
+      h('button', { type: 'button', role: 'option', 'aria-selected': false, className: 'stoa-stageopt', 'data-won': '1',
+        onClick: () => pick('won') },
+        h('span', { className: 'stoa-stageopt-mark' }, '✓'),
+        h('span', { className: 'stoa-stageopt-lbl' }, pb.won.label))) : null)
+}
+
 /** The stages as one bar, the record's place on it plain to see. A stage pressed moves it there (and can be taken back). */
-function Path({ deal, pb, busy, run }) {
-  const open = deal.status === 'open', active = open || Boolean(deal.in_delivery)      // a win still in delivery keeps its next step
-  const end = deal.status === 'won' ? ['won', pb.won.label] : deal.status === 'lost' ? ['lost', pb.lost.label + (deal.lost_reason ? ': ' + deal.lost_reason : '')] : ['todo', pb.won.label]
+function Path({ deal, pb, busy, run, compact }) {
+  const open = deal.status === 'open'
+  const inStage = open ? daysSince(deal.stage_at) : null
+  const dotTone = deal.due && deal.next_due < today() ? 'bad' : (deal.due || deal.stale) ? 'warn' : 'ok'
+  if (compact) {
+    const meta = open && deal.position >= 0 ? (deal.position + 1) + ' of ' + pb.stages.length
+      : deal.status === 'won' ? (deal.delivery_label || 'Won') : (deal.lost_reason || '')
+    return h('div', { className: 'stoa-stagebar', 'aria-label': 'Stage' },
+      open
+        ? h(StagePicker, { deal, pb, dotTone, busy, run })
+        : h('span', { className: 'stoa-stagepill', 'data-state': deal.status === 'won' ? 'won' : 'lost' },
+            deal.status === 'won' ? '✓  ' + pb.won.label : pb.lost.label),
+      h('div', { className: 'stoa-stagetrack', role: 'list', 'aria-label': 'Stage progress' },
+        pb.stages.map((stage, index) => {
+          const at = deal.status === 'won' ? 'won' : deal.status === 'lost' ? 'lost' : index < deal.position ? 'done' : index === deal.position ? 'now' : 'todo'
+          return h('button', { type: 'button', key: stage.id, role: 'listitem', className: 'stoa-stageseg', 'data-state': at,
+            disabled: busy || !open || at === 'now', style: heatAt(index, pb.stages.length),
+            title: open && at !== 'now' ? 'Move to ' + stage.label : stage.label, 'aria-label': stage.label,
+            onClick: () => run({ verb: 'move', stage: stage.id }) }, h('i', null))
+        })),
+      meta ? h('span', { className: 'stoa-stagemeta' }, meta) : null)
+  }
+  const end = deal.status === 'won' ? ['won', '✓  ' + pb.won.label] : deal.status === 'lost' ? ['lost', pb.lost.label + (deal.lost_reason ? ': ' + deal.lost_reason : '')] : ['todo', pb.won.label]
   return h('div', { className: 'stoa-path', role: 'list', 'aria-label': 'Stages' },
     pb.stages.map((stage, index) => {
       const at = deal.status === 'won' || (open && index < deal.position) ? 'done' : open && index === deal.position ? 'now' : 'todo'
       return h('button', { type: 'button', key: stage.id, role: 'listitem', 'data-state': at, disabled: busy || !open || at === 'now', style: heatAt(index, pb.stages.length + 1),
-        title: open && at !== 'now' ? 'Move to ' + stage.label : stage.label, onClick: () => run({ verb: 'move', stage: stage.id }) }, h('span', null, stage.label))
+        title: open && at !== 'now' ? 'Move to ' + stage.label : stage.label, onClick: () => run({ verb: 'move', stage: stage.id }) },
+      at === 'done' ? h('i', { className: 'stoa-path-chk', 'aria-hidden': true }, '✓')
+        : at === 'now' ? h('i', { className: 'stoa-path-dot', 'data-tone': dotTone, 'aria-hidden': true }) : null,
+      h('span', null, stage.label),
+      at === 'now' && inStage !== null ? h('small', { className: 'stoa-path-days' }, inStage === 0 ? 'new' : inStage + 'd') : null)
     }),
     h('span', { className: 'stoa-pathend', role: 'listitem', 'data-state': end[0], style: heatAt(pb.stages.length, pb.stages.length + 1) }, h('span', null, end[1])))
 }
@@ -6538,8 +9776,239 @@ function RecordRelated({ deal, pb, state, openRecord, openGroup, openCompany, op
     billed ? h('section', { className: 'stoa-box stoa-rpsec' }, h(Money, { deal, pb })) : null)
 }
 
-function RecordPage({ id, state: shown, sessionId, back, backLabel, openRecord, openGroup, openCompany, openClient }) {
+const CALL_PROMPTS = [
+  ['+ Goals & Pain', '• Goals & pain: '],
+  ['+ Timeline & Budget', '• Budget & timeline: '],
+  ['+ Decision Process', '• Decision process: '],
+  ['+ Action Items', '• Action items: ']
+]
+
+const fmtClockSec = sec => {
+  const s = Math.max(0, Math.floor(sec || 0))
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0')
+}
+
+/** Live Call Mode (⇧⌘C): 3-second pre-call brief, persistent live scratchpad, and 1-click atomic wrap-up. */
+function CallMode({ deal, pb, sessionId, onExit }) {
+  const pipe = useContext(InPipe)
+  const saved = $callDrafts.get(deal.id) || null
+  const [startedAt] = useState(() => (saved && saved.startedAt) || Date.now())
+  const [pausedSec, setPausedSec] = useState(() => (saved && saved.pausedSec !== undefined ? saved.pausedSec : null))
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const [briefOpen, setBriefOpen] = useState(true)
+  const [kind, setKind] = useState(() => (saved && saved.kind) || 'call')
+  const [notes, setNotes] = useState(() => (saved && saved.notes) || '')
+  const [markPrevDone, setMarkPrevDone] = useState(() => (saved && saved.markPrevDone !== undefined ? saved.markPrevDone : Boolean(deal.next_step)))
+  const [nextStep, setNextStep] = useState(() => (saved && saved.nextStep) || '')
+  const [nextDue, setNextDue] = useState(() => (saved && saved.nextDue) || plusDaysIso(3))
+  const [nextStage, setNextStage] = useState(() => (saved && saved.nextStage) || (deal.status === 'open' ? deal.stage : ''))
+  const [addPersonOpen, setAddPersonOpen] = useState(() => Boolean(saved && saved.addPersonOpen))
+  const [person, setPerson] = useState(() => (saved && saved.person) || { name: '', role: '', title: '', email: '' })
+  const [saving, setSaving] = useState(false)
+  const padRef = useRef(null)
+
+  useEffect(() => {
+    setTimeout(() => padRef.current && padRef.current.focus(), 25)
+  }, [deal.id])
+
+  useEffect(() => {
+    if (pausedSec !== null) return undefined
+    const id = setInterval(() => setNowTick(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [pausedSec])
+
+  useEffect(() => {
+    $callDrafts.set(deal.id, { startedAt, pausedSec, kind, notes, markPrevDone, nextStep, nextDue, nextStage, addPersonOpen, person })
+  }, [deal.id, startedAt, pausedSec, kind, notes, markPrevDone, nextStep, nextDue, nextStage, addPersonOpen, person])
+
+  const elapsedSec = pausedSec !== null ? pausedSec : Math.max(0, Math.floor((nowTick - startedAt) / 1000))
+  const toggleTimer = () => {
+    if (pausedSec !== null) {
+      const resumedStart = Date.now() - pausedSec * 1000
+      $callDrafts.set(deal.id, { ...($callDrafts.get(deal.id) || {}), startedAt: resumedStart, pausedSec: null })
+      setPausedSec(null)
+    } else {
+      setPausedSec(elapsedSec)
+    }
+  }
+
+  const insertPrompt = snippet => {
+    const cur = notes
+    const prefix = cur && !cur.endsWith('\n') ? '\n' : ''
+    const next = cur + prefix + snippet
+    setNotes(next)
+    setTimeout(() => {
+      if (padRef.current) {
+        padRef.current.focus()
+        padRef.current.selectionStart = padRef.current.selectionEnd = next.length
+      }
+    }, 10)
+  }
+
+  const canFinish = Boolean(
+    notes.trim()
+    || person.name.trim()
+    || (markPrevDone && deal.next_step)
+    || nextStep.trim()
+    || (deal.status === 'open' && nextStage && nextStage !== deal.stage)
+  )
+
+  const finish = async () => {
+    if (!canFinish || saving) return
+    setSaving(true)
+    try {
+      if (person.name.trim()) {
+        await rest('/deal/' + encodeURIComponent(deal.id) + '/person', {
+          method: 'POST',
+          body: { verb: 'add', name: person.name.trim(), role: person.role.trim(), title: person.title.trim(), email: person.email.trim() },
+          ...inPipe(pipe)
+        })
+      }
+      if (notes.trim()) {
+        await rest('/deal/' + encodeURIComponent(deal.id) + '/act', {
+          method: 'POST',
+          body: { verb: 'log', kind, text: notes.trim(), ...(sessionId ? { session_id: sessionId } : {}) },
+          ...inPipe(pipe)
+        })
+      }
+      const trimmedNext = nextStep.trim()
+      if (markPrevDone && deal.next_step) {
+        await rest('/deal/' + encodeURIComponent(deal.id) + '/act', {
+          method: 'POST',
+          body: { verb: 'done', next_step: trimmedNext, next_due: trimmedNext ? nextDue : '' },
+          ...inPipe(pipe)
+        })
+      } else if (trimmedNext && (trimmedNext !== (deal.next_step || '') || nextDue !== (deal.next_due || ''))) {
+        await rest('/deal/' + encodeURIComponent(deal.id) + '/act', {
+          method: 'POST',
+          body: { verb: 'update', next_step: trimmedNext, next_due: nextDue },
+          ...inPipe(pipe)
+        })
+      }
+      if (deal.status === 'open' && nextStage && nextStage !== deal.stage) {
+        await rest('/deal/' + encodeURIComponent(deal.id) + '/act', {
+          method: 'POST',
+          body: { verb: 'move', stage: nextStage },
+          ...inPipe(pipe)
+        })
+      }
+      $callDrafts.delete(deal.id)
+      refresh()
+      await queryClient.refetchQueries({ queryKey: ['stoa', 'deal', deal.id] })
+      host.notify({ kind: 'success', message: (kind === 'meeting' ? 'Meeting' : 'Call') + ' logged & record updated on ' + deal.name + '.' })
+      onExit()
+    } catch (error) {
+      host.notifyError(error, 'Stoa could not finish saving this call')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const discard = () => {
+    $callDrafts.delete(deal.id)
+    onExit()
+  }
+
+  const onKeyDown = event => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canFinish) {
+      event.preventDefault()
+      event.stopPropagation()
+      finish()
+    }
+  }
+
+  const people = deal.people || []
+  const recentTouches = (deal.activity || []).filter(e => !e.undone).slice(0, 3)
+
+  return h('div', { className: 'stoa-call', onKeyDown },
+    h('div', { className: 'stoa-call-bar' },
+      h('div', { className: 'stoa-call-barleft' },
+        h('button', { type: 'button', className: 'stoa-call-timer', title: pausedSec !== null ? 'Resume timer' : 'Pause timer', onClick: toggleTimer },
+          h('i', { className: 'stoa-call-dot', 'data-paused': pausedSec !== null ? '1' : '0', 'aria-hidden': true }),
+          h('span', null, fmtClockSec(elapsedSec))),
+        h('div', { className: 'stoa-tabs', style: { margin: 0 } },
+          [['call', 'Call'], ['meeting', 'Meeting']].map(([k, lbl]) =>
+            h('button', { type: 'button', key: k, className: 'stoa-tab', 'data-on': kind === k ? '1' : '0', onClick: () => setKind(k) }, lbl)))),
+      h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+        notes.trim() ? h(Btn, { kind: 'quiet', disabled: saving, title: 'Clear unsaved call notes and exit', onClick: discard }, 'Discard') : null,
+        h(Btn, { kind: 'quiet', disabled: saving, title: notes.trim() ? 'Exit Call Mode (your draft notes stay saved)' : 'Exit Call Mode (Esc)', onClick: onExit },
+          notes.trim() ? 'Minimize (keeps draft)' : 'Close Esc'))),
+    h('div', { className: 'stoa-call-brief' },
+      h('div', { className: 'stoa-call-bhead' },
+        h('span', { className: 'stoa-eyebrow' }, 'Pre-call brief'),
+        h('button', { type: 'button', className: 'stoa-proplink stoa-sub', onClick: () => setBriefOpen(v => !v) }, briefOpen ? 'Compact' : 'Show brief')),
+      briefOpen ? [
+        h('div', { key: 'who', className: 'stoa-call-people' },
+          h('span', { className: 'stoa-call-person' },
+            h('b', null, deal.name),
+            h('small', null, deal.email || deal.company || 'Primary')),
+          people.map(p => h('span', { key: p.id, className: 'stoa-call-person' },
+            h('b', null, p.name),
+            (p.role || p.title) ? h('small', null, [p.role, p.title].filter(Boolean).join(' · ')) : null))),
+        deal.next_step ? h('div', { key: 'goal', className: 'stoa-call-goal' },
+          'Agenda: ' + deal.next_step,
+          deal.next_due ? h('span', { className: 'stoa-sub' }, ' · ' + dueLabel(deal)) : null) : null,
+        deal.notes ? h('div', { key: 'notes', className: 'stoa-sub', style: { color: 'var(--ui-text-secondary)' } }, 'Notes: ' + deal.notes) : null,
+        recentTouches.length ? h('ul', { key: 'tl', className: 'stoa-call-touches' },
+          recentTouches.map((t, idx) => h('li', { key: idx },
+            h('b', null, LOG_KINDS[t.kind] || cap(t.kind)),
+            h('span', null, t.text + ' (' + ago(t.at) + ')')))) : null
+      ] : null),
+    h('div', { className: 'stoa-call-pad' },
+      h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 } },
+        h('span', { className: 'stoa-eyebrow' }, 'Live scratchpad'),
+        h('div', { className: 'stoa-call-prompts' },
+          CALL_PROMPTS.map(([lbl, snip]) => h('button', { type: 'button', key: lbl, className: 'stoa-call-prompt', onClick: () => insertPrompt(snip) }, lbl)))),
+      h('textarea', {
+        ref: padRef,
+        className: 'stoa-call-area',
+        value: notes,
+        placeholder: 'Type raw bullets during the call — goals, objections, budget, who else signs off, commitments…',
+        'aria-label': 'Live call notes',
+        onChange: e => setNotes(e.target.value)
+      })),
+    h('div', { className: 'stoa-call-wrap' },
+      h('span', { className: 'stoa-eyebrow' }, 'Wrap-up & next move'),
+      deal.status === 'open' ? h('div', null,
+        h('div', { className: 'stoa-sub', style: { marginBottom: 5 } }, 'Stage after call'),
+        h('div', { className: 'stoa-call-stages', role: 'group', 'aria-label': 'Stage after call' },
+          pb.stages.map(s => h('button', { type: 'button', key: s.id, className: 'stoa-call-stage', 'data-on': nextStage === s.id ? '1' : '0',
+            onClick: () => setNextStage(s.id) }, s.label)),
+          h('button', { type: 'button', className: 'stoa-call-stage', 'data-won': '1', 'data-on': nextStage === 'won' ? '1' : '0',
+            onClick: () => setNextStage('won') }, '✓ ' + pb.won.label))) : null,
+      deal.next_step ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, cursor: 'pointer', color: 'var(--ui-text-secondary)' } },
+        h('input', { type: 'checkbox', checked: markPrevDone, onChange: e => setMarkPrevDone(e.target.checked) }),
+        h('span', null, 'Mark current step complete: ', h('b', { style: { color: 'var(--ui-text-primary)', fontWeight: 550 } }, '“' + deal.next_step + '”'))) : null,
+      h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 140px', gap: 8 } },
+        h('input', { className: 'stoa-field', style: { marginTop: 0 }, value: nextStep,
+          placeholder: 'Next concrete step after this call…', 'aria-label': 'Next step',
+          onChange: e => setNextStep(e.target.value) }),
+        h('input', { className: 'stoa-field', style: { marginTop: 0 }, type: 'date', min: today(), value: nextDue,
+          'aria-label': 'Next step due date', onChange: e => setNextDue(e.target.value) })),
+      h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+        h('div', { className: 'stoa-qdates' },
+          QUICK_DATES.map(([lbl, d]) => {
+            const iso = plusDaysIso(d)
+            return h('button', { type: 'button', key: lbl, className: 'stoa-qdate', 'data-on': nextDue === iso ? '1' : '0',
+              onClick: () => setNextDue(iso) }, lbl)
+          })),
+        h('button', { type: 'button', className: 'stoa-proplink stoa-sub', onClick: () => setAddPersonOpen(v => !v) },
+          addPersonOpen ? '− Hide new stakeholder' : '+ Add stakeholder from call')),
+      addPersonOpen ? h('div', { className: 'stoa-form', style: { marginTop: 2 } },
+        h(Field, { label: 'Name', value: person.name, placeholder: 'e.g. Priya Raman', onChange: e => setPerson({ ...person, name: e.target.value }) }),
+        h(Field, { label: 'Role on deal', value: person.role, placeholder: 'Economic buyer, security…', onChange: e => setPerson({ ...person, role: e.target.value }) }),
+        h(Field, { label: 'Title', value: person.title, placeholder: 'VP Engineering', onChange: e => setPerson({ ...person, title: e.target.value }) }),
+        h(Field, { label: 'Email', type: 'email', value: person.email, placeholder: 'name@company.com', onChange: e => setPerson({ ...person, email: e.target.value }) })) : null,
+      h('div', { className: 'stoa-call-foot' },
+        h('span', { className: 'stoa-sub' }, 'Saves notes, next step & stage together'),
+        h(Btn, { kind: 'primary', disabled: !canFinish || saving, onClick: finish },
+          saving ? 'Saving…' : ('✓  Finish & Log ' + (kind === 'meeting' ? 'Meeting ' : 'Call ')),
+          h('kbd', { className: 'stoa-kbd' }, '⌘↵')))))
+}
+
+function RecordPage({ id, state: shown, sessionId, back, backLabel, openRecord, openGroup, openCompany, openClient, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'deal', id], queryFn: () => rest('/deal/' + encodeURIComponent(id)), staleTime: 1500 })
+  const callModeId = useValue($callMode)
   const [busy, setBusy] = useState(false)
   const [nextForm, setNextForm] = useState('') // '', 'done' or 'plan'
   const deal = query.data
@@ -6551,8 +10020,8 @@ function RecordPage({ id, state: shown, sessionId, back, backLabel, openRecord, 
     if (was.current === 'open' && deal.status === 'won' && deal.in_delivery) { setJustWon(true); setNextForm('plan') }
     was.current = deal.status
   }, [deal ? deal.status : ''])
-  if (query.error) return h('div', null, h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'That record is no longer on the desk.'))
-  if (!deal) return h('div', null, h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'That record is no longer on the desk.'))
+  if (!deal) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const elsewhere = Boolean(deal.pipeline && shown.pipeline && deal.pipeline.id !== shown.pipeline)
   const state = deal.playbook ? { ...shown, playbook: deal.playbook } : shown
   const pb = state.playbook, terms = pb.terms
@@ -6572,12 +10041,22 @@ function RecordPage({ id, state: shown, sessionId, back, backLabel, openRecord, 
     if (deal.group) where.push(h('span', { key: 'g' }, 'in ', h('button', { type: 'button', className: 'stoa-proplink', onClick: () => openGroup(deal.group) }, deal.group), forClient))
   }
   const status = deal.status === 'won' ? pb.won.label + (deal.delivery_label ? ' · ' + deal.delivery_label : '') : deal.status === 'lost' ? pb.lost.label : ''
+  const inCall = callModeId === deal.id
+  const hasCallDraft = Boolean(($callDrafts.get(deal.id) || {}).notes && String($callDrafts.get(deal.id).notes).trim())
+  const notesAndLog = [
+    h(Section, { key: 'notes', title: 'Notes' }, h(RecordNotes, { key: 'notes-' + deal.id, deal, bare: true })),
+    h('section', { key: 'people', className: 'stoa-box stoa-rpsec' }, h(People, { deal, term: pb.terms.deal, title: pb.shape === 'deals' ? 'People' : 'Other people', whole: pb.shape === 'deals' })),
+    SDK.RecordExtra ? h(SDK.RecordExtra, { key: 'extra', deal }) : null,
+    h(Timeline, { key: 'tl', deal, sessionId })
+  ]
   return h('div', { className: 'stoa-rp' },
-    h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, [elsewhere ? deal.pipeline.name : '', cap(terms.deal)].filter(Boolean).join(' · ')),
-        h('h2', { className: 'stoa-rptitle' }, deal.name),
+        h('div', { className: 'stoa-rptitle-row' },
+          h('h2', { className: 'stoa-rptitle' }, deal.name),
+          drawer ? null : h(PinBtn, { state: shown, kind: 'record', id: deal.id, name: deal.name, sub: deal.company || deal.group || cap(terms.deal) })),
         where.length ? h('div', { className: 'stoa-rpwhere' }, where.flatMap((item, index) => (index ? [h('span', { key: 's' + index, className: 'stoa-rpsep', 'aria-hidden': true }, ' / '), item] : [item]))) : null,
         h('div', { className: 'stoa-chips' },
           status ? h(Chip, { tone: deal.status === 'won' ? 'good' : '' }, status) : null,
@@ -6587,20 +10066,28 @@ function RecordPage({ id, state: shown, sessionId, back, backLabel, openRecord, 
           deal.pending_task ? h(Chip, { tone: 'good' }, 'draft waiting') : null)),
       h('div', { className: 'stoa-rpfig' },
         deal.value ? h('b', null, money(deal.value, pb.currency)) : null,
-        h('span', { className: 'stoa-sub' }, [deal.owner, open && inStage !== null ? (inStage === 0 ? 'in this stage since today' : inStage + 'd in this stage') : ''].filter(Boolean).join(' · ')))),
-    h(Path, { deal, pb, busy, run }),
-    h('div', { className: 'stoa-rpbar' },
-      h('div', { className: 'stoa-rpnext' },
-        h('small', { className: 'stoa-eyebrow' }, stepName),
+        h('span', { className: 'stoa-sub' }, [deal.owner, open && inStage !== null ? (inStage === 0 ? 'in this stage since today' : inStage + 'd in ' + (deal.stage_label || 'stage')) : ''].filter(Boolean).join(' · ')))),
+    inCall ? h(CallMode, { key: 'cm:' + deal.id, deal, pb, sessionId, onExit: () => $callMode.set('') }) : null,
+    inCall ? null : h(Path, { deal, pb, busy, run, compact: Boolean(drawer) }),
+    inCall ? null : h('div', { className: 'stoa-rpcmd' },
+      h('div', { className: 'stoa-rpcmd-main' },
+        h('div', { className: 'stoa-rpcmd-top' },
+          h('small', { className: 'stoa-eyebrow' }, stepName),
+          active && deal.next_step && deal.next_due ? h('span', { className: 'stoa-rpcmd-due', 'data-tone': dueTone(deal) }, dueLabel(deal)) : null),
         active ? (deal.next_step
-          ? h('div', { className: 'stoa-rpnextline' }, h('span', { className: 'stoa-name' }, deal.next_step), deal.next_due ? h('span', { className: 'stoa-num', 'data-tone': dueTone(deal) }, dueLabel(deal)) : null)
-          : h('div', { className: 'stoa-sub' }, open ? 'Nothing planned.' : 'Nothing planned for ' + phase + ' yet.'))
+          ? h('div', { className: 'stoa-rpcmd-step' }, deal.next_step)
+          : h('div', { className: 'stoa-sub' }, open ? 'Nothing planned yet — set the next concrete move.' : 'Nothing planned for ' + phase + ' yet.'))
           : h('div', { className: 'stoa-sub' }, (deal.status === 'won' ? pb.won.label + (deal.delivery_label ? ' and ' + deal.delivery_label.toLowerCase() : '') + '. What follows goes on its people and its company.'
             : pb.lost.label + (deal.lost_reason ? ': ' + deal.lost_reason : '') + '. Nothing more to do here unless it is reopened.'))),
-      h('div', { className: 'stoa-btns', style: { marginTop: 0 } },
-        active && deal.next_step ? h(Btn, { disabled: busy, title: 'The next step is done: log it and say what comes next', onClick: () => setNextForm(nextForm === 'done' ? '' : 'done') }, 'Done') : null,
-        active ? h(Btn, { kind: !open && !deal.next_step ? 'primary' : '', disabled: busy, onClick: () => { setJustWon(false); setNextForm(nextForm === 'plan' ? '' : 'plan') } }, deal.next_step ? 'Change' : open ? 'Plan the next step' : 'Plan the ' + phase + ' step') : null,
-        active ? h(Btn, { disabled: busy, onClick: () => run({ verb: 'draft' }) }, 'Draft follow-up') : null,
+      h('div', { className: 'stoa-rpcmd-acts' },
+        h('div', { className: 'stoa-rpcmd-pri' },
+          active && deal.next_step ? h(Btn, { kind: 'primary', disabled: busy, title: 'Mark this step done and plan what comes next', onClick: () => setNextForm(nextForm === 'done' ? '' : 'done') }, '✓  Complete') : null,
+          active && !deal.next_step ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => { setJustWon(false); setNextForm(nextForm === 'plan' ? '' : 'plan') } }, '+  Plan ' + (open ? 'next' : phase) + ' step') : null,
+          active ? h(Btn, { kind: 'go', disabled: busy, onClick: () => run({ verb: 'draft' }) }, '✦  Draft follow-up') : null,
+          !drawer ? h(Btn, { disabled: busy, title: 'Open pre-call brief & live call scratchpad (⇧⌘C)', onClick: () => $callMode.set(deal.id) },
+            hasCallDraft ? '●  Resume Call' : 'Call Mode') : null,
+          open && deal.advance ? h(Btn, { disabled: busy, onClick: () => run({ verb: 'advance', extra: deal.stage }) }, deal.advance + '  →') : null),
+        active && deal.next_step ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => { setJustWon(false); setNextForm(nextForm === 'plan' ? '' : 'plan') } }, 'Change') : null,
         active ? h(Snooze, { deal, busy, run }) : null,
         open ? h('select', { className: 'stoa-select', value: '', disabled: busy, 'aria-label': pb.lost.label,
           onChange: event => { if (event.target.value !== '') run({ verb: 'lost', extra: event.target.value }) } },
@@ -6608,21 +10095,21 @@ function RecordPage({ id, state: shown, sessionId, back, backLabel, openRecord, 
         deal.status === 'won' && (deal.delivery_stages || []).length ? h('select', { className: 'stoa-select', value: deal.delivery || '', disabled: busy,
           'aria-label': 'Where the work stands', title: 'Where the work stands', onChange: event => run({ verb: 'update', delivery: event.target.value }) },
         deal.delivery_stages.map(stage => h('option', { key: stage.id, value: stage.id }, stage.label))) : null,
-        !open ? h(Btn, { disabled: busy, onClick: () => run({ verb: 'reopen' }) }, 'Reopen') : null,
-        open && deal.advance ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => run({ verb: 'advance', extra: deal.stage }) }, deal.advance + '  →') : null,
+        !open ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => run({ verb: 'reopen' }) }, 'Reopen') : null,
         h(RemoveRecord, { deal, after: back }))),
-    nextForm && active ? h('div', { className: 'stoa-box', style: { marginTop: 10 } }, h(NextStep, { deal, mode: nextForm === 'done' && deal.next_step ? 'done' : 'plan',
+    !inCall && nextForm && active ? h('div', { className: 'stoa-box', style: { marginTop: 10 } }, h(NextStep, { deal, mode: nextForm === 'done' && deal.next_step ? 'done' : 'plan',
       lead: justWon ? pb.won.label + ', and now in ' + phase + '. What is the first ' + phase + ' step?' + (deal.next_step ? ' It replaces “' + deal.next_step + '”.' : '') : '',
       close: () => { setNextForm(''); setJustWon(false) } })) : null,
-    h('div', { className: 'stoa-rpgrid' },
-      h('div', { className: 'stoa-rpcol' }, h(RecordDetails, { deal, pb, state, openGroup, openCompany }), h(RecordMotions, { deal })),
-      h('div', { className: 'stoa-rpcol' },
-        h(Section, { title: 'Notes' }, h(RecordNotes, { key: 'notes-' + deal.id, deal, bare: true })),
-        // On a deal everyone is a person on it. Where the record is itself a person (a candidate, a lead) these are the others.
-        h('section', { className: 'stoa-box stoa-rpsec' }, h(People, { deal, term: pb.terms.deal, title: pb.shape === 'deals' ? 'People' : 'Other people', whole: pb.shape === 'deals' })),
-        SDK.RecordExtra ? h(SDK.RecordExtra, { deal }) : null,
-        h(Timeline, { deal, sessionId })),
-      h(RecordRelated, { deal, pb, state, openRecord, openGroup, openCompany, openClient })))
+    inCall ? null : (drawer
+      ? h('div', { className: 'stoa-rpcol', style: { marginTop: 14 } },
+          ...notesAndLog,
+          h(RecordDetails, { deal, pb, state, openGroup, openCompany }),
+          h(RecordMotions, { deal }),
+          h(RecordRelated, { deal, pb, state, openRecord, openGroup, openCompany, openClient }))
+      : h('div', { className: 'stoa-rpgrid' },
+          h('div', { className: 'stoa-rpcol' }, h(RecordDetails, { deal, pb, state, openGroup, openCompany }), h(RecordMotions, { deal })),
+          h('div', { className: 'stoa-rpcol' }, ...notesAndLog),
+          h(RecordRelated, { deal, pb, state, openRecord, openGroup, openCompany, openClient }))))
 }
 
 /** The records in a group or at a company, a stage at a time in the playbook's order, the closed ones last. */
@@ -6642,15 +10129,20 @@ function ByStage({ records, pb, openRecord, showCompany }) {
 }
 
 /** Someone known there: their name, what they are, where they are on the desk. */
-function PersonLine({ person, openRecord, remove, busy }) {
+function PersonLine({ person, openRecord, openPerson, remove, busy }) {
   const where = person.primary ? '' : person.on === 'record' ? 'on ' + person.record_name : ''
+  const roleClean = String(person.role || '').trim()
   return h('div', { className: 'stoa-person' },
     h('span', { className: 'stoa-grow' },
-      person.record && person.primary
-        ? h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => openRecord(person.record) }, person.name)
-        : h('span', { className: 'stoa-name' }, person.name),
-      person.role || person.title ? h('span', { className: 'stoa-sub' }, '  ' + [person.role, person.title].filter(Boolean).join(' · ')) : null,
-      person.email || person.phone || where ? h('span', { className: 'stoa-sub', style: { display: 'block', overflowWrap: 'anywhere' } },
+      h('span', { style: { display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 } },
+        openPerson
+          ? h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => openPerson(person) }, person.name)
+          : person.record && person.primary
+            ? h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => openRecord(person.record) }, person.name)
+            : h('span', { className: 'stoa-name' }, person.name),
+        roleClean ? h(RoleBadge, { role: roleClean }) : null,
+        person.title ? h('span', { className: 'stoa-sub' }, person.title) : null),
+      person.email || person.phone || where ? h('span', { className: 'stoa-sub', style: { display: 'block', overflowWrap: 'anywhere', marginTop: 2 } },
         [person.email, person.phone, where].filter(Boolean).join(' · ')) : null),
     remove ? h('button', { type: 'button', className: 'stoa-icon', style: { width: 24, height: 24 }, disabled: busy, title: 'Take ' + person.name + ' off',
       'aria-label': 'Remove ' + person.name, onClick: remove }, h(Icon, { name: 'x', size: 12 })) : null)
@@ -6666,7 +10158,7 @@ function Lately({ entries, openRecord }) {
       h('div', { className: 'stoa-sub' }, [ago(entry.at), entry.by].filter(Boolean).join(' · '))))))
 }
 
-function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openClient, onRenamed }) {
+function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openClient, onRenamed, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'group', name], queryFn: () => rest('/group', { method: 'POST', body: { name } }), staleTime: 1500 })
   const blank = { name: '', email: '', title: '', role: '', phone: '' }
   const [draft, setDraft] = useState(null) // null until something is edited
@@ -6677,8 +10169,8 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
   const [addingRecord, setAddingRecord] = useState(false)
   const [v, setV] = useState(blank)
   const data = query.data
-  if (query.error) return h('div', null, h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'That one is no longer on the desk.'))
-  if (!data) return h('div', null, h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'That one is no longer on the desk.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, group = data.group, term = pb.terms.group
   const company = data.company // set when a group here is a company: one place for both
   const was = { title: group.name, client: group.client, status: group.status, value: group.value ? String(group.value) : '', note: group.note, fields: {},
@@ -6731,12 +10223,69 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
   const sub = company ? [company.domain, group.status !== 'open' ? group.status_label.toLowerCase() : ''].filter(Boolean).join(' · ')
     : [group.client ? 'for ' + group.client : 'No client named yet', group.status !== 'open' ? group.status_label.toLowerCase() : ''].filter(Boolean).join(' · ')
   const ours = data.people.filter(person => person.on === 'group'), theirs = data.people.filter(person => person.on !== 'group')
+  const covered = new Set(data.people.map(p => (roleInfo(p.role) || {}).kind).filter(k => k && k !== 'other'))
+  const colDetails = h('div', { className: 'stoa-rpcol' },
+    h(Section, { title: 'Details', aside: h(Btn, { kind: 'quiet', onClick: () => { setEditing(!editing); setDraft(null) } }, editing ? 'Close' : 'Edit') },
+      editing ? h('div', null,
+        h('div', { className: 'stoa-form', 'data-one': '1', style: { marginTop: 0 } },
+          h(Field, { label: 'Name', value: now.title, onChange: event => set({ title: event.target.value }) }),
+          company ? h(Field, { label: 'Email domain', value: now.domain, placeholder: 'kestrel.com', title: 'Mail from anyone at this domain is recognised as coming from here',
+            onChange: event => set({ domain: event.target.value }) })
+            : h(Field, { label: 'Client', value: now.client, placeholder: 'The company it is for', title: 'The company that pays: not always the company on a ' + pb.terms.deal,
+              onChange: event => set({ client: event.target.value }) }),
+          h(Field, { label: 'Status' },
+            h('select', { className: 'stoa-field', value: now.status, onChange: event => set({ status: event.target.value }) },
+              GROUP_STATUS.map(pair => h('option', { key: pair[0], value: pair[0] }, pair[1])))),
+          noFees(state) ? null : h(Field, { label: cap(pb.terms.value) + ' for each ' + pb.terms.deal, value: now.value, placeholder: 'Left blank: each says its own',
+            title: 'A new ' + pb.terms.deal + ' here takes this unless it brings its own', onChange: event => set({ value: event.target.value }) }),
+          (group.facts || []).filter(item => !(noFees(state) && FEE_FACTS.includes(item.key))).map(item => h(Field, { key: item.key, label: item.label, value: fact(item), onChange: event => set({ fields: { ...now.fields, [item.key]: event.target.value } }) }))),
+        h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: busy || !now.title.trim() || !draft, onClick: save }, 'Save'),
+          h(Btn, { kind: 'quiet', disabled: busy, onClick: () => { setDraft(null); setEditing(false) } }, 'Cancel')))
+        : h(Facts, { rows: [company ? ['Email domain', company.domain ? company.domain + (company.domain_known ? '' : ' (from their email)') : ''] : ['Client', group.client],
+          ['Status', group.status_label], ...(noFees(state) ? [] : [[cap(pb.terms.value) + ' for each ' + pb.terms.deal, group.value ? money(group.value, pb.currency) : '']])]
+          .concat((group.facts || []).filter(item => !(noFees(state) && FEE_FACTS.includes(item.key))).map(item => [item.label, item.value])) })),
+    h(Section, { title: 'Notes' },
+      h('textarea', { className: 'stoa-field stoa-notes', style: { marginTop: 0 }, rows: 4, value: note === null ? group.note : note,
+        placeholder: 'What to know about them: how they decide, what was agreed, what to avoid…', onChange: event => setNote(event.target.value) }),
+      company && company.note && company.note !== (note === null ? group.note : note) ? h('p', { className: 'stoa-sub', style: { margin: '8px 0 0', whiteSpace: 'pre-line' } }, 'Kept on the company before: ' + company.note) : null,
+      note !== null && note !== group.note ? h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: busy, onClick: saveNote }, 'Save notes'),
+        h(Btn, { kind: 'quiet', disabled: busy, onClick: () => setNote(null) }, 'Cancel')) : null))
+  const colDeals = h('div', { className: 'stoa-rpcol' },
+    addingRecord ? h(NewRecord, { state, preset: { group: group.name, company: company ? company.name : '' }, close: () => setAddingRecord(false),
+      opened: id => { setAddingRecord(false); if (id) openRecord(id) } }) : null,
+    h(Section, { main: true, title: cap(pb.terms.deals) + ' (' + data.records.length + ')' },
+      h(ByStage, { records: data.records, pb, openRecord, showCompany: !company })))
+  const colPeople = h('div', { className: 'stoa-rpcol' },
+    company && data.billing ? h(ClientBilling, { key: 'bill:' + group.name, name: group.name, billing: data.billing, pb }) : null,
+    h(Section, { title: company ? 'Buying committee & people' : 'On their side', aside: h(Btn, { kind: 'quiet', onClick: () => setAddingPerson(!addingPerson) }, addingPerson ? 'Close' : '+  Person') },
+      company && data.people.length > 0 && !addingPerson ? h('div', { className: 'stoa-committee' },
+        h('span', { className: 'stoa-committee-roles' },
+          h('b', { style: { fontWeight: 600, color: 'var(--ui-text-primary)' } }, plural(data.people.length, 'contact', 'contacts')),
+          covered.has('buyer') ? h('span', null, '· Economic Buyer ✓') : null,
+          covered.has('champion') ? h('span', null, '· Champion ✓') : null,
+          covered.has('evaluator') ? h('span', null, '· Evaluator ✓') : null)) : null,
+      ours.map(person => h(PersonLine, { key: 'g' + person.id, person, openRecord, busy,
+        remove: () => send('/group/person', { verb: 'remove', group: group.name, person: String(person.id) }) })),
+      theirs.map(person => h(PersonLine, { key: 'r' + person.id, person, openRecord })),
+      !data.people.length && !addingPerson ? h('div', { className: 'stoa-sub' }, company ? 'Nobody yet.' : 'Nobody yet. Add the people you deal with there, and what they send is recognised.') : null,
+      addingPerson ? h('div', null,
+        h('div', { className: 'stoa-form', 'data-one': '1' },
+          h(Field, { label: 'Name', autoFocus: true, value: v.name, onChange: field('name'), onKeyDown: enter }),
+          h(Field, { label: 'Role here', value: v.role, placeholder: company ? 'Economic buyer, champion…' : 'Hiring manager, sponsor…', onChange: field('role'), onKeyDown: enter }),
+          h(Field, { label: 'Title', value: v.title, onChange: field('title'), onKeyDown: enter }),
+          h(Field, { label: 'Email', type: 'email', value: v.email, onChange: field('email'), onKeyDown: enter }),
+          h(Field, { label: 'Phone', type: 'tel', value: v.phone, onChange: field('phone'), onKeyDown: enter })),
+        company ? h(RolePresets, { value: v.role, onPick: role => setV({ ...v, role }) }) : null,
+        h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: busy || !v.name.trim(), onClick: addPerson }, 'Add'))) : null),
+    h(Section, { title: 'Lately' }, h(Lately, { entries: data.activity || [], openRecord })))
   return h('div', { className: 'stoa-rp' },
-    h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, cap(term)),
-        h('h2', { className: 'stoa-rptitle' }, group.name),
+        h('div', { className: 'stoa-rptitle-row' },
+          h('h2', { className: 'stoa-rptitle' }, group.name),
+          drawer ? null : h(PinBtn, { state, kind: 'group', id: group.name, name: group.name, sub: cap(term) })),
         !company && group.client ? h('div', { className: 'stoa-rpwhere' }, 'for ', h('button', { type: 'button', className: 'stoa-proplink', onClick: () => openClient(group.client) }, group.client),
           group.status !== 'open' ? h('span', { className: 'stoa-sub' }, '  ·  ' + group.status_label.toLowerCase()) : null)
           : sub ? h('div', { className: 'stoa-rpwhere stoa-sub' }, sub) : null),
@@ -6746,64 +10295,19 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
         h(Btn, { kind: 'primary', onClick: () => setAddingRecord(!addingRecord) }, addingRecord ? 'Close' : '+  New ' + pb.terms.deal + ' here'),
         data.records.length ? h(Btn, { disabled: busy, title: 'A CSV of the ' + pb.terms.deals + ' here and nothing else, with every column', onClick: () => exportIt(false) }, 'Export') : null,
         data.records.length && !company ? h(Btn, { disabled: busy, title: 'The copy to hand the client: no value, owner, next steps, dates or sources', onClick: () => exportIt(true) }, 'Copy to share') : null)),
-    h('div', { className: 'stoa-rpgrid' },
-      h('div', { className: 'stoa-rpcol' },
-        h(Section, { title: 'Details', aside: h(Btn, { kind: 'quiet', onClick: () => { setEditing(!editing); setDraft(null) } }, editing ? 'Close' : 'Edit') },
-          editing ? h('div', null,
-            h('div', { className: 'stoa-form', 'data-one': '1', style: { marginTop: 0 } },
-              h(Field, { label: 'Name', value: now.title, onChange: event => set({ title: event.target.value }) }),
-              company ? h(Field, { label: 'Email domain', value: now.domain, placeholder: 'kestrel.com', title: 'Mail from anyone at this domain is recognised as coming from here',
-                onChange: event => set({ domain: event.target.value }) })
-                : h(Field, { label: 'Client', value: now.client, placeholder: 'The company it is for', title: 'The company that pays: not always the company on a ' + pb.terms.deal,
-                  onChange: event => set({ client: event.target.value }) }),
-              h(Field, { label: 'Status' },
-                h('select', { className: 'stoa-field', value: now.status, onChange: event => set({ status: event.target.value }) },
-                  GROUP_STATUS.map(pair => h('option', { key: pair[0], value: pair[0] }, pair[1])))),
-              noFees(state) ? null : h(Field, { label: cap(pb.terms.value) + ' for each ' + pb.terms.deal, value: now.value, placeholder: 'Left blank: each says its own',
-                title: 'A new ' + pb.terms.deal + ' here takes this unless it brings its own', onChange: event => set({ value: event.target.value }) }),
-              (group.facts || []).filter(item => !(noFees(state) && FEE_FACTS.includes(item.key))).map(item => h(Field, { key: item.key, label: item.label, value: fact(item), onChange: event => set({ fields: { ...now.fields, [item.key]: event.target.value } }) }))),
-            h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: busy || !now.title.trim() || !draft, onClick: save }, 'Save'),
-              h(Btn, { kind: 'quiet', disabled: busy, onClick: () => { setDraft(null); setEditing(false) } }, 'Cancel')))
-            : h(Facts, { rows: [company ? ['Email domain', company.domain ? company.domain + (company.domain_known ? '' : ' (from their email)') : ''] : ['Client', group.client],
-              ['Status', group.status_label], ...(noFees(state) ? [] : [[cap(pb.terms.value) + ' for each ' + pb.terms.deal, group.value ? money(group.value, pb.currency) : '']])]
-              .concat((group.facts || []).filter(item => !(noFees(state) && FEE_FACTS.includes(item.key))).map(item => [item.label, item.value])) })),
-        h(Section, { title: 'Notes' },
-          h('textarea', { className: 'stoa-field stoa-notes', style: { marginTop: 0 }, rows: 4, value: note === null ? group.note : note,
-            placeholder: 'What to know about them: how they decide, what was agreed, what to avoid…', onChange: event => setNote(event.target.value) }),
-          company && company.note && company.note !== (note === null ? group.note : note) ? h('p', { className: 'stoa-sub', style: { margin: '8px 0 0', whiteSpace: 'pre-line' } }, 'Kept on the company before: ' + company.note) : null,
-          note !== null && note !== group.note ? h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: busy, onClick: saveNote }, 'Save notes'),
-            h(Btn, { kind: 'quiet', disabled: busy, onClick: () => setNote(null) }, 'Cancel')) : null)),
-      h('div', { className: 'stoa-rpcol' },
-        addingRecord ? h(NewRecord, { state, preset: { group: group.name, company: company ? company.name : '' }, close: () => setAddingRecord(false),
-          opened: id => { setAddingRecord(false); if (id) openRecord(id) } }) : null,
-        h(Section, { main: true, title: cap(pb.terms.deals) + ' (' + data.records.length + ')' },
-          h(ByStage, { records: data.records, pb, openRecord, showCompany: !company }))),
-      h('div', { className: 'stoa-rpcol' },
-        company && data.billing ? h(ClientBilling, { key: 'bill:' + group.name, name: group.name, billing: data.billing, pb }) : null,
-        h(Section, { title: company ? 'People there' : 'On their side', aside: h(Btn, { kind: 'quiet', onClick: () => setAddingPerson(!addingPerson) }, addingPerson ? 'Close' : '+  Person') },
-          ours.map(person => h(PersonLine, { key: 'g' + person.id, person, openRecord, busy,
-            remove: () => send('/group/person', { verb: 'remove', group: group.name, person: String(person.id) }) })),
-          theirs.map(person => h(PersonLine, { key: 'r' + person.id, person, openRecord })),
-          !data.people.length && !addingPerson ? h('div', { className: 'stoa-sub' }, company ? 'Nobody yet.' : 'Nobody yet. Add the people you deal with there, and what they send is recognised.') : null,
-          addingPerson ? h('div', null,
-            h('div', { className: 'stoa-form', 'data-one': '1' },
-              h(Field, { label: 'Name', autoFocus: true, value: v.name, onChange: field('name'), onKeyDown: enter }),
-              h(Field, { label: 'Role here', value: v.role, placeholder: company ? 'Decision maker, finance…' : 'Hiring manager, sponsor…', onChange: field('role'), onKeyDown: enter }),
-              h(Field, { label: 'Title', value: v.title, onChange: field('title'), onKeyDown: enter }),
-              h(Field, { label: 'Email', type: 'email', value: v.email, onChange: field('email'), onKeyDown: enter }),
-              h(Field, { label: 'Phone', type: 'tel', value: v.phone, onChange: field('phone'), onKeyDown: enter })),
-            h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: busy || !v.name.trim(), onClick: addPerson }, 'Add'))) : null),
-        h(Section, { title: 'Lately' }, h(Lately, { entries: data.activity || [], openRecord })))))
+    drawer
+      ? h('div', { className: 'stoa-rpcol', style: { marginTop: 14 } }, colDeals, colPeople, colDetails)
+      : h('div', { className: 'stoa-rpgrid' }, colDetails, colDeals, colPeople))
 }
 
-function CompanyPage({ name, state, back, backLabel, openRecord, openGroup }) {
+function CompanyPage({ name, state, back, backLabel, openRecord, openGroup, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'company', name], queryFn: () => rest('/company', { method: 'POST', body: { name } }), staleTime: 1500 })
   const [note, setNote] = useState(null) // null until edited
   const [domain, setDomain] = useState(null)
   const [busy, setBusy] = useState(false)
   const data = query.data
-  if (query.error) return h('div', null, h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'Nothing on the desk is at that company any more.'))
-  if (!data) return h('div', null, h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'Nothing on the desk is at that company any more.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, company = data.company || { name, domain: '', note: '' }
   const changed = (note !== null && note !== company.note) || (domain !== null && domain.trim().toLowerCase() !== company.domain)
   const save = () => {
@@ -6818,11 +10322,13 @@ function CompanyPage({ name, state, back, backLabel, openRecord, openGroup }) {
     [pb.lost.label, String(data.lost || 0)], ['Last touch', ago(data.last_touch) || '—']]
   const groups = uniq((data.records || []).map(record => record.group))
   return h('div', { className: 'stoa-rp' },
-    h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, 'Company'),
-        h('h2', { className: 'stoa-rptitle' }, company.name),
+        h('div', { className: 'stoa-rptitle-row' },
+          h('h2', { className: 'stoa-rptitle' }, company.name),
+          drawer ? null : h(PinBtn, { state, kind: 'company', id: company.name, name: company.name, sub: 'Company' })),
         h('div', { className: 'stoa-rpwhere stoa-sub' }, company.domain || 'No email domain known yet')),
       h('div', { className: 'stoa-rpstats' }, stats.map(pair => h('div', { key: pair[0] }, h('span', { className: 'stoa-eyebrow' }, pair[0]), h('b', null, pair[1]))))),
     h('div', { className: 'stoa-rpgrid' },
@@ -6965,7 +10471,7 @@ function Clients({ state, openClient }) {
   const text = filter.text.toLowerCase()
   const rows = (state.clients || []).filter(row => !text || row.name.toLowerCase().includes(text))
   if (!rows.length) return h('p', { className: 'stoa-sub' }, text ? 'No client matches “' + filter.text + '”.' : 'No client yet. Name the client on a ' + pb.terms.group + ' (open it, then Edit), and it is listed here.')
-  return h('div', { className: 'stoa-companies' },
+  return h('div', { className: 'stoa-tablewrap' }, h('div', { className: 'stoa-companies' },
     h('div', { className: 'stoa-crow stoa-chead', 'data-cols': '6' }, ['Client', cap(pb.terms.groups), 'Open', pb.won.label, 'Billing', 'Owed'].map(label => h('span', { key: label, className: 'stoa-eyebrow' }, label))),
     rows.map(row => h('button', { type: 'button', key: row.key, className: 'stoa-crow', 'data-cols': '6', onClick: () => openClient(row.name) },
       h('span', { className: 'stoa-name stoa-clip' }, row.name),
@@ -6974,10 +10480,10 @@ function Clients({ state, openClient }) {
       h('span', { className: 'stoa-num' }, row.won ? String(row.won) : '—'),
       h('span', { className: 'stoa-clip stoa-sub' }, row.terms && row.terms.kind ? (row.terms.kind === 'hourly' ? exact(row.terms.rate, pb.currency) + '/h' : exact(row.terms.rate, pb.currency) + '/mo')
         + (row.to_bill ? ' · ' + row.to_bill + ' to bill' : '') : 'by placement'),
-      h('span', { className: 'stoa-num', 'data-tone': row.overdue ? 'bad' : '' }, row.owed ? exact(row.owed, pb.currency) : '—'))))
+      h('span', { className: 'stoa-num', 'data-tone': row.overdue ? 'bad' : '' }, row.owed ? exact(row.owed, pb.currency) : '—')))))
 }
 
-function ClientPage({ name, state, back, backLabel, openRecord, openGroup }) {
+function ClientPage({ name, state, back, backLabel, openRecord, openGroup, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'client', name], queryFn: () => rest('/client', { method: 'POST', body: { name } }), staleTime: 1500 })
   const [note, setNote] = useState(null)
   const [domain, setDomain] = useState(null)
@@ -6985,8 +10491,8 @@ function ClientPage({ name, state, back, backLabel, openRecord, openGroup }) {
   const [opening, setOpening] = useState(false)
   const [newName, setNewName] = useState('')
   const data = query.data
-  if (query.error) return h('div', null, h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'No client by that name is on the desk any more.'))
-  if (!data) return h('div', null, h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'No client by that name is on the desk any more.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, client = data.client, term = pb.terms.group
   const changed = (note !== null && note !== client.note) || (domain !== null && domain.trim().toLowerCase() !== client.domain)
   const save = () => {
@@ -7010,11 +10516,13 @@ function ClientPage({ name, state, back, backLabel, openRecord, openGroup }) {
     [cap(pb.terms.groups), String(data.searches.filter(row => row.status === 'open' || row.status === 'hold').length)],
     [pb.won.label, String(data.won)], ['Owed', billing.owed ? exact(billing.owed, pb.currency) : '—']]
   return h('div', { className: 'stoa-rp' },
-    h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, 'Client'),
-        h('h2', { className: 'stoa-rptitle' }, client.name),
+        h('div', { className: 'stoa-rptitle-row' },
+          h('h2', { className: 'stoa-rptitle' }, client.name),
+          drawer ? null : h(PinBtn, { state, kind: 'client', id: client.name, name: client.name, sub: 'Client' })),
         h('div', { className: 'stoa-rpwhere stoa-sub' }, [termsLine(billing.terms, pb.currency, client.name), client.domain].filter(Boolean).join('  ·  ') || 'Billed by placement')),
       h('div', { className: 'stoa-rpstats' }, stats.map(pair => h('div', { key: pair[0] }, h('span', { className: 'stoa-eyebrow' }, pair[0]), h('b', null, pair[1]))))),
     h('div', { className: 'stoa-rpbar', 'data-plain': '1' },
@@ -7055,6 +10563,164 @@ function ClientPage({ name, state, back, backLabel, openRecord, openGroup }) {
         h(Section, { title: 'Lately' }, h(Lately, { entries: data.activity || [], openRecord })))))
 }
 
+/** 360° Person Inspector: buying committee role, contact details, linked deals, and recent touchpoints. */
+function PersonInspector({ personKey, state, dbData, openRecord, openAccount, startCall }) {
+  const [editing, setEditing] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [form, setForm] = useState(null)
+  useEffect(() => { setEditing(false); setForm(null); setCopied(false) }, [personKey])
+  if (!dbData) return h('div', { className: 'stoa-sub' }, 'Loading…')
+  const peopleRows = dbData.people || []
+  const row = peopleRows.find(item => item.key === personKey) || peopleRows.find(item => sameName(item.name, personKey))
+  if (!row) return h('div', { className: 'stoa-box stoa-sub' }, 'That person is not on the desk any more.')
+  const pb = state.playbook, how = row.edit || {}
+  const recDeal = how.record ? ((dbData.deals || []).find(d => d.id === how.record) || null) : null
+  const effectiveRole = String((recDeal && recDeal.fields && recDeal.fields.role) || row.role || '').trim()
+  const linkedDeals = (row.records || [])
+    .map(r => (state.deals || []).find(d => d.id === r.id) || { id: r.id, name: r.name, status: r.state || 'open', stage_label: cap(r.state || 'open') })
+  const primaryDeal = linkedDeals.find(d => d.status === 'open') || linkedDeals[0] || null
+  const linkedIds = new Set((row.records || []).map(r => r.id))
+  const touches = (state.activity || []).filter(entry => entry.deal && linkedIds.has(entry.deal)).slice(0, 8)
+  const savePatch = async patch => {
+    if (busy) return false
+    setBusy(true)
+    try {
+      if (how.record) {
+        const body = { verb: 'update' }
+        if (patch.name !== undefined) body.name = patch.name
+        if (patch.email !== undefined) body.email = patch.email
+        if (patch.phone !== undefined) body.phone = patch.phone
+        if (patch.linkedin !== undefined) body.linkedin = patch.linkedin
+        if (patch.title !== undefined || patch.role !== undefined) {
+          body.fields = {}
+          if (patch.title !== undefined) body.fields.title = patch.title
+          if (patch.role !== undefined) body.fields.role = patch.role
+        }
+        await act(how.record, body)
+      } else if (how.deal) {
+        const body = { verb: 'update', person: how.person, ...patch }
+        if (patch.name !== undefined) { body.new_name = patch.name; delete body.name }
+        const result = await rest('/deal/' + encodeURIComponent(how.deal) + '/person', { method: 'POST', body })
+        if (result && result.last) offerUndo(result.last)
+        refresh()
+      } else if (how.group) {
+        const body = { verb: 'update', group: how.group, person: how.person, ...patch }
+        if (patch.name !== undefined) { body.new_name = patch.name; delete body.name }
+        const result = await rest('/group/person', { method: 'POST', body })
+        if (result && result.last) offerUndo(result.last)
+        refresh()
+      }
+      queryClient.invalidateQueries({ queryKey: ['stoa', 'database'] })
+      setBusy(false)
+      return true
+    } catch (error) {
+      host.notifyError(error, 'Stoa could not save that')
+      setBusy(false)
+      return false
+    }
+  }
+  const openEdit = () => {
+    setForm({
+      name: row.name || '',
+      role: effectiveRole,
+      title: row.title || '',
+      email: row.email || '',
+      phone: row.phone || '',
+      linkedin: row.linkedin || '',
+      note: row.note || ''
+    })
+    setEditing(true)
+  }
+  const submitEdit = async () => {
+    if (!form || !form.name.trim()) return
+    const ok = await savePatch({
+      name: form.name.trim(),
+      role: form.role.trim(),
+      title: form.title.trim(),
+      email: form.email.trim(),
+      phone: form.phone.trim(),
+      linkedin: form.linkedin.trim(),
+      ...(how.record ? {} : { note: form.note.trim() })
+    })
+    if (ok) { setEditing(false); setForm(null) }
+  }
+  const copyAddr = async () => {
+    if (!row.email) return
+    try {
+      await navigator.clipboard.writeText(row.email)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+      host.notify({ kind: 'success', message: 'Copied ' + row.email })
+    } catch {
+      host.notify({ kind: 'info', message: row.email })
+    }
+  }
+  const stats = [
+    ['Open ' + pb.terms.deals, String(row.open || 0)],
+    ['Total ' + pb.terms.deals, String(row.record_count || linkedDeals.length)],
+    ['Last touch', row.last_touch ? shortDate(row.last_touch) : '—']
+  ]
+  const setF = key => event => setForm({ ...form, [key]: event.target.value })
+  const onEnter = event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) submitEdit(); if (event.key === 'Escape') { setEditing(false); setForm(null) } }
+  return h('div', { className: 'stoa-rp' },
+    h('div', { className: 'stoa-rphead' },
+      h('div', { className: 'stoa-grow' },
+        h('div', { className: 'stoa-eyebrow' }, 'Person'),
+        h('div', { className: 'stoa-rptitle-row', style: { flexWrap: 'wrap' } },
+          h('h2', { className: 'stoa-rptitle' }, row.name || 'Unnamed'),
+          effectiveRole ? h(RoleBadge, { role: effectiveRole }) : null),
+        row.title || row.company ? h('div', { className: 'stoa-rpwhere' },
+          row.title ? h('span', { className: 'stoa-sub' }, row.title) : null,
+          row.title && row.company ? h('span', { className: 'stoa-rpsep', 'aria-hidden': true }, ' · ') : null,
+          row.company ? h('button', { type: 'button', className: 'stoa-proplink', onClick: () => openAccount(row.company) }, row.company) : null) : null),
+      h('div', { className: 'stoa-rpstats' }, stats.map(pair => h('div', { key: pair[0] }, h('span', { className: 'stoa-eyebrow' }, pair[0]), h('b', null, pair[1]))))),
+    h('div', { className: 'stoa-rpcmd' },
+      h('div', { className: 'stoa-rpcmd-main' },
+        h('small', { className: 'stoa-eyebrow' }, 'Buying committee role'),
+        h(RolePresets, { value: effectiveRole, onPick: nextRole => savePatch({ role: nextRole }) })),
+      h('div', { className: 'stoa-rpcmd-acts' },
+        h('div', { className: 'stoa-rpcmd-pri' },
+          row.email ? h('a', { className: 'stoa-btn', 'data-kind': 'primary', href: 'mailto:' + row.email, style: { textDecoration: 'none' } }, '✉  Email') : null,
+          row.email ? h(Btn, { onClick: copyAddr }, copied ? '✓  Copied' : 'Copy email') : null,
+          primaryDeal && startCall ? h(Btn, { onClick: () => startCall(primaryDeal.id) }, 'Call Mode') : null,
+          primaryDeal ? h(Btn, { kind: 'go', disabled: busy, onClick: () => act(primaryDeal.id, { verb: 'draft' }) }, '✦  Draft follow-up') : null),
+        h(Btn, { kind: 'quiet', onClick: () => (editing ? setEditing(false) : openEdit()) }, editing ? 'Close edit' : 'Edit details'))),
+    h('div', { className: 'stoa-rpcol', style: { marginTop: 14 } },
+      editing && form ? h(Section, { title: 'Edit contact details' },
+        h('div', { className: 'stoa-form', style: { marginTop: 0 } },
+          h(Field, { label: 'Name', autoFocus: true, value: form.name, onChange: setF('name'), onKeyDown: onEnter }),
+          h(Field, { label: 'Role', value: form.role, placeholder: 'Economic Buyer, Champion…', onChange: setF('role'), onKeyDown: onEnter }),
+          h(Field, { label: 'Title', value: form.title, onChange: setF('title'), onKeyDown: onEnter }),
+          h(Field, { label: 'Email', type: 'email', value: form.email, onChange: setF('email'), onKeyDown: onEnter }),
+          h(Field, { label: 'Phone', type: 'tel', value: form.phone, onChange: setF('phone'), onKeyDown: onEnter }),
+          h(Field, { label: 'LinkedIn', value: form.linkedin, placeholder: 'linkedin.com/in/…', onChange: setF('linkedin'), onKeyDown: onEnter })),
+        !how.record ? h('div', { style: { marginTop: 10 } },
+          h('small', { className: 'stoa-eyebrow', style: { display: 'block', marginBottom: 4 } }, 'Note'),
+          h('textarea', { className: 'stoa-field stoa-notes', rows: 3, value: form.note, onChange: setF('note') })) : null,
+        h('div', { className: 'stoa-btns', style: { marginTop: 10 } },
+          h(Btn, { kind: 'primary', disabled: busy || !form.name.trim(), onClick: submitEdit }, busy ? 'Saving…' : 'Save'),
+          h(Btn, { kind: 'quiet', disabled: busy, onClick: () => { setEditing(false); setForm(null) } }, 'Cancel')))
+        : h(Section, { title: 'Contact details' },
+            h('div', { className: 'stoa-props' },
+              [
+                ['Email', row.email || '—'],
+                ['Phone', row.phone || '—'],
+                ['Title', row.title || '—'],
+                ['Role', effectiveRole || '—'],
+                ['LinkedIn', row.linkedin || '—']
+              ].map(pair => h('div', { key: pair[0], className: 'stoa-prop' },
+                h('span', { className: 'stoa-sub' }, pair[0]),
+                h('span', { style: { overflowWrap: 'anywhere' } }, pair[1]))),
+              row.note ? h('div', { className: 'stoa-sub', style: { marginTop: 8, whiteSpace: 'pre-wrap' } }, row.note) : null)),
+      h(Section, { main: true, title: cap(pb.terms.deals) + ' (' + linkedDeals.length + ')' },
+        linkedDeals.length ? h(RecordList, { rows: linkedDeals, pb, openRecord, showCompany: true })
+          : h('div', { className: 'stoa-sub' }, 'Not linked to a ' + pb.terms.deal + ' yet.')),
+      h(Section, { title: 'Recent touchpoints' },
+        touches.length ? h(Lately, { entries: touches, openRecord })
+          : h('div', { className: 'stoa-sub' }, 'No logged touchpoints yet.'))))
+}
+
 // -- the full page -------------------------------------------------------------------------------
 // The board is worked by hand as well as by talking: drag a card to another column to move it.
 const DRAG = 'text/stoa-deal'
@@ -7070,8 +10736,43 @@ function Pace({ column }) {
   'avg ' + average + 'd here · quiet after ' + column.stale_days + 'd')
 }
 
+function prefillBulkPrompt(nounPlural, rows) {
+  if (!rows || !rows.length) return
+  const names = rows.slice(0, 8).map(r => r.name + (r.id ? ' (' + r.id + ')' : r.company ? ' (' + r.company + ')' : '')).join(', ')
+  const extra = rows.length > 8 ? ' and ' + (rows.length - 8) + ' more' : ''
+  const line = 'For these ' + rows.length + ' ' + nounPlural + ' (' + names + extra + '): '
+  $draft.set(line)
+  setTimeout(() => {
+    const el = document.querySelector('.stoa-composer')
+    if (el && typeof el.focus === 'function') {
+      el.focus()
+      if (typeof el.setSelectionRange === 'function') el.setSelectionRange(line.length, line.length)
+    }
+  }, 20)
+}
+
+async function batchSnoozeDeals(ids, days) {
+  let count = 0
+  for (const id of ids) {
+    try {
+      await rest('/deal/' + encodeURIComponent(id) + '/act', { method: 'POST', body: { verb: 'snooze', days } })
+      count++
+    } catch {}
+  }
+  refresh()
+  if (count) {
+    host.notify({
+      kind: 'success',
+      message: days > 0
+        ? count + ' snoozed for ' + plural(days, 'day', 'days') + '.'
+        : count + ' woken up.'
+    })
+  }
+  return count
+}
+
 /** One card on the board: what it is, who it is with, what happens next, and how it stands. */
-function BoardCard({ deal, pb, column, open, onOpen, onDragEnd, onEnter, onLeave }) {
+function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragEnd, onEnter, onLeave, prevStage, nextStage, odds, hideFees }) {
   const live = !column.won || deal.in_delivery                     // its next step still counts
   const named = sameName(deal.name, deal.company) || sameName(deal.name, deal.group)      // the record is named for its company
   const who = named
@@ -7081,6 +10782,13 @@ function BoardCard({ deal, pb, column, open, onOpen, onDragEnd, onEnter, onLeave
   const lateBy = late ? Math.max(1, Math.round((Date.parse(today()) - Date.parse(deal.next_due)) / 864e5)) : 0
   const here = daysSince(deal.stage_at)
   const tone = late ? 'bad' : now ? 'warn' : ''
+  const targetDays = column.stale_days || 0
+  const ratio = !column.won && targetDays && here !== null ? here / targetDays : 0
+  const velPct = !column.won && targetDays ? Math.min(100, Math.max(12, Math.round(ratio * 100))) : 0
+  const velTone = (deal.stale || ratio > 1) ? 'bad' : ratio > 0.65 ? 'warn' : 'good'
+  const showVal = !hideFees && deal.value
+  const weighted = showVal ? Math.round(deal.value * (column.won ? 1 : odds || 0.25)) : 0
+  const weightedTip = showVal ? (column.won ? 'Committed · ' + money(deal.value, pb.currency) : 'Weighted ' + money(weighted, pb.currency)) : ''
   const facts = [
     live && deal.next_due ? h('span', { key: 'due', className: 'stoa-cardfact', 'data-tone': tone, title: 'The next step is due ' + shortDate(deal.next_due) },
       late ? 'overdue ' + lateBy + 'd' : now ? 'due today' : 'due ' + shortDate(deal.next_due)) : null,
@@ -7091,14 +10799,43 @@ function BoardCard({ deal, pb, column, open, onOpen, onDragEnd, onEnter, onLeave
     column.other ? h('span', { key: 'stage', className: 'stoa-cardfact' }, deal.stage_label) : null,
     deal.people_count > 1 ? h('span', { key: 'people', className: 'stoa-cardfact', title: plural(deal.people_count, 'person', 'people') + ' on it' }, deal.people_count + ' people') : null
   ].filter(Boolean)
-  return h('button', { type: 'button', className: 'stoa-card', 'data-open': open ? '1' : '0', 'data-tone': tone, draggable: !column.won,
+  const move = (event, stage) => { event.stopPropagation(); onLeave(); act(deal.id, { verb: 'move', stage: stage.id }) }
+  return h('article', { className: 'stoa-card', role: 'button', tabIndex: 0, 'data-open': open ? '1' : '0', 'data-picked': picked ? '1' : '0', 'data-tone': tone,
+    'data-haswt': weightedTip ? '1' : '0', draggable: !column.won, 'aria-label': deal.name + (showVal ? ', ' + money(deal.value, pb.currency) : ''),
     onDragStart: event => { onLeave(); event.dataTransfer.setData(DRAG, deal.id); event.dataTransfer.effectAllowed = 'move' }, onDragEnd,
-    onMouseEnter: event => onEnter(deal.id, event.currentTarget), onMouseLeave: onLeave, onFocus: event => onEnter(deal.id, event.currentTarget), onBlur: onLeave,
-    onClick: onOpen },
-  h('h5', null, h('span', { className: 'stoa-clip' }, deal.name), deal.value ? h('span', { className: 'stoa-num' }, money(deal.value, pb.currency)) : null),
+    onMouseEnter: event => onEnter(deal.id, event.currentTarget), onMouseLeave: onLeave,
+    onFocus: event => { if (event.target === event.currentTarget) onEnter(deal.id, event.currentTarget) }, onBlur: onLeave,
+    onKeyDown: event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(Boolean(event.metaKey || event.ctrlKey)) } },
+    onClick: event => {
+      if (event && event.shiftKey && onTogglePick) { event.preventDefault(); onTogglePick(deal.id, true); return }
+      onOpen(Boolean(event && (event.metaKey || event.ctrlKey)))
+    } },
+  h('div', { className: 'stoa-cardhead' },
+    onTogglePick ? h('button', {
+      type: 'button',
+      className: 'stoa-cardcheck',
+      'data-on': picked ? '1' : '0',
+      title: (picked ? 'Deselect ' : 'Select ') + deal.name + ' (Shift+Click for range)',
+      'aria-label': (picked ? 'Deselect ' : 'Select ') + deal.name,
+      'aria-pressed': Boolean(picked),
+      onClick: event => { event.stopPropagation(); onTogglePick(deal.id, Boolean(event.shiftKey)) }
+    }, picked ? '✓' : '') : null,
+    h('h5', null, deal.name),
+    showVal ? h('span', { className: 'stoa-cardamt' }, money(deal.value, pb.currency)) : null),
   h('div', { className: 'stoa-cardwho stoa-clip', 'data-none': who ? '0' : '1' }, who || (named ? 'No contact yet' : ' ')),
   live ? h('div', { className: 'stoa-cardnext', 'data-none': deal.next_step ? '0' : '1' }, deal.next_step || 'Nothing planned') : null,
-  facts.length || deal.owner ? h('div', { className: 'stoa-cardmeta' }, h('span', { className: 'stoa-cardfacts' }, facts), deal.owner ? h('em', null, deal.owner) : null) : null)
+  facts.length || deal.owner || (!column.won && !column.other && (prevStage || nextStage)) ? h('div', { className: 'stoa-cardmeta' },
+    h('span', { className: 'stoa-cardfacts stoa-cardmeta-def' }, facts.length ? facts : deal.owner ? h('em', null, deal.owner) : null),
+    weightedTip ? h('span', { className: 'stoa-cardmeta-wt' }, weightedTip) : null,
+    h('span', { className: 'stoa-cardright' },
+      deal.owner && facts.length ? h('em', null, deal.owner) : null,
+      !column.won && !column.other && (prevStage || nextStage) ? h('span', { className: 'stoa-cardmoves' },
+        prevStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + prevStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + prevStage.label,
+          onClick: event => move(event, prevStage) }, '‹') : null,
+        nextStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + nextStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + nextStage.label,
+          onClick: event => move(event, nextStage) }, '›') : null) : null)) : null,
+  !column.won && targetDays && here !== null ? h('div', { className: 'stoa-velbar', title: (here === 0 ? 'New today' : here + 'd in ' + column.label) + ' · quiet after ' + targetDays + 'd' },
+    h('i', { 'data-tone': velTone, style: { width: velPct + '%' } })) : null)
 }
 
 /** What is behind a card, shown beside it while the pointer rests there: its people, its notes, what happened last.
@@ -7136,11 +10873,94 @@ function CardPeek({ deal, pb, at }) {
     bits ? h('div', { className: 'stoa-peekfoot stoa-sub' }, bits) : null)
 }
 
+function BoardBulkBar({ deals, state, clear }) {
+  const pb = state.playbook
+  const [doing, setDoing] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const n = deals.length
+  const totalVal = noFees(state) ? 0 : deals.reduce((sum, d) => sum + (Number(d.value) || 0), 0)
+  const owners = [...new Set((state.deals || []).map(d => d.owner).filter(Boolean))].sort()
+  const apply = (body, done) => {
+    setBusy(true)
+    rest('/database/change', { method: 'POST', body: { ids: deals.map(d => d.id), ...body } }).then(result => {
+      setBusy(false)
+      if (!result.ok) { host.notify({ kind: 'info', message: result.error }); return }
+      refresh()
+      setDoing(null)
+      host.notify({ kind: 'success', message: done(result.changed) })
+    }).catch(error => { setBusy(false); host.notifyError(error, 'Stoa could not make that change') })
+  }
+  const go = () => {
+    if (!doing) return
+    const val = String(doing.value || '').trim()
+    if (doing.kind === 'stage' && val) {
+      apply({ stage: val }, c => plural(c, pb.terms.deal, pb.terms.deals) + ' moved to ' + ((pb.stages.find(s => s.id === val) || {}).label || val) + '.')
+    } else if (doing.kind === 'owner') {
+      apply({ set: { owner: val } }, c => (val ? val + ' now owns ' + plural(c, pb.terms.deal, pb.terms.deals) + '.' : 'Owner cleared on ' + plural(c, pb.terms.deal, pb.terms.deals) + '.'))
+    } else if (doing.kind === 'next' && (val || doing.due)) {
+      apply({ set: { next_step: val, next_due: doing.due || '' } }, c => 'Next step set on ' + plural(c, pb.terms.deal, pb.terms.deals) + '.')
+    }
+  }
+  const exportCsv = () => {
+    const esc = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t }
+    const header = ['Name', 'Company', 'Stage', 'Value', 'Owner', 'Next step', 'Due'].join(',')
+    const lines = deals.map(d => [d.name, d.company || d.group || '', d.stage_label || '', d.value || '', d.owner || '', d.next_step || '', d.next_due || ''].map(esc).join(','))
+    download('stoa-board-' + today() + '.csv', [header].concat(lines).join('\n'), 'text/csv')
+  }
+  const ready = doing && (doing.kind === 'owner' || (doing.kind === 'next' ? Boolean(String(doing.value || '').trim() || doing.due) : Boolean(String(doing.value || '').trim())))
+  const onKey = event => { if (event.key === 'Enter' && ready && !busy) go(); if (event.key === 'Escape') { event.stopPropagation(); setDoing(null) } }
+  return h('div', { className: 'stoa-bulkbar', role: 'region', 'aria-label': 'Bulk actions for selected cards' },
+    h('span', { className: 'stoa-bulkcount' }, n + ' selected' + (totalVal ? ' · ' + money(totalVal, pb.currency) : '')),
+    doing
+      ? [
+          doing.kind === 'stage'
+            ? h('select', { key: 'st', className: 'stoa-select', autoFocus: true, value: doing.value, 'aria-label': 'Move to stage', onChange: e => setDoing({ ...doing, value: e.target.value }) },
+                [h('option', { key: '', value: '' }, 'Move to stage…')].concat(pb.stages.map(s => h('option', { key: s.id, value: s.id }, s.label))))
+            : doing.kind === 'owner'
+              ? [h('input', { key: 'ow', className: 'stoa-field', autoFocus: true, list: 'stoa-boardbulk-owners', value: doing.value, placeholder: 'Owner (blank to clear)', style: { width: 170 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
+                 h('datalist', { key: 'dl', id: 'stoa-boardbulk-owners' }, owners.map(o => h('option', { key: o, value: o })))]
+              : [h('input', { key: 'nx', className: 'stoa-field', autoFocus: true, value: doing.value, placeholder: 'Next step…', style: { width: 190 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
+                 h('input', { key: 'du', className: 'stoa-field', type: 'date', value: doing.due || '', min: today(), style: { width: 136 }, onChange: e => setDoing({ ...doing, due: e.target.value }), onKeyDown: onKey })],
+          h(Btn, { key: 'go', kind: 'primary', disabled: busy || !ready, onClick: go }, busy ? 'Saving…' : 'Apply to ' + n),
+          h(Btn, { key: 'no', kind: 'quiet', disabled: busy, onClick: () => setDoing(null) }, 'Cancel')
+        ]
+      : [
+          h(Btn, { key: 'm-stage', disabled: busy, onClick: () => setDoing({ kind: 'stage', value: '' }) }, 'Move to stage'),
+          h(Btn, { key: 'm-owner', disabled: busy, onClick: () => setDoing({ kind: 'owner', value: '' }) }, 'Set owner'),
+          h(Btn, { key: 'm-next', disabled: busy, onClick: () => setDoing({ kind: 'next', value: '', due: '' }) }, 'Set next step'),
+          h('select', {
+            key: 'snooze',
+            className: 'stoa-select',
+            value: '',
+            disabled: busy,
+            'aria-label': 'Snooze selected',
+            onChange: async e => {
+              const v = e.target.value
+              if (!v) return
+              setBusy(true)
+              await batchSnoozeDeals(deals.map(d => d.id), Number(v))
+              setBusy(false)
+            }
+          },
+            h('option', { value: '' }, 'Snooze…'),
+            h('option', { value: '1' }, 'Tomorrow (1d)'),
+            h('option', { value: '3' }, 'In 3 days'),
+            h('option', { value: '7' }, 'Next week (7d)'),
+            h('option', { value: '0' }, 'Wake up')),
+          h(Btn, { key: 'ask', kind: 'go', disabled: busy, onClick: () => prefillBulkPrompt(pb.terms.deals, deals) }, '✦  Ask Stoa'),
+          h('span', { key: 'gap', className: 'stoa-grow' }),
+          h(Btn, { key: 'csv', kind: 'quiet', onClick: exportCsv }, 'Export CSV'),
+          h(Btn, { key: 'clear', kind: 'quiet', onClick: clear }, 'Clear')
+        ])
+}
+
 function Board({ state, openId, setOpenId }) {
   const pb = state.playbook
   const filter = useValue($filter)
+  const pickedRaw = useValue($boardPicked)
   const [over, setOver] = useState('')
   const board = useRef(null)
+  const lastPick = useRef(null)
   // A stage picked out in the funnel: bring its column into view. Every column keeps its cards.
   useEffect(() => {
     const el = board.current
@@ -7153,10 +10973,43 @@ function Board({ state, openId, setOpenId }) {
   const known = new Set(pb.stages.map(stage => stage.id))
   const strays = open.filter(deal => !known.has(deal.stage))
   const staged = stageSums(open, state)          // each search once, in the column of its furthest-along candidate
+  const hideFees = noFees(state)
+  const oddsMap = new Map(((state.cash && state.cash.forecast && state.cash.forecast.odds) || []).map(item => [item.stage, (item.odds || 0) / 100]))
   const columns = pb.stages.map(stage => ({ ...stage, here: open.filter(deal => deal.stage === stage.id) }))
     .concat(strays.length ? [{ id: '~other', label: 'Other stages', other: true, here: strays }] : [])
     .concat([{ id: '~won', label: pb.won.label, won: true, here: won.slice(0, 8) }])
-    .map(column => ({ ...column, value: column.won ? inPlay(column.here, state) : column.other ? [...new Set(strays.map(deal => deal.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0) : staged.get(column.id) || 0 }))
+    .map(column => ({ ...column, value: hideFees ? 0 : column.won ? inPlay(column.here, state) : column.other ? [...new Set(strays.map(deal => deal.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0) : staged.get(column.id) || 0 }))
+  const orderedIds = columns.flatMap(col => col.here.map(d => d.id))
+  const orderedSet = new Set(orderedIds)
+  const pickedIds = pickedRaw.filter(id => orderedSet.has(id))
+  const pickedSet = new Set(pickedIds)
+  const pickedDeals = pickedIds.map(id => state.deals.find(d => d.id === id)).filter(Boolean)
+  const togglePick = (dealId, shiftKey) => {
+    const next = new Set(pickedIds)
+    const turningOn = !next.has(dealId)
+    const fromIdx = shiftKey && lastPick.current ? orderedIds.indexOf(lastPick.current) : -1
+    const toIdx = orderedIds.indexOf(dealId)
+    const span = fromIdx >= 0 && toIdx >= 0 ? orderedIds.slice(Math.min(fromIdx, toIdx), Math.max(fromIdx, toIdx) + 1) : [dealId]
+    for (const id of span) {
+      if (turningOn) next.add(id)
+      else next.delete(id)
+    }
+    lastPick.current = dealId
+    $boardPicked.set([...next])
+  }
+  useEffect(() => {
+    if (!pickedIds.length) return undefined
+    const onEsc = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || !deskShowing()) return
+      if (openId || document.querySelector('[aria-modal="true"], dialog[open], .stoa-insp')) return
+      const el = event.target
+      if (el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName || ''))) return
+      event.preventDefault()
+      $boardPicked.set([])
+    }
+    window.addEventListener('keydown', onEsc)
+    return () => window.removeEventListener('keydown', onEsc)
+  }, [pickedIds.length, openId])
   const most = Math.max(1, ...columns.filter(column => !column.won).map(column => column.value))
   const drop = (event, column) => {
     const id = event.dataTransfer.getData(DRAG)
@@ -7185,20 +11038,232 @@ function Board({ state, openId, setOpenId }) {
     }, 420)
   }
   useEffect(() => () => clearTimeout(timer.current), [])
-  return h('div', { className: 'stoa-boardwrap', ref: wrap }, h('div', { className: 'stoa-board', ref: board, onScroll: hide }, columns.map((column, place) =>
-    h('div', { key: column.id, className: 'stoa-col', 'data-over': over === column.id ? '1' : '0', 'data-dim': picked && column.id !== picked ? '1' : '0',
-      'data-spot': picked && column.id === picked ? '1' : '0',
-      onDragOver: event => { if (dragging(event) && !column.other) { event.preventDefault(); if (over !== column.id) setOver(column.id) } },
-      onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
-      onDrop: event => drop(event, column) },
+  return h('div', { className: 'stoa-boardwrap', ref: wrap },
+    h('div', { className: 'stoa-board', 'data-selecting': pickedDeals.length ? '1' : '0', ref: board, onScroll: hide }, columns.map((column, place) => {
+      const stageIdx = pb.stages.findIndex(s => s.id === column.id)
+      const prevStage = stageIdx > 0 ? pb.stages[stageIdx - 1] : null
+      const nextStage = stageIdx >= 0 && stageIdx < pb.stages.length - 1 ? pb.stages[stageIdx + 1] : null
+      const odds = oddsMap.has(column.id) ? oddsMap.get(column.id) : (stageIdx >= 0 ? (stageIdx + 1) / (pb.stages.length + 1) : 0.25)
+      return h('div', { key: column.id, className: 'stoa-col', 'data-over': over === column.id ? '1' : '0', 'data-dim': picked && column.id !== picked ? '1' : '0',
+        'data-spot': picked && column.id === picked ? '1' : '0',
+        onDragOver: event => { if (dragging(event) && !column.other) { event.preventDefault(); if (over !== column.id) setOver(column.id) } },
+        onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
+        onDrop: event => drop(event, column) },
       h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-eyebrow stoa-clip' }, column.label),
-        h('span', { className: 'stoa-num' }, column.here.length + (column.value ? ' · ' + money(column.value, pb.currency) : ''))),
+        h('span', { className: 'stoa-num' }, column.here.length + (!hideFees && column.value ? ' · ' + money(column.value, pb.currency) : ''))),
       h('div', { className: 'stoa-weight', 'data-won': column.won ? '1' : '0' }, h('i', { style: { width: (column.won ? 100 : Math.round((100 * column.value) / most)) + '%', ...heatAt(place, columns.length) } })),
       column.won || column.other ? null : h(Pace, { column }),
       column.here.length ? column.here.map(deal => h(BoardCard, { key: deal.id, deal, pb, column, open: openId === deal.id,
-        onOpen: () => { hide(); setOpenId(openId === deal.id ? '' : deal.id) }, onDragEnd: () => setOver(''), onEnter: show, onLeave: hide }))
-        : h('div', { className: 'stoa-empty' }, over === column.id ? 'Drop it here' : '—')))),
-  peek ? h(CardPeek, { key: peek.id, deal: state.deals.find(item => item.id === peek.id), pb, at: peek }) : null)
+        picked: pickedSet.has(deal.id), onTogglePick: togglePick,
+        prevStage, nextStage, odds, hideFees,
+        onOpen: full => { hide(); setOpenId(openId === deal.id && !full ? '' : deal.id, full) }, onDragEnd: () => setOver(''), onEnter: show, onLeave: hide }))
+        : h('div', { className: 'stoa-empty' }, over === column.id ? 'Drop it here' : '—'))
+    })),
+    pickedDeals.length ? h(BoardBulkBar, { deals: pickedDeals, state, clear: () => $boardPicked.set([]) }) : null,
+    peek ? h(CardPeek, { key: peek.id, deal: state.deals.find(item => item.id === peek.id), pb, at: peek }) : null)
+}
+
+/** Interactive SVG scatter plot: Days in Stage vs Deal Value (or stage progression when fees are hidden), plus Needs Attention. */
+function VelocityView({ state, openRecord }) {
+  const pb = state.playbook
+  const filter = useValue($filter)
+  const [stalledOnly, setStalledOnly] = useState(false)
+  const [tip, setTip] = useState(null)
+  const canvasRef = useRef(null)
+  const hideFees = noFees(state)
+  const stages = pb.stages || []
+  const stageById = new Map(stages.map((s, idx) => [s.id, { ...s, index: idx }]))
+  const oddsMap = new Map(((state.cash && state.cash.forecast && state.cash.forecast.odds) || []).map(item => [item.stage, (item.odds || 0) / 100]))
+  const open = (state.deals || []).filter(deal => deal.status === 'open' && matches(deal, filter))
+  const pointsRaw = open.map(deal => {
+    const st = stageById.get(deal.stage) || { id: deal.stage, label: deal.stage_label || '', stale_days: 7, index: Number(deal.position) || 0 }
+    const rawDays = daysSince(deal.stage_at)
+    const days = Number.isFinite(rawDays) ? Math.max(0, rawDays) : 0
+    const rawQuiet = daysSince(deal.last_touch || deal.updated_at)
+    const quietDays = Number.isFinite(rawQuiet) ? Math.max(0, rawQuiet) : 0
+    const target = Math.max(1, Number(st.stale_days) || 7)
+    const isStalled = Boolean(deal.stale || quietDays >= target || days > target)
+    const rawOdds = oddsMap.has(deal.stage) ? oddsMap.get(deal.stage) : (((Number(st.index) || 0) + 1) / (stages.length + 1))
+    const odds = Number.isFinite(rawOdds) ? Math.max(0, Math.min(1, rawOdds)) : 0.25
+    const rawVal = hideFees ? 0 : Number(deal.value)
+    const val = Number.isFinite(rawVal) ? Math.max(0, rawVal) : 0
+    return { deal, st, days, quietDays, target, isStalled, odds, val, weighted: Math.round(val * odds) }
+  })
+  const stalledDeals = pointsRaw.filter(pt => pt.isStalled).sort((a, b) => (b.val - a.val) || (b.days - a.days))
+  const staleList = stages.map(s => Number(s.stale_days) || 0).filter(v => v > 0).sort((a, b) => a - b)
+  const targetPaceDays = staleList.length ? staleList[Math.floor(staleList.length / 2)] : 7
+  const avgDays = pointsRaw.length ? Math.round(pointsRaw.reduce((sum, pt) => sum + pt.days, 0) / pointsRaw.length) : 0
+
+  const svgW = 856, svgH = 324, padL = 72, padR = 26, padT = 34, padB = 40
+  const plotW = svgW - padL - padR, plotH = svgH - padT - padB
+  const maxDealDays = pointsRaw.reduce((mx, pt) => Math.max(mx, pt.days), 0)
+  const maxX = Math.max(targetPaceDays + 6, Math.ceil((maxDealDays + 3) / 5) * 5)
+  const maxAmt = pointsRaw.reduce((mx, pt) => Math.max(mx, pt.val), 0)
+  const byValue = !hideFees && maxAmt > 0
+  const yScale = byValue ? niceCashScale(maxAmt * 1.15, 400) : null
+  const maxY = byValue ? yScale.max : Math.max(1, stages.length - 1)
+  const xPos = days => padL + (Math.min(maxX, Math.max(0, Number(days) || 0)) / maxX) * plotW
+  const yPos = pt => (byValue
+    ? padT + plotH - (Math.min(maxY, Math.max(0, pt.val)) / maxY) * plotH
+    : padT + plotH - (Math.min(maxY, Math.max(0, Number(pt.st.index) || 0)) / maxY) * plotH)
+
+  const niceIntStep = (span, maxTicks = 8) => {
+    const raw = Math.max(1, span) / Math.max(2, maxTicks)
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)))
+    const norm = raw / mag
+    const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10
+    return Math.max(1, Math.round(nice * mag))
+  }
+  const paceX = xPos(targetPaceDays)
+  const stalledZoneW = Math.max(0, (svgW - padR) - paceX)
+  const paceFlip = paceX < padL + 120
+  const xTickStep = niceIntStep(maxX, 8)
+  const xTicks = []
+  for (let xd = 0; xd <= maxX; xd += xTickStep) xTicks.push(xd)
+
+  const yTicks = byValue
+    ? Array.from({ length: yScale.ticks + 1 }, (_, i) => { const v = i * yScale.step; return { y: padT + plotH - (v / maxY) * plotH, label: moneyOrZero(v, pb.currency) } })
+    : stages.map((s, i) => ({ y: padT + plotH - (i / Math.max(1, stages.length - 1)) * plotH, label: s.label.slice(0, 12) }))
+
+  const placedPoints = []
+  const orderedRaw = pointsRaw.slice().sort((a, b) => (Number(b.isStalled) - Number(a.isStalled)) || (b.val - a.val) || (b.days - a.days) || String(a.deal.id).localeCompare(String(b.deal.id)))
+  for (const pt of orderedRaw) {
+    const baseCx = xPos(pt.days), baseCy = yPos(pt)
+    const r = Math.round(7.5 + (pt.odds || 0.25) * 6)
+    let cx = baseCx, cy = baseCy
+    const hitsPeer = (x, y) => placedPoints.some(op => Math.hypot(x - op.cx, y - op.cy) < (r + op.r) * 0.72)
+    if (hitsPeer(cx, cy)) {
+      const clampX = x => Math.max(padL + r + 3, Math.min(svgW - padR - r - 3, x))
+      const clampY = y => Math.max(padT + r + 3, Math.min(padT + plotH - r - 3, y))
+      let placed = false
+      for (const dist of [10, 17, 24]) {
+        for (let a = 0; a < 8; a++) {
+          const ang = (a * Math.PI) / 4
+          const tx = clampX(baseCx + Math.cos(ang) * dist), ty = clampY(baseCy + Math.sin(ang) * dist)
+          if (!hitsPeer(tx, ty)) { cx = tx; cy = ty; placed = true; break }
+        }
+        if (placed) break
+      }
+    }
+    placedPoints.push({ ...pt, cx, cy, r })
+  }
+  const boxesOverlap = (a, b, px, py) => !(a.x2 + px <= b.x1 || b.x2 + px <= a.x1 || a.y2 + py <= b.y1 || b.y2 + py <= a.y1)
+  const placedBoxes = [
+    { x1: svgW - padR - 104, y1: padT, x2: svgW - padR, y2: padT + 22 },
+    paceFlip
+      ? { x1: paceX, y1: padT - 20, x2: paceX + 132, y2: padT + 6 }
+      : { x1: paceX - 130, y1: padT - 20, x2: paceX + 6, y2: padT + 6 }
+  ]
+  const bubbles = placedPoints.map(pt => {
+    const isDimmed = Boolean((filter.stage && pt.deal.stage !== filter.stage) || (stalledOnly && !pt.isStalled))
+    const stroke = pt.isStalled ? 'var(--ui-orange, #FF9500)' : pt.odds >= 0.5 ? 'var(--stoa-accent)' : 'var(--ui-green-bright, #34C759)'
+    const fill = pt.isStalled ? 'color-mix(in srgb, var(--ui-orange, #FF9500) 16%, var(--stoa-card-bg))'
+      : pt.odds >= 0.5 ? 'color-mix(in srgb, var(--stoa-accent) 16%, var(--stoa-card-bg))'
+        : 'color-mix(in srgb, var(--ui-green-bright, #34C759) 16%, var(--stoa-card-bg))'
+    const dealName = String(pt.deal.name || 'Untitled')
+    const shortLabel = dealName.length > 18 ? dealName.slice(0, 17) + '…' : dealName
+    const subText = (byValue && pt.val ? money(pt.val, pb.currency) + ' · ' : '') + pt.days + 'd'
+    const estW = Math.max(68, Math.max(shortLabel.length * 6.8, subText.length * 6.1) + 10), gap = pt.r + 8
+    const midAnchor = pt.cx - estW / 2 < padL + 4 ? 'start' : pt.cx + estW / 2 > svgW - padR - 4 ? 'end' : 'middle'
+    const midLx = midAnchor === 'start' ? Math.max(padL + 4, pt.cx - pt.r) : midAnchor === 'end' ? Math.min(svgW - padR - 4, pt.cx + pt.r) : pt.cx
+    const midBoxX1 = midAnchor === 'start' ? midLx : midAnchor === 'end' ? midLx - estW : midLx - estW / 2
+    const cands = [
+      { anchor: 'start', lx: pt.cx + gap, ly: pt.cy - 2, sy: pt.cy + 10.5, box: { x1: pt.cx + gap, y1: pt.cy - 13, x2: pt.cx + gap + estW, y2: pt.cy + 14 } },
+      { anchor: 'end', lx: pt.cx - gap, ly: pt.cy - 2, sy: pt.cy + 10.5, box: { x1: pt.cx - gap - estW, y1: pt.cy - 13, x2: pt.cx - gap, y2: pt.cy + 14 } },
+      { anchor: midAnchor, lx: midLx, ly: pt.cy - pt.r - 15, sy: pt.cy - pt.r - 3, box: { x1: midBoxX1, y1: pt.cy - pt.r - 26, x2: midBoxX1 + estW, y2: pt.cy - pt.r } },
+      { anchor: midAnchor, lx: midLx, ly: pt.cy + pt.r + 14, sy: pt.cy + pt.r + 26.5, box: { x1: midBoxX1, y1: pt.cy + pt.r + 3, x2: midBoxX1 + estW, y2: pt.cy + pt.r + 30 } },
+      { anchor: 'start', lx: pt.cx + gap, ly: pt.cy - pt.r - 11, sy: pt.cy - pt.r + 1.5, box: { x1: pt.cx + gap, y1: pt.cy - pt.r - 22, x2: pt.cx + gap + estW, y2: pt.cy - pt.r + 5 } },
+      { anchor: 'start', lx: pt.cx + gap, ly: pt.cy + pt.r + 12, sy: pt.cy + pt.r + 24.5, box: { x1: pt.cx + gap, y1: pt.cy + pt.r + 1, x2: pt.cx + gap + estW, y2: pt.cy + pt.r + 28 } },
+      { anchor: 'end', lx: pt.cx - gap, ly: pt.cy - pt.r - 11, sy: pt.cy - pt.r + 1.5, box: { x1: pt.cx - gap - estW, y1: pt.cy - pt.r - 22, x2: pt.cx - gap, y2: pt.cy - pt.r + 5 } },
+      { anchor: 'end', lx: pt.cx - gap, ly: pt.cy + pt.r + 12, sy: pt.cy + pt.r + 24.5, box: { x1: pt.cx - gap - estW, y1: pt.cy + pt.r + 1, x2: pt.cx - gap, y2: pt.cy + pt.r + 28 } },
+      { anchor: 'start', lx: pt.cx + gap + 18, ly: pt.cy - 2, sy: pt.cy + 10.5, box: { x1: pt.cx + gap + 18, y1: pt.cy - 13, x2: pt.cx + gap + 18 + estW, y2: pt.cy + 14 }, leader: [pt.cx + pt.r + 2, pt.cy, pt.cx + gap + 14, pt.cy] },
+      { anchor: 'end', lx: pt.cx - gap - 18, ly: pt.cy - 2, sy: pt.cy + 10.5, box: { x1: pt.cx - gap - 18 - estW, y1: pt.cy - 13, x2: pt.cx - gap - 18, y2: pt.cy + 14 }, leader: [pt.cx - pt.r - 2, pt.cy, pt.cx - gap - 14, pt.cy] }
+    ]
+    let best = null, bestScore = Infinity
+    for (let ci = 0; ci < cands.length; ci++) {
+      const cand = cands[ci]
+      if (cand.box.x1 < padL + 4 || cand.box.x2 > svgW - padR - 4) continue
+      if (cand.box.y1 < padT + 2 || cand.box.y2 > padT + plotH - 2) continue
+      let blocked = false
+      for (const op of placedPoints) {
+        if (boxesOverlap(cand.box, { x1: op.cx - op.r, y1: op.cy - op.r, x2: op.cx + op.r, y2: op.cy + op.r }, 5, 4)) { blocked = true; break }
+      }
+      if (blocked) continue
+      for (const pbBox of placedBoxes) {
+        if (boxesOverlap(cand.box, pbBox, 8, 5)) { blocked = true; break }
+      }
+      if (blocked) continue
+      const score = ci
+      if (score < bestScore) { bestScore = score; best = cand }
+    }
+    if (best) placedBoxes.push(best.box)
+    return { ...pt, isDimmed, stroke, fill, shortLabel, subText, best, showLabel: Boolean(best) }
+  })
+
+  const showTip = (b, event) => {
+    const wrap = canvasRef.current
+    if (!wrap) return
+    const cRect = wrap.getBoundingClientRect(), tRect = event.currentTarget.getBoundingClientRect()
+    const left = Math.max(10, Math.min(cRect.width - 240, (tRect.left - cRect.left) + tRect.width / 2 - 95))
+    const rawTop = (tRect.top - cRect.top) - 74
+    setTip({ b, left, top: rawTop < 8 ? (tRect.bottom - cRect.top) + 10 : rawTop })
+  }
+
+  return h('div', { className: 'stoa-vel' },
+    h('div', { className: 'stoa-vel-bar' },
+      h('div', { className: 'stoa-vel-legend' },
+        h('span', { className: 'stoa-vel-key' }, h('i', { className: 'stoa-vel-dot', 'data-k': 'early' }), 'Early · on pace'),
+        h('span', { className: 'stoa-vel-key' }, h('i', { className: 'stoa-vel-dot', 'data-k': 'late' }), 'Late stage · on pace'),
+        h('span', { className: 'stoa-vel-key' }, h('i', { className: 'stoa-vel-dot', 'data-k': 'stalled' }), 'Past target / quiet'),
+        h('span', { className: 'stoa-sub' }, '· Avg ' + avgDays + 'd in stage')),
+      h('button', { type: 'button', className: 'stoa-toggle', 'data-on': stalledOnly ? '1' : '0', 'aria-pressed': stalledOnly,
+        onClick: () => setStalledOnly(v => !v) }, 'Stalled zone (' + stalledDeals.length + ')')),
+    h('div', { className: 'stoa-vel-canvas', ref: canvasRef },
+      open.length ? h('svg', { className: 'stoa-vel-svg', viewBox: '0 0 ' + svgW + ' ' + svgH, role: 'img',
+        'aria-label': 'Pipeline velocity scatter plot: Days in Stage versus ' + (byValue ? 'Deal Value' : 'Stage') },
+      yTicks.map((tick, idx) => h('g', { key: 'y' + idx },
+        h('line', { className: 'stoa-vel-grid', x1: padL, y1: tick.y.toFixed(1), x2: svgW - padR, y2: tick.y.toFixed(1) }),
+        h('text', { className: 'stoa-vel-axis', x: padL - 10, y: (tick.y + 3.5).toFixed(1), textAnchor: 'end' }, tick.label))),
+      xTicks.map(xd => h('g', { key: 'x' + xd },
+        h('line', { className: 'stoa-vel-grid', x1: xPos(xd).toFixed(1), y1: padT, x2: xPos(xd).toFixed(1), y2: padT + plotH, opacity: 0.55 }),
+        h('text', { className: 'stoa-vel-axis', x: xPos(xd).toFixed(1), y: svgH - 17, textAnchor: 'middle' }, xd + 'd'))),
+      h('rect', { className: 'stoa-vel-zone', 'data-on': stalledOnly ? '1' : '0', x: paceX.toFixed(1), y: padT, width: stalledZoneW.toFixed(1), height: plotH, rx: 4,
+        onClick: () => setStalledOnly(v => !v) }),
+      h('line', { className: 'stoa-vel-paceline', x1: paceX.toFixed(1), y1: padT, x2: paceX.toFixed(1), y2: padT + plotH }),
+      h('text', { className: 'stoa-vel-axis', x: (paceFlip ? paceX + 6 : paceX - 6).toFixed(1), y: padT - 8, textAnchor: paceFlip ? 'start' : 'end' }, 'Target pace · ' + targetPaceDays + 'd'),
+      h('text', { className: 'stoa-vel-zonelbl', x: svgW - padR - 8, y: padT + 15, textAnchor: 'end' }, 'Stalled zone'),
+      h('text', { className: 'stoa-vel-axis', x: (padL + plotW / 2).toFixed(1), y: svgH - 2, textAnchor: 'middle' }, 'Days in current stage'),
+      bubbles.map(b => h('g', { key: b.deal.id, className: 'stoa-vel-node', 'data-dim': b.isDimmed ? '1' : '0', tabIndex: 0, role: 'button',
+        'aria-label': b.deal.name + ', ' + (byValue && b.val ? money(b.val, pb.currency) + ', ' : '') + b.days + ' days in ' + b.st.label,
+        onClick: () => openRecord(b.deal.id),
+        onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openRecord(b.deal.id) } },
+        onPointerEnter: event => showTip(b, event), onMouseEnter: event => showTip(b, event), onFocus: event => showTip(b, event),
+        onPointerLeave: () => setTip(null), onMouseLeave: () => setTip(null), onBlur: () => setTip(null) },
+      b.isStalled && stalledOnly ? h('circle', { cx: b.cx.toFixed(1), cy: b.cy.toFixed(1), r: b.r + 6, fill: 'none', stroke: 'var(--ui-orange, #FF9500)', strokeWidth: 1.4, opacity: 0.6 }) : null,
+      h('circle', { cx: b.cx.toFixed(1), cy: b.cy.toFixed(1), r: Math.max(15, b.r + 5), fill: 'transparent', style: { pointerEvents: 'all' } }),
+      h('circle', { className: 'stoa-vel-circle', cx: b.cx.toFixed(1), cy: b.cy.toFixed(1), r: b.r, fill: b.fill, stroke: b.stroke, strokeWidth: 1.9 }),
+      b.showLabel && b.best.leader ? h('line', { x1: b.best.leader[0].toFixed(1), y1: b.best.leader[1].toFixed(1), x2: b.best.leader[2].toFixed(1), y2: b.best.leader[3].toFixed(1), stroke: 'var(--ui-stroke-primary)', strokeWidth: 1 }) : null,
+      b.showLabel ? h('text', { className: 'stoa-vel-lbl', x: b.best.lx.toFixed(1), y: b.best.ly.toFixed(1), textAnchor: b.best.anchor }, b.shortLabel) : null,
+      b.showLabel ? h('text', { className: 'stoa-vel-sub', x: b.best.lx.toFixed(1), y: b.best.sy.toFixed(1), textAnchor: b.best.anchor }, b.subText) : null)))
+        : h('p', { className: 'stoa-sub', style: { margin: '8px 4px' } }, 'No open ' + pb.terms.deals + ' match the current filter.'),
+      tip ? h('div', { className: 'stoa-svglayer-tip', role: 'status', style: { left: tip.left, top: tip.top } },
+        h('b', null, tip.b.deal.name + ' · ' + tip.b.st.label),
+        byValue && tip.b.val ? h('span', null, money(tip.b.val, pb.currency) + ' · Weighted ' + money(tip.b.weighted, pb.currency)) : null,
+        h('span', null, tip.b.days + 'd in stage (target ' + tip.b.target + 'd)' + (tip.b.quietDays ? ' · Quiet ' + tip.b.quietDays + 'd' : '')),
+        h('em', null, 'Click to open')) : null),
+    h('div', { className: 'stoa-vel-risk' },
+      h('div', { className: 'stoa-sechead', style: { padding: '0 0 6px' } },
+        h('span', { className: 'stoa-eyebrow' }, 'Needs Attention (' + stalledDeals.length + ')'),
+        h('span', { className: 'stoa-sub' }, 'Click any bubble above to open ' + pb.terms.deal)),
+      stalledDeals.length ? stalledDeals.map(pt => h('div', { key: pt.deal.id, className: 'stoa-vel-rrow', 'data-on': stalledOnly ? '1' : '0' },
+        h('div', { className: 'stoa-grow' },
+          h('div', { className: 'stoa-name' }, pt.deal.name + (byValue && pt.val ? ' · ' + money(pt.val, pb.currency) : '')),
+          h('div', { className: 'stoa-sub' }, [pt.deal.contact || pt.deal.company, pt.days + 'd in ' + pt.st.label + ' (target ' + pt.target + 'd)',
+            pt.quietDays >= pt.target ? 'Quiet ' + pt.quietDays + 'd' : '', byValue && pt.weighted ? 'Weighted ' + money(pt.weighted, pb.currency) : ''].filter(Boolean).join(' · '))),
+        h('div', { className: 'stoa-vel-racts' },
+          h(Btn, { kind: 'quiet', onClick: () => openRecord(pt.deal.id) }, 'Open'),
+          h(Btn, { kind: 'go', onClick: () => act(pt.deal.id, { verb: 'draft' }) }, 'Draft nudge'))))
+        : h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'Every active ' + pb.terms.deal + ' is moving within target stage pace.')))
 }
 
 function Company({ company, sessionId }) {
@@ -7279,7 +11344,7 @@ function Menu({ label, title, kind, up, right, children }) {
   useEffect(() => {
     if (!open) return undefined
     const away = event => { if (box.current && !box.current.contains(event.target)) setOpen(false) }
-    const key = event => { if (event.key === 'Escape') setOpen(false) }
+    const key = event => { if (event.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') setOpen(false) }
     document.addEventListener('pointerdown', away)
     document.addEventListener('keydown', key)
     return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', key) }
@@ -7388,7 +11453,7 @@ function MapFacts({ market, onClose, onFill }) {
         h('p', { className: 'stoa-sub', style: { margin: '8px 0 0' } }, 'At a limit, Stoa refuses the next step and tells Hermes to stop and tell you. It cannot stop a turn that is already running.'),
         h('div', { className: 'stoa-btns' }, h(Btn, { type: 'submit', kind: 'primary', disabled: saving || typed === null }, saving ? 'Saving…' : 'Save limits')))]
   }
-  return h('dialog', { ref: box, className: 'stoa-dialog', 'aria-label': 'Map facts: ' + market.name, onClose, onClick: event => { if (event.target === box.current) close() } },
+  return h('dialog', { ref: box, className: 'stoa-dialog', 'aria-modal': 'true', 'aria-label': 'Map facts: ' + market.name, onClose, onClick: event => { if (event.target === box.current) close() } },
     h('div', { className: 'stoa-dialogin' },
       h('div', { className: 'stoa-dialoghead' },
         h('div', { className: 'stoa-grow', style: { minWidth: 0 } }, h('div', { className: 'stoa-eyebrow' }, 'Map facts'), h('div', { className: 'stoa-maph' }, market.name),
@@ -7397,12 +11462,553 @@ function MapFacts({ market, onClose, onFill }) {
       body))
 }
 
+/** Shared concentric target glyph matching DialPicture semantics across Landscape and Proof. */
+function MapMark({ c, sel, size = 22 }) {
+  const state = c.status === 'tracked' ? 'in' : c.fresh ? 'fresh' : 'on'
+  const tone = DIAL.toneOf(c.score)
+  const r = c.status === 'tracked' || c.score >= 75 ? 5.6 : 4.8
+  return h('svg', {
+    className: 'sd-mark-svg stoa-mapco sd-dial-co',
+    width: size, height: size, viewBox: '-12 -12 24 24',
+    'data-state': state, 'data-tone': tone, 'data-band': '1',
+    'data-sel': sel ? '1' : '0', 'data-hot': c.reason && c.days !== null && c.days <= 16 ? '1' : '0',
+    'aria-hidden': true
+  },
+  h('circle', { className: 'sd-dial-base', r: (r + (c.reason ? 5 : 2)).toFixed(1) }),
+  c.reason ? h('circle', { className: 'sd-dial-sig', r: (r + 3).toFixed(1) }) : null,
+  h('circle', { className: 'sd-dial-disc', r: r.toFixed(1) }),
+  h('circle', { className: 'sd-dial-edge', r: r.toFixed(1) }),
+  h('path', { className: 'stoa-mapbrk', d: DIAL.brackets(c.reason ? 10 : 8) }))
+}
+
+/** Interactive 2D Fit x Buying Signal cartographic quadrant plot sharing Dial's mark language and blueprint well. */
+function MapMatrix({ market, list, sizeBy, sel, shown, onPick, onLasso, onClear, say }) {
+  const [hover, setHover] = useState('')
+  const [lasso, setLasso] = useState(null)
+  const wrapRef = useRef(null), drag = useRef(null), lassoed = useRef(false)
+  const svgW = 828, svgH = 388, pL = 50, pR = 24, pT = 28, pB = 34
+  const plotW = svgW - pL - pR, plotH = svgH - pT - pB
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+  const sx = val => pL + (clamp(val, 0, 100) / 100) * plotW
+  const sy = val => pT + plotH - (clamp(val, 0, 100) / 100) * plotH
+  const midX = sx(75), midY = sy(50)
+
+  const sizeFor = c => {
+    if (sizeBy === 'same') return 7.5
+    if (sizeBy === 'named') return clamp(5.8 + Math.min(4, (c.people || []).length) * 1.4, 5.8, 11.4)
+    return clamp(c.headcount ? 5.6 + Math.log10(Math.max(10, c.headcount)) * 1.35 : 7, 5.6, 11.2)
+  }
+
+  const placedBoxes = [
+    { x1: svgW - pR - 110, y1: pT, x2: svgW - pR, y2: pT + 22 },
+    { x1: pL, y1: pT, x2: pL + 118, y2: pT + 22 },
+    { x1: svgW - pR - 110, y1: pT + plotH - 22, x2: svgW - pR, y2: pT + plotH },
+    { x1: pL, y1: pT + plotH - 22, x2: pL + 90, y2: pT + plotH }
+  ]
+  const overlaps = (a, b) => !(a.x2 + 6 <= b.x1 || b.x2 + 6 <= a.x1 || a.y2 + 4 <= b.y1 || b.y2 + 4 <= a.y1)
+  const sorted = list.slice().sort((a, b) => b.rank - a.rank)
+  const rawNodes = sorted.map(c => ({
+    c, r: sizeFor(c),
+    cx: sx(c.score || 0), cy: sy(c.timing || 0),
+    top: (c.score || 0) >= 75 && Boolean(c.reason)
+  }))
+  // Gentle collision separation keeping marks near true Fit × Signal coordinates
+  for (let pass = 0; pass < 18; pass++) {
+    for (let i = 0; i < rawNodes.length; i++) {
+      for (let j = i + 1; j < rawNodes.length; j++) {
+        const p = rawNodes[i], q = rawNodes[j]
+        let dx = q.cx - p.cx, dy = q.cy - p.cy
+        const d = Math.hypot(dx, dy) || 0.01
+        const min = p.r + q.r + (p.c.reason || q.c.reason ? 7.5 : 4.5)
+        if (d < min) {
+          const push = (min - d) / 2
+          dx /= d; dy /= d
+          p.cx = clamp(p.cx - dx * push, pL + 10, pL + plotW - 10)
+          p.cy = clamp(p.cy - dy * push, pT + 10, pT + plotH - 10)
+          q.cx = clamp(q.cx + dx * push, pL + 10, pL + plotW - 10)
+          q.cy = clamp(q.cy + dy * push, pT + 10, pT + plotH - 10)
+        }
+      }
+    }
+  }
+  const nodes = rawNodes.map(n => {
+    const { c, cx, cy, r } = n
+    const anchor = cx > svgW - 165 ? 'end' : 'start'
+    const ring = c.reason ? 5 : 1
+    const lx = anchor === 'end' ? cx - r - ring - 5 : cx + r + ring + 5
+    const ly = clamp(cy + 3.5, pT + 14, pT + plotH - 8)
+    const short = c.company.length > 21 ? c.company.slice(0, 20).trimEnd() + '…' : c.company
+    const estW = Math.max(54, short.length * 6.2)
+    const box = anchor === 'end'
+      ? { x1: lx - estW, y1: ly - 11, x2: lx, y2: ly + 3 }
+      : { x1: lx, y1: ly - 11, x2: lx + estW, y2: ly + 3 }
+    const showLbl = sel.has(c.id) || (shown(c) && !placedBoxes.some(b => overlaps(box, b)))
+    if (showLbl) placedBoxes.push(box)
+    return { ...n, anchor, lx, ly, short, showLbl }
+  })
+
+  const hovered = hover ? nodes.find(n => n.c.id === hover) : null
+  const down = event => {
+    if (event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest('.stoa-mapco, button')) return
+    const b = wrapRef.current.getBoundingClientRect()
+    const d = drag.current = { x: event.clientX - b.left, y: event.clientY - b.top, add: event.shiftKey, moved: false, rect: null }
+    const move = ev => {
+      const x = ev.clientX - b.left, y = ev.clientY - b.top
+      if (Math.abs(x - d.x) + Math.abs(y - d.y) > 6) d.moved = true
+      if (!d.moved) return
+      d.rect = { l: Math.min(x, d.x), t: Math.min(y, d.y), w: Math.abs(x - d.x), h: Math.abs(y - d.y) }
+      setLasso(d.rect)
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up)
+      drag.current = null; setLasso(null)
+      if (!d.moved || !d.rect || !onLasso) return
+      lassoed.current = true; setTimeout(() => { lassoed.current = false }, 0)
+      const svgEl = wrapRef.current.querySelector('.sd-matrix-svg')
+      const sRect = svgEl ? svgEl.getBoundingClientRect() : b
+      const scaleX = svgW / Math.max(1, sRect.width), scaleY = svgH / Math.max(1, sRect.height)
+      const rx1 = (d.rect.l - (sRect.left - b.left)) * scaleX, rx2 = (d.rect.l + d.rect.w - (sRect.left - b.left)) * scaleX
+      const ry1 = (d.rect.t - (sRect.top - b.top)) * scaleY, ry2 = (d.rect.t + d.rect.h - (sRect.top - b.top)) * scaleY
+      onLasso(nodes.filter(n => shown(n.c) && n.cx >= rx1 && n.cx <= rx2 && n.cy >= ry1 && n.cy <= ry2).map(n => n.c.id), d.add)
+    }
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up)
+  }
+
+  const tipStyle = n => {
+    const b = wrapRef.current ? wrapRef.current.getBoundingClientRect() : { width: svgW, height: svgH }
+    const px = (n.cx / svgW) * b.width, py = (n.cy / svgH) * b.height
+    const rightSide = px > b.width * 0.62
+    return {
+      left: rightSide ? Math.max(8, px - 252) : Math.min(Math.max(8, b.width - 244), px + n.r + 16),
+      top: Math.max(8, Math.min(Math.max(8, b.height - 140), py - 24))
+    }
+  }
+
+  return h('div', {
+    className: 'sd-canvas sd-matrix-wrap',
+    'data-spot': hovered ? '1' : '0',
+    ref: wrapRef,
+    onPointerDown: down,
+    onClick: event => { if (lassoed.current || event.target.closest('.stoa-mapco, button')) return; if (onClear) onClear() }
+  },
+  h('svg', { className: 'sd-matrix-svg', viewBox: '0 0 ' + svgW + ' ' + svgH, role: 'img', 'aria-label': say.recruiting ? '2D Fit versus Reason to move matrix' : '2D Fit versus Buying Signal matrix' },
+    h('rect', { className: 'sd-matrix-face', x: pL, y: pT, width: plotW, height: plotH, rx: 6 }),
+    h('rect', { className: 'sd-matrix-zone', x: midX.toFixed(1), y: pT, width: (pL + plotW - midX).toFixed(1), height: (midY - pT).toFixed(1) }),
+    [25, 50].map(v => h('line', { key: 'vx' + v, className: 'sd-matrix-gridline', x1: sx(v).toFixed(1), y1: pT, x2: sx(v).toFixed(1), y2: pT + plotH })),
+    [25, 75].map(v => h('line', { key: 'hy' + v, className: 'sd-matrix-gridline', x1: pL, y1: sy(v).toFixed(1), x2: pL + plotW, y2: sy(v).toFixed(1) })),
+    h('line', { className: 'sd-matrix-mid', x1: midX.toFixed(1), y1: pT, x2: midX.toFixed(1), y2: pT + plotH }),
+    h('line', { className: 'sd-matrix-mid', x1: pL, y1: midY.toFixed(1), x2: pL + plotW, y2: midY.toFixed(1) }),
+    h('text', { className: 'sd-matrix-qlbl', 'data-call': '1', x: pL + plotW - 10, y: pT + 17, textAnchor: 'end' }, say.recruiting ? 'Approach first' : 'Call first'),
+    h('text', { className: 'sd-matrix-qlbl', x: pL + 10, y: pT + 17, textAnchor: 'start' }, 'Opportunistic'),
+    h('text', { className: 'sd-matrix-qlbl', x: pL + plotW - 10, y: pT + plotH - 10, textAnchor: 'end' }, 'Line up · Warm up'),
+    h('text', { className: 'sd-matrix-qlbl', x: pL + 10, y: pT + plotH - 10, textAnchor: 'start' }, 'Watch'),
+    h('text', { className: 'sd-matrix-axis', x: pL - 9, y: pT + 5, textAnchor: 'end' }, '100'),
+    h('text', { className: 'sd-matrix-axis', x: pL - 9, y: (midY + 4).toFixed(1), textAnchor: 'end' }, '50'),
+    h('text', { className: 'sd-matrix-axis', x: pL - 9, y: pT + plotH + 3, textAnchor: 'end' }, '0'),
+    h('text', { className: 'sd-matrix-axis', x: 14, y: pT + plotH / 2, textAnchor: 'middle', transform: 'rotate(-90 14 ' + (pT + plotH / 2) + ')' }, say.recruiting ? 'Reason to move' : 'Buying signal'),
+    h('text', { className: 'sd-matrix-axis', x: pL, y: svgH - 10, textAnchor: 'start' }, '0'),
+    h('text', { className: 'sd-matrix-axis', x: midX.toFixed(1), y: svgH - 10, textAnchor: 'middle' }, 'Fit 75'),
+    h('text', { className: 'sd-matrix-axis', x: pL + plotW, y: svgH - 10, textAnchor: 'end' }, 'Fit 100 →'),
+    nodes.map(n => {
+      const c = n.c, picked = sel.has(c.id), isHover = hovered && hovered.c.id === c.id
+      const litState = !hovered ? '' : isHover ? 'hot' : 'off'
+      return h('g', {
+        key: c.id,
+        className: 'stoa-mapco sd-dial-co',
+        'data-state': c.status === 'tracked' ? 'in' : c.fresh ? 'fresh' : 'on',
+        'data-sel': picked ? '1' : '0',
+        'data-dim': shown(c) ? '0' : '1',
+        'data-band': n.top ? '1' : '2',
+        'data-tone': DIAL.toneOf(c.score),
+        'data-hot': c.reason && c.days !== null && c.days <= 16 ? '1' : '0',
+        'data-lit': litState,
+        style: { transform: 'translate(' + n.cx.toFixed(1) + 'px,' + n.cy.toFixed(1) + 'px)' },
+        tabIndex: 0, role: 'button', 'aria-pressed': picked,
+        'aria-label': c.company + ', fit ' + c.score + ', signal ' + c.timing + (c.status === 'tracked' ? ', in pipeline' : ''),
+        onClick: event => { event.stopPropagation(); onPick(c.id, event.shiftKey || event.metaKey || event.ctrlKey) },
+        onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onPick(c.id, event.shiftKey) } },
+        onPointerEnter: event => { if (event.pointerType !== 'touch') setHover(c.id) },
+        onPointerLeave: () => setHover(''),
+        onFocus: () => setHover(c.id),
+        onBlur: () => setHover('')
+      },
+      h('circle', { className: 'sd-dial-base', r: (n.r + (c.reason ? 6 : 2.4)).toFixed(1) }),
+      c.reason ? h('circle', { className: 'sd-dial-sig', r: (n.r + 3.6).toFixed(1) }) : null,
+      h('circle', { className: 'sd-dial-disc', r: n.r.toFixed(1) }),
+      h('circle', { className: 'sd-dial-edge', r: n.r.toFixed(1) }),
+      h('path', { className: 'stoa-mapbrk', d: DIAL.brackets(Math.round(n.r + (c.reason ? 8 : 5))) }))
+    }),
+    nodes.map(n => {
+      const c = n.c, isHover = hovered && hovered.c.id === c.id, picked = sel.has(c.id)
+      const show = (n.showLbl || picked || isHover) && shown(c)
+      return h('text', {
+        key: 'l' + c.id,
+        className: 'sd-matrix-lbl',
+        textAnchor: n.anchor,
+        'data-on': show ? '1' : '0',
+        'data-top': n.top ? '1' : '0',
+        'data-sel': picked ? '1' : '0',
+        'data-lit': !hovered ? '' : isHover ? 'hot' : 'off',
+        style: { transform: 'translate(' + n.lx.toFixed(1) + 'px,' + n.ly.toFixed(1) + 'px)' }
+      }, n.short)
+    })),
+  h('div', { className: 'stoa-mapover' },
+    h('div', { className: 'stoa-maphint' }, 'Click to open · shift-click or drag to pick several'),
+    hovered ? h('div', { className: 'stoa-maptip', style: tipStyle(hovered) },
+      h('b', null, hovered.c.company),
+      h(Fit, { value: squaresOf(hovered.c.score) }),
+      h('span', { className: 'stoa-sub' }, '  fit ' + hovered.c.score + (hovered.c.size ? ' · ' + hovered.c.size : '') + (say.people && hovered.c.uses ? ' at ' + hovered.c.uses : '')),
+      h('div', { className: 'sd-dial-tipband', 'data-band': hovered.top ? '1' : '2' }, hovered.c.segment, hovered.c.status === 'tracked' ? ' · in the pipeline' : ''),
+      hovered.c.signal ? h('div', null, h('span', { className: 'stoa-chip', 'data-tone': 'warn', 'data-wrap': '1' }, hovered.c.signal), agoWords(hovered.c.days) ? h('span', { className: 'stoa-sub' }, '  ' + agoWords(hovered.c.days)) : null) : null,
+      hovered.c.why ? h('div', { className: 'stoa-sub' }, hovered.c.why) : null) : null,
+    lasso ? h('div', { className: 'stoa-maplasso', style: { left: lasso.l, top: lasso.t, width: lasso.w, height: lasso.h } }) : null))
+}
+
+function RankDelta({ delta }) {
+  if (!delta) return null
+  return h('span', {
+    className: 'sd-rank-delta',
+    'data-dir': delta > 0 ? 'up' : 'down',
+    title: (delta > 0 ? 'Up ' + delta : 'Down ' + Math.abs(delta)) + ' vs default thesis'
+  }, (delta > 0 ? '↑' : '↓') + Math.abs(delta))
+}
+
+/** Live Thesis Simulator bar above the map canvas: 1-click weight cycling or full weight tuning + add requirement. */
+function MapThesisBar({ market, weights, setWeights, weighed, facet, setFacet, open, setOpen, wanted, setWanted, onRequire }) {
+  const rates = market.rates || []
+  if (!rates.length) return null
+  const cycleOrder = [2, 3, 1, 0]
+  const cycleWeight = label => {
+    const cur = weights[label] === undefined ? 2 : weights[label]
+    const next = cycleOrder[(cycleOrder.indexOf(cur) + 1) % cycleOrder.length]
+    setWeights({ ...weights, [label]: next })
+  }
+  const toggleFacet = label => {
+    const on = Boolean(facet) && facet.kind === 'req' && facet.value === label
+    setFacet(on ? null : { kind: 'req', value: label, label: 'Shows: ' + label })
+  }
+  return h('div', { className: 'sd-thesis', 'data-weighed': weighed ? '1' : '0' },
+    h('div', { className: 'sd-thesis-bar' },
+      h('div', { className: 'sd-thesis-left' },
+        h('span', { className: 'sd-thesis-lbl' }, 'Thesis'),
+        rates.map(rate => {
+          const w = weights[rate.label] === undefined ? 2 : weights[rate.label]
+          return h('button', {
+            key: rate.label, type: 'button', className: 'sd-thesis-pill', 'data-w': String(w),
+            title: rate.label + ' — ' + WEIGHT_WORDS[w] + ' (click to cycle Off / Nice / Matters / Must)',
+            onClick: () => cycleWeight(rate.label)
+          },
+          h('span', { className: 'sd-thesis-pname' }, rate.label),
+          h('span', { className: 'sd-thesis-pw' }, WEIGHT_WORDS[w]))
+        })),
+      h('div', { className: 'sd-thesis-right' },
+        weighed ? h('button', { type: 'button', className: 'sd-thesis-reset', onClick: () => setWeights({}) }, 'Reset') : null,
+        h('button', { type: 'button', className: 'sd-thesis-tune', 'data-on': open ? '1' : '0', 'aria-expanded': open, onClick: () => setOpen(!open) },
+          open ? 'Tune ▴' : 'Tune ▾'))),
+    open ? h('div', { className: 'sd-thesis-drawer' },
+      rates.map(rate => {
+        const w = weights[rate.label] === undefined ? 2 : weights[rate.label]
+        const active = Boolean(facet) && facet.kind === 'req' && facet.value === rate.label
+        return h('div', { key: rate.label, className: 'sd-thesis-row' },
+          h('button', { type: 'button', className: 'sd-thesis-rname', 'aria-pressed': active,
+            title: active ? 'Show every target again' : 'Spotlight targets matching ' + rate.label,
+            onClick: () => toggleFacet(rate.label) }, rate.label),
+          h('span', { className: 'sd-thesis-rate', title: rate.of ? (rate.shown + ' of ' + rate.of + ' show it') : 'Not checked yet' },
+            h('u', null, h('i', { style: { width: Math.max(2, rate.rate || 0) + '%' } })),
+            h('span', null, rate.of ? rate.rate + '%' : '—')),
+          h('span', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'Weight for ' + rate.label },
+            WEIGHT_WORDS.map((word, index) => h('button', {
+              key: word, type: 'button', className: 'stoa-tab', style: { height: 22, padding: '0 7px', fontSize: 10 },
+              'data-on': w === index ? '1' : '0', 'aria-pressed': w === index,
+              onClick: () => setWeights({ ...weights, [rate.label]: index })
+            }, word))))
+      }),
+      h('form', { className: 'sd-thesis-add', onSubmit: event => { event.preventDefault(); if (wanted.trim() && onRequire(wanted.trim())) setWanted('') } },
+        h('input', { className: 'stoa-field', value: wanted, placeholder: 'Add a requirement in your words and have Stoa check the map…', 'aria-label': 'Add a requirement', onChange: event => setWanted(event.target.value) }),
+        h(Btn, { type: 'submit', disabled: !wanted.trim() }, 'Ask Hermes'))) : null)
+}
+
+/** Cartographic Sector Landscape Lens: numbered sector plates on Dial's blueprint canvas with MapMark concentric discs. */
+function MapLandscape({ market, list, lens, sel, shown, onPick, onGrow, rankDeltaMap, say }) {
+  const emptyHeld = say.people ? 'Employer not recorded' : 'Greenfield / Unknown'
+  const groups = []
+  if (lens === 'held') {
+    const byUse = new Map()
+    for (const c of list) {
+      const k = (c.uses || '').trim() || emptyHeld
+      if (!byUse.has(k)) byUse.set(k, { name: k, about: '', items: [], greenfield: k === emptyHeld, other: false })
+      byUse.get(k).items.push(c)
+    }
+    groups.push(...[...byUse.values()].sort((a, b) => (Number(a.greenfield) - Number(b.greenfield)) || (b.items.length - a.items.length) || a.name.localeCompare(b.name)))
+  } else {
+    const segDefs = (market.defined_segments && market.defined_segments.length)
+      ? market.defined_segments
+      : (market.segments || []).map(s => ({ name: s.name, description: s.description || '' }))
+    const seen = new Set()
+    for (const seg of segDefs) {
+      const items = list.filter(c => c.segment === seg.name)
+      seen.add(seg.name)
+      groups.push({ name: seg.name, about: seg.description || '', items, greenfield: false, other: false })
+    }
+    for (const seg of (market.segments || [])) {
+      if (seen.has(seg.name)) continue
+      seen.add(seg.name)
+      const items = list.filter(c => c.segment === seg.name)
+      if (items.length) groups.push({ name: seg.name, about: seg.description || '', items, greenfield: false, other: false })
+    }
+    const strays = list.filter(c => !seen.has(c.segment))
+    if (strays.length) groups.push({ name: 'Other', about: '', items: strays, greenfield: false, other: true })
+  }
+  const total = Math.max(1, list.length)
+  return h('div', { className: 'sd-canvas sd-land-wrap' },
+    groups.length ? h('div', { className: 'sd-land-grid' },
+      groups.map((g, gIdx) => {
+        const items = g.items.slice().sort((a, b) => (b.rank - a.rank) || (b.score - a.score))
+        const avgFit = items.length ? Math.round(items.reduce((s, c) => s + (c.score || 0), 0) / items.length) : 0
+        const callNow = items.filter(c => c.rank >= 75 && c.status !== 'tracked').length
+        const sharePct = Math.round((100 * items.length) / total)
+        return h('section', { key: g.name, className: 'sd-land-card', 'data-greenfield': g.greenfield ? '1' : '0', 'aria-label': g.name },
+          h('div', { className: 'sd-land-head' },
+            h('div', { style: { minWidth: 0 } },
+              h('span', { className: 'sd-land-idx' }, String(gIdx + 1).padStart(2, '0')),
+              h('span', { className: 'sd-land-title' }, g.name),
+              h('span', { className: 'sd-land-count' }, items.length + (lens === 'held' ? ' · ' + sharePct + '%' : ''))),
+            h('div', { className: 'sd-land-hright' },
+              callNow > 0 ? h('span', { className: 'sd-land-now', title: say.now ? say.now(callNow) : callNow + ' ready now' }, callNow + ' now') : null,
+              items.length ? h('span', { className: 'sd-land-avg' }, 'Fit ' + avgFit) : null,
+              lens === 'seg' && !g.other && onGrow ? h('button', { type: 'button', className: 'sd-land-grow', title: 'Ask Hermes for more in ' + g.name, onClick: () => onGrow(g.name) }, '+ Grow') : null)),
+          g.about ? h('p', { className: 'sd-land-desc', title: g.about }, g.about) : null,
+          h('div', { className: 'sd-land-bar', 'data-tone': items.length ? DIAL.toneOf(avgFit) : 'weak', 'aria-hidden': true }, h('i', { style: { width: Math.max(items.length ? 8 : 0, avgFit) + '%' } })),
+          items.length ? h('div', { className: 'sd-land-list' },
+            items.map(c => {
+              const context = [
+                lens === 'held' ? c.segment : (c.uses || (c.buyer && c.buyer.name) || c.size || ''),
+                c.signal ? c.signal : ''
+              ].filter(Boolean).join(' · ')
+              const isIn = c.status === 'tracked'
+              return h('button', {
+                key: c.id, type: 'button', className: 'sd-land-tile',
+                'data-sel': sel.has(c.id) ? '1' : '0',
+                'data-dim': shown(c) ? '0' : '1',
+                'data-in': isIn ? '1' : '0',
+                'data-hot': c.reason ? '1' : '0',
+                'aria-pressed': sel.has(c.id),
+                onClick: event => onPick(c.id, event.shiftKey || event.metaKey || event.ctrlKey)
+              },
+              h(MapMark, { c, sel: sel.has(c.id), size: 22 }),
+              h('div', { className: 'sd-land-main' },
+                h('div', { className: 'sd-land-name' },
+                  h('span', null, c.company),
+                  h(RankDelta, { delta: rankDeltaMap ? (rankDeltaMap.get(c.id) || 0) : 0 })),
+                context ? h('div', { className: 'sd-land-sub', title: context }, context) : null),
+              h('div', { className: 'sd-land-score' },
+                h('b', null, String(c.score)),
+                h(Fit, { value: squaresOf(c.score) })))
+            })) : h('p', { className: 'stoa-sub', style: { margin: '4px 0 0' } }, 'None mapped in this territory yet.'))
+      })) : h('p', { className: 'stoa-sub', style: { margin: 0 } }, 'No territories on this map yet.'))
+}
+
+/** Precision Proof Mark Glyph matching Dial SVG colors & semantics inside MapProof cells. */
+function ProofGlyph({ state, quote }) {
+  const stroke = state === 'yes' ? 'var(--dial-good)' : state === 'miss' ? 'var(--ui-red)' : 'color-mix(in oklab, var(--dial-ink) 26%, transparent)'
+  const fill = state === 'yes' ? 'color-mix(in oklab, var(--dial-good) 20%, var(--dial-face))' : state === 'miss' ? 'color-mix(in srgb, var(--ui-red) 10%, var(--dial-face))' : 'var(--dial-face)'
+  return h('svg', { width: 20, height: 20, viewBox: '0 0 20 20', 'aria-hidden': true },
+    h('circle', { cx: 10, cy: 10, r: 7.4, fill, stroke, strokeWidth: state === 'yes' ? 1.8 : 1.35, strokeDasharray: state === 'unk' ? '2.5 2.2' : undefined }),
+    state === 'yes' ? h('path', { d: 'M6.8 10.2l2.1 2.2 4.3-4.6', fill: 'none', stroke: 'var(--dial-good)', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }) : null,
+    state === 'no' ? h('path', { d: 'M7 10h6', fill: 'none', stroke: 'var(--ui-text-tertiary)', strokeWidth: 1.4, strokeLinecap: 'round' }) : null,
+    state === 'miss' ? h('path', { d: 'M7.5 7.5l5 5M12.5 7.5l-5 5', fill: 'none', stroke: 'var(--ui-red)', strokeWidth: 1.4, strokeLinecap: 'round' }) : null,
+    state === 'unk' ? h('circle', { cx: 10, cy: 10, r: 1.3, fill: 'var(--ui-text-quaternary)' }) : null,
+    state === 'yes' && quote ? h('circle', { cx: 16.2, cy: 3.8, r: 2.1, fill: 'var(--dial-amber)', stroke: 'var(--dial-face)', strokeWidth: 1 }) : null)
+}
+
+/** Architectural Proof Grid Lens: Targets x Requirements blueprint matrix with verbatim source popovers and Edit proof mode. */
+function MapProof({ market, list, weights, sel, shown, facet, setFacet, onPick, onToggleCell, busyCell, editMode, setEditMode, rankDeltaMap, say }) {
+  const [groupSeg, setGroupSeg] = useState(false)
+  const [pop, setPop] = useState(null)
+  const wrapRef = useRef(null)
+  const reqs = market.rates || []
+  const sorted = list.slice().sort((a, b) => (b.rank - a.rank) || (b.score - a.score))
+  const groups = groupSeg
+    ? (market.segments || []).map(s => ({ name: s.name, rows: sorted.filter(c => c.segment === s.name) })).filter(g => g.rows.length)
+      .concat((() => {
+        const known = new Set((market.segments || []).map(s => s.name))
+        const restRows = sorted.filter(c => !known.has(c.segment))
+        return restRows.length ? [{ name: 'Other', rows: restRows }] : []
+      })())
+    : [{ name: '', rows: sorted }]
+
+  const showPop = (c, req, entry, weight, event) => {
+    const wrap = wrapRef.current
+    if (!wrap) return
+    const wRect = wrap.getBoundingClientRect()
+    const tRect = event.currentTarget.getBoundingClientRect()
+    const cx = tRect.left - wRect.left + tRect.width / 2
+    const top = Math.min(wRect.height - 135, Math.max(8, tRect.bottom - wRect.top + 8))
+    const alignRight = cx > wRect.width * 0.62
+    const posStyle = alignRight
+      ? { right: Math.max(10, wRect.width - (tRect.right - wRect.left) - 4), top }
+      : { left: Math.max(10, Math.min(wRect.width - 320, cx - 130)), top }
+    setPop({ c, req, entry, weight, posStyle })
+  }
+
+  let rankIdx = 0
+  const toggleCol = label => {
+    const on = Boolean(facet) && facet.kind === 'req' && facet.value === label
+    setFacet(on ? null : { kind: 'req', value: label, label: 'Shows: ' + label })
+  }
+
+  return h('div', { className: 'sd-canvas sd-proof-wrap', ref: wrapRef },
+    h('div', { className: 'sd-proof-bar' },
+      h('span', { className: 'sd-proof-meta' },
+        reqs.length
+          ? (editMode
+            ? 'Edit proof · click any circle to verify or unverify and live-rescore'
+            : list.length + ' ' + (list.length === 1 ? say.thing : say.things) + ' × ' + reqs.length + ' requirements')
+          : 'No requirements recorded on this map yet'),
+      h('div', { className: 'sd-proof-controls' },
+        reqs.length && onToggleCell ? h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'Proof matrix interaction mode' },
+          [[false, 'Inspect'], [true, 'Edit proof']].map(([flag, lbl]) => h('button', {
+            key: lbl, type: 'button', className: 'stoa-tab', style: { height: 24, padding: '0 9px', fontSize: 11.5 },
+            'data-on': editMode === flag ? '1' : '0', 'aria-pressed': editMode === flag, onClick: () => setEditMode(flag)
+          }, lbl))) : null,
+        h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'Proof table order' },
+          [[false, 'Ranked'], [true, 'By segment']].map(([flag, lbl]) => h('button', {
+            key: lbl, type: 'button', className: 'stoa-tab', style: { height: 24, padding: '0 9px', fontSize: 11.5 },
+            'data-on': groupSeg === flag ? '1' : '0', 'aria-pressed': groupSeg === flag, onClick: () => setGroupSeg(flag)
+          }, lbl))))),
+
+    h('div', { className: 'sd-proof-scroll' },
+      h('table', { className: 'sd-proof-table' },
+        h('thead', null,
+          h('tr', null,
+            h('th', { className: 'sd-proof-sticky' }, say.thingCap || 'Company'),
+            h('th', { style: { width: 58 } }, 'Fit'),
+            reqs.map(req => {
+              const spot = Boolean(facet) && facet.kind === 'req' && facet.value === req.label
+              const w = weights[req.label] === undefined ? 2 : weights[req.label]
+              return h('th', { key: req.label },
+                h('button', { type: 'button', className: 'sd-proof-thbtn', 'data-on': spot ? '1' : '0', title: req.label + ' — click to spotlight',
+                  onClick: () => toggleCol(req.label) },
+                h('span', { className: 'sd-proof-thlbl' }, req.label),
+                h('span', { className: 'sd-proof-thstat' },
+                  h('u', null, h('i', { style: { width: Math.max(2, req.rate || 0) + '%' } })),
+                  h('span', null, req.of ? req.rate + '%' : '—'),
+                  w !== 2 ? h('span', { className: 'sd-proof-thw', 'data-w': String(w) }, WEIGHT_WORDS[w]) : null)))
+            }),
+            h('th', null, say.recruiting ? 'Reason to move' : 'Why now'),
+            h('th', null, say.people ? 'Works at' : 'Uses today'))),
+        h('tbody', null,
+          groups.map(grp => [
+            grp.name ? h('tr', { key: 'g-' + grp.name, className: 'sd-proof-group' },
+              h('td', { colSpan: 4 + reqs.length }, grp.name + ' · ' + grp.rows.length)) : null,
+            grp.rows.map(c => {
+              rankIdx += 1
+              const reqMap = new Map((c.requirements || []).map(item => [item.label, item]))
+              return h('tr', {
+                key: c.id,
+                'data-sel': sel.has(c.id) ? '1' : '0',
+                'data-dim': shown(c) ? '0' : '1',
+                onClick: event => { if (!event.target.closest('button')) onPick(c.id, event.shiftKey || event.metaKey || event.ctrlKey) }
+              },
+              h('td', { className: 'sd-proof-sticky' },
+                h('div', { className: 'sd-proof-co' },
+                  h('span', { className: 'sd-proof-rank' }, String(rankIdx).padStart(2, '0')),
+                  h(MapMark, { c, sel: sel.has(c.id), size: 18 }),
+                  h('span', { className: 'sd-proof-coname', title: c.company }, c.company),
+                  h(RankDelta, { delta: rankDeltaMap ? (rankDeltaMap.get(c.id) || 0) : 0 })),
+                c.segment && !groupSeg ? h('div', { className: 'sd-proof-cosub' }, c.segment) : null),
+              h('td', { className: 'stoa-num' }, String(c.score)),
+              reqs.map(req => {
+                const entry = reqMap.get(req.label)
+                const verified = Boolean(entry && entry.shown)
+                const checked = Boolean(entry)
+                const w = weights[req.label] === undefined ? 2 : weights[req.label]
+                const missedMust = !verified && w === 3
+                const spot = Boolean(facet) && facet.kind === 'req' && facet.value === req.label
+                const state = verified ? 'yes' : checked ? (missedMust ? 'miss' : 'no') : 'unk'
+                const cellKey = c.id + ':' + req.label
+                return h('td', { key: req.label, className: 'sd-proof-td', 'data-spot': spot ? '1' : '0' },
+                  h('button', {
+                    type: 'button', className: 'sd-proof-mark', 'data-state': state,
+                    'data-edit': editMode ? '1' : '0',
+                    disabled: busyCell === cellKey,
+                    'aria-label': c.company + ' — ' + req.label + ': ' + (verified ? 'Verified' : checked ? 'Not shown' : 'Not checked') + (editMode ? ' (click to toggle)' : ''),
+                    onClick: event => {
+                      event.stopPropagation()
+                      if (editMode && onToggleCell) { setPop(null); onToggleCell(c, req.label, !verified, entry && entry.evidence) }
+                      else onPick(c.id, event.shiftKey || event.metaKey || event.ctrlKey)
+                    },
+                    onMouseEnter: event => showPop(c, req, entry, w, event),
+                    onFocus: event => showPop(c, req, entry, w, event),
+                    onMouseLeave: () => setPop(null),
+                    onBlur: () => setPop(null)
+                  }, h(ProofGlyph, { state, quote: Boolean(entry && entry.evidence) })))
+              }),
+              h('td', null, c.signal ? h('span', { className: 'sd-proof-sig', title: c.signal }, h('i', { className: 'sd-proof-sigdot', 'aria-hidden': true }), c.signal) : h('span', { className: 'stoa-sub' }, '—')),
+              h('td', null, c.uses ? h('span', { className: 'stoa-sub', style: { color: 'var(--ui-text-secondary)' } }, c.uses) : h('span', { className: 'stoa-sub' }, '—')))
+            })
+          ])))),
+
+    pop ? h('div', { className: 'sd-proof-pop', role: 'status', style: pop.posStyle },
+      h('div', { className: 'sd-proof-pophead' },
+        h('b', null, pop.c.company),
+        h(Chip, { tone: pop.entry && pop.entry.shown ? 'good' : (pop.weight === 3 && (!pop.entry || !pop.entry.shown) ? 'bad' : '') },
+          pop.entry && pop.entry.shown ? 'Verified' : pop.entry ? 'Not shown' : 'Not checked')),
+      h('div', { className: 'sd-proof-popreq' }, pop.req.label),
+      h('div', { className: 'sd-proof-popquote' },
+        pop.entry && pop.entry.evidence
+          ? pop.entry.evidence
+          : pop.entry && pop.entry.shown
+            ? 'Verified against the brief; source recorded on this map.'
+            : (editMode ? 'Click this circle to mark verified & rescore.' : 'No evidence found — open dossier or switch to Edit proof.')),
+      pop.c.source ? h('div', { className: 'sd-proof-popsrc' }, 'Source: ' + bareLink(pop.c.source)) : null) : null)
+}
+
+/** Guided 5-chapter interactive walkthrough over the Market Map lenses, synced with keyboard arrows & dossiers. */
+function MapBriefingBar({ step, setStep, chapters, onExit }) {
+  const cur = chapters[step] || chapters[0]
+  return h('section', { className: 'sd-brief', 'aria-label': 'Guided map briefing' },
+    h('div', { className: 'sd-brief-top' },
+      h('div', { className: 'sd-brief-steps', role: 'tablist', 'aria-label': 'Briefing chapters' },
+        chapters.map((ch, idx) => h('button', {
+          key: ch.key, type: 'button', role: 'tab', className: 'sd-brief-step',
+          'data-on': idx === step ? '1' : '0', 'aria-selected': idx === step,
+          onClick: () => setStep(idx)
+        }, h('i', null, '0' + (idx + 1)), ch.tab))),
+      h('div', { className: 'sd-brief-nav' },
+        h('button', { type: 'button', className: 'stoa-btn', disabled: step <= 0, onClick: () => setStep(step - 1) }, '‹ Prev'),
+        h('button', { type: 'button', className: 'stoa-btn', 'data-kind': step < chapters.length - 1 ? 'primary' : undefined,
+          onClick: () => (step < chapters.length - 1 ? setStep(step + 1) : onExit()) },
+        step < chapters.length - 1 ? 'Next ›' : 'Finish'),
+        h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: onExit }, 'Exit briefing'))),
+    h('div', { className: 'sd-brief-body' },
+      h('div', { className: 'sd-brief-say' },
+        h('div', { className: 'sd-brief-title' }, h('b', null, cur.title), h('span', null, cur.summary)),
+        cur.pills && cur.pills.length ? h('div', { className: 'sd-brief-pills' },
+          cur.pills.map(p => h('button', {
+            key: p.key, type: 'button', className: 'sd-brief-pill',
+            'data-on': p.on ? '1' : '0', 'aria-pressed': Boolean(p.on),
+            onClick: p.onClick
+          }, p.label, p.meta ? h('em', null, p.meta) : null))) : null),
+      h('span', { className: 'sd-brief-kbd' }, step === 4 ? '← → chapters · 1–5 calls · Esc exit' : '← → step chapters · Esc exit')))
+}
+
 /** The market map on the page: the picture, what is picked beside it, the brief you can weigh, and every company in a table. */
 function MarketMap({ market, markets, onMarket, shape, openRecord }) {
   const pipe = useContext(InPipe)
+  const kept = key => { try { return storage ? storage.get(key + ':' + market.id, null) : null } catch { return null } }
+  const keep = (key, value) => { try { if (storage) storage.set(key + ':' + market.id, value) } catch { /* no storage: it lasts as long as the page */ } }
   const [lens, setLens] = useState('seg')
+  const [pictureMode, setPictureMode] = useState(() => kept('mapview') || 'dial')
+  const setViewMode = m => { setPictureMode(m); keep('mapview', m) }
   const [mode, setMode] = useState('')      // a form open under the map's name: new | rename | delete
   const [draft, setDraft] = useState('')
+  const [editingTarget, setEditingTarget] = useState('')
+  const [proofEdit, setProofEdit] = useState(false)
+  const [busyCell, setBusyCell] = useState('')
+  const [briefStep, setBriefStep] = useState(null)
+  const [briefCallIdx, setBriefCallIdx] = useState(0)
+  const preBriefRef = useRef(null)
   const rail = useRef(null)
   const who = shape === 'roles' ? { one: 'person', many: 'people', Cap: 'Person', find: ['Find a person', 'Find people'], ask: 'Ask Hermes who to approach', likely: 'the best person to approach' }
     : { one: 'buyer', many: 'buyers', Cap: 'Buyer', find: ['Find a buyer', 'Find buyers'], ask: 'Ask Hermes who the buyer is', likely: 'the most likely buyer' }
@@ -7415,22 +12021,56 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
   const [saving, setSaving] = useState('')
   const [wanted, setWanted] = useState('')
   const [gone, setGone] = useState(false)
-  const kept = key => { try { return storage ? storage.get(key + ':' + market.id, null) : null } catch { return null } }
-  const keep = (key, value) => { try { if (storage) storage.set(key + ':' + market.id, value) } catch { /* no storage: it lasts as long as the page */ } }
+  const [thesisOpen, setThesisOpen] = useState(false)
   const [weights, setWeightsNow] = useState(() => kept('mapweights') || {})
   const [sizeBy, setSizeNow] = useState(() => kept('mapsize') || (shape === 'roles' ? 'named' : 'people'))
-  useEffect(() => { setWeightsNow(kept('mapweights') || {}); setSizeNow(kept('mapsize') || (shape === 'roles' ? 'named' : 'people')); setPicked([]); setFacet(null); setFind(''); setQuick('all'); setMode('') }, [market.id])
-  const setWeights = next => { setWeightsNow(next); keep('mapweights', next) }
-  const setSize = next => { setSizeNow(next); keep('mapsize', next) }
-  // When this map was last looked at, from the visit before this one. Companies that arrived after it are marked new for the whole of this visit.
   const [seenAt, setSeenAt] = useState(() => Number(kept('mapseen')) || Date.now())
   useEffect(() => { const id = market.id; setSeenAt(Number(kept('mapseen')) || Date.now()); return () => { try { if (storage) storage.set('mapseen:' + id, Date.now()) } catch { /* no storage */ } } }, [market.id])
   const list = useMemo(() => mapCompanies(market, weights, seenAt), [market, weights, seenAt])
+  const [stratOpen, setStratOpen] = useState(() => !((market.segments || []).some(s => (s.companies || []).length)) || Boolean(kept('mapstrat')))
+  const toggleStrat = () => { const next = !stratOpen; setStratOpen(next); keep('mapstrat', next ? 1 : 0) }
+  useEffect(() => {
+    setWeightsNow(kept('mapweights') || {})
+    setSizeNow(kept('mapsize') || (shape === 'roles' ? 'named' : 'people'))
+    setPictureMode(kept('mapview') || 'dial')
+    setStratOpen(!((market.segments || []).some(s => (s.companies || []).length)) || Boolean(kept('mapstrat')))
+    setPicked([]); setFacet(null); setFind(''); setQuick('all'); setMode(''); setThesisOpen(false); setEditingTarget(''); setProofEdit(false); setBriefStep(null); preBriefRef.current = null
+  }, [market.id])
+  const setWeights = next => { setWeightsNow(next); keep('mapweights', next) }
+  const setSize = next => { setSizeNow(next); keep('mapsize', next) }
+  // When this map was last looked at, from the visit before this one. Companies that arrived after it are marked new for the whole of this visit.
   const mapSay = mapWords(shape, market)
   const byId = useMemo(() => new Map(list.map(c => [c.id, c])), [list])
   const sel = useMemo(() => new Set(picked.filter(id => byId.has(id))), [picked, byId])
+  // Someone the search box found on this map: picked out, with nothing left narrowing the map that would hide them.
+  const asked = useValue($mapPick)
+  useEffect(() => {
+    if (!asked) return
+    if (Date.now() - asked.at > 15000) { $mapPick.set(null); return }       // the map it named never came up
+    if (asked.market !== market.id || !byId.has(asked.id)) return
+    setQuick('all'); setFind(''); setFacet(null); setPicked([asked.id])
+    $mapPick.set(null)
+    // The picture, and the panel beside it that says who was picked, are below the map's reading: bring them up.
+    // (Not cancelled when this runs again: clearing the ask, just above, is what runs it again.)
+    setTimeout(() => { const body = rail.current && rail.current.closest('.stoa-mapbody'); if (body) body.scrollIntoView({ block: 'start', behavior: 'smooth' }) }, 120)
+  }, [asked, market.id, byId])
   const chosen = [...sel].map(id => byId.get(id))
+  useEffect(() => {
+    if (chosen.length !== 1 || chosen[0].id !== editingTarget) setEditingTarget('')
+  }, [chosen.length === 1 ? chosen[0].id : ''])
   const weighed = Object.values(weights).some(weight => weight !== 2)
+  const rankDeltaMap = useMemo(() => {
+    if (!weighed) return new Map()
+    const base = mapCompanies(market, {}, seenAt).slice().sort((a, b) => b.rank - a.rank)
+    const basePos = new Map(base.map((c, i) => [c.id, i + 1]))
+    const cur = list.slice().sort((a, b) => b.rank - a.rank)
+    const deltas = new Map()
+    cur.forEach((c, i) => {
+      const prev = basePos.get(c.id) || (i + 1)
+      deltas.set(c.id, prev - (i + 1))
+    })
+    return deltas
+  }, [market, list, weighed, seenAt])
   const words = find.trim().toLowerCase()
   const shown = c => {
     if (words && !(c.company + ' ' + (c.location || '') + ' ' + c.segment + ' ' + c.uses).toLowerCase().includes(words)) return false
@@ -7495,7 +12135,19 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
     grow: segment => roomFor() && research(mapSay.growAsk ? mapSay.growAsk(here, roomFor(), segment) : 'Find up to ' + roomFor() + ' more ' + (roomFor() === 'one' ? 'company' : 'companies') + ' for the “' + segment + '” segment of' + here + '. Keep to the map\'s requirements and check each one against them with the evidence. ' + RECORD + ' Add them to the map, then tell me who you added and why.'),
     fill: gaps => research('On' + here + ', fill in what is missing. For each company that lacks it: ' + gaps.map(gap => gap.ask).join('; ') + '. Keep what is already there, give a source for anything you add, leave out what no source says, and tell me what you could not find.'),
     suggest: () => research(mapSay.suggestAsk ? mapSay.suggestAsk(here) : 'Suggest two neighbouring segments for' + here + ': who they are, and why they would be worth mapping. Do not add anything yet; I will say which.'),
-    require: text => research(mapSay.requireAsk ? mapSay.requireAsk(here, text) : 'Add this requirement to' + here + ' and check every company on it against it, with the evidence: ' + text)
+    require: text => research(mapSay.requireAsk ? mapSay.requireAsk(here, text) : 'Add this requirement to' + here + ' and check every company on it against it, with the evidence: ' + text),
+    verifyCell: (c, reqLabel) => research('Check whether ' + c.company + ' meets this requirement for' + here + ': “' + reqLabel + '”. Record any verbatim evidence and its source on the map.'),
+    toggleCell: (c, reqLabel, nextShown, evidence) => {
+      const key = c.id + ':' + reqLabel
+      setBusyCell(key)
+      return rest('/target/' + encodeURIComponent(c.id) + '/edit', { method: 'POST', body: { requirements: { [reqLabel]: nextShown ? (evidence || true) : false } }, ...inPipe(pipe) })
+        .then(res => { if (res && res.ok === false) throw new Error(res.error || 'Not updated'); refresh() })
+        .catch(error => host.notifyError(error, 'Not saved'))
+        .then(() => setBusyCell(''))
+    },
+    resetFit: c => rest('/target/' + encodeURIComponent(c.id) + '/edit', { method: 'POST', body: { fit_mode: 'auto' }, ...inPipe(pipe) })
+      .then(() => { refresh(); host.notify({ kind: 'success', message: 'Fit reset to automatic scoring for ' + c.company + '.' }) })
+      .catch(error => host.notifyError(error, 'Not reset'))
   }
   const save = share => { setSaving(share ? 'share' : 'own'); savePage(market, share, pipe).then(() => setSaving('')) }
   const facetBtn = (kind, value, label, big, pct, text, small) => {
@@ -7508,6 +12160,120 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
   const showing = list.filter(shown)
   const filtered = quick !== 'all' || facet || words
   const calls = list.filter(c => c.status !== 'tracked').sort((a, b) => b.rank - a.rank).slice(0, 5)
+
+  const briefChapters = useMemo(() => {
+    const segs = (market.segments || []).slice().sort((a, b) => b.count - a.count)
+    const topSeg = segs[0]
+    const emptyUses = list.filter(c => !c.uses).length
+    const holds = (market.holds || []).slice(0, 4)
+    const rates = market.rates || []
+    const rarest = rates.filter(r => r.of > 0).slice().sort((a, b) => a.rate - b.rate)[0] || null
+    const callNow = list.filter(c => c.score >= 75 && c.reason && c.status !== 'tracked').length
+    const warmUp = list.filter(c => c.score >= 75 && !c.reason && c.status !== 'tracked').length
+    const safeCallIdx = Math.max(0, Math.min(calls.length - 1, briefCallIdx))
+    const activeCall = calls[safeCallIdx] || null
+    return [
+      {
+        key: 'territory', tab: 'Territory', title: mapSay.play,
+        summary: plural(list.length, mapSay.thing, mapSay.things) + ' across ' + plural(segs.length, shape === 'roles' ? 'pool' : 'segment', shape === 'roles' ? 'pools' : 'segments')
+          + (topSeg ? ' · Largest: ' + topSeg.name + ' (' + topSeg.count + ', fit ' + Math.round((topSeg.avg_fit || 0) * 20) + ')' : ''),
+        pills: segs.slice(0, 5).map(s => {
+          const topCo = list.filter(c => c.segment === s.name).sort((a, b) => b.rank - a.rank)[0]
+          return { key: s.name, label: s.name, meta: String(s.count), on: Boolean(topCo && picked.length === 1 && picked[0] === topCo.id),
+            onClick: () => { if (topCo) setPicked([topCo.id]) } }
+        })
+      },
+      {
+        key: 'turf', tab: 'Turf', title: mapSay.uses,
+        summary: holds.length
+          ? holds[0].name + ' holds ' + holds[0].share + '% of named turf · ' + emptyUses + ' greenfield / unrecorded'
+          : plural(emptyUses, mapSay.thing, mapSay.things) + ' with no incumbent tool recorded yet',
+        pills: holds.length ? [{ key: 'all', label: 'All turf', meta: String(list.length), on: !facet, onClick: () => setFacet(null) }]
+          .concat(holds.map(hd => ({ key: hd.name, label: hd.name, meta: hd.share + '%',
+            on: Boolean(facet) && facet.kind === 'uses' && facet.value === hd.name,
+            onClick: () => setFacet(facet && facet.kind === 'uses' && facet.value === hd.name ? null : { kind: 'uses', value: hd.name, label: (mapSay.people ? 'Works at: ' : 'Uses: ') + hd.name }) }))) : []
+      },
+      {
+        key: 'proof', tab: 'Proof', title: mapSay.needs,
+        summary: rarest
+          ? 'Scarcest signal: “' + rarest.label + '” (' + rarest.rate + '% · ' + rarest.shown + ' of ' + rarest.of + ' verified)'
+          : 'No requirements verified against the map yet',
+        pills: rates.map(r => ({ key: r.label, label: r.label, meta: r.of ? r.rate + '%' : '—',
+          on: Boolean(facet) && facet.kind === 'req' && facet.value === r.label,
+          onClick: () => setFacet(facet && facet.kind === 'req' && facet.value === r.label ? null : { kind: 'req', value: r.label, label: 'Shows: ' + r.label }) }))
+      },
+      {
+        key: 'timing', tab: 'Timing', title: mapSay.recruiting ? 'Fit × Reason to move' : 'Fit × Buying Signal',
+        summary: callNow + (mapSay.recruiting ? ' approach now' : ' call first') + ' (high fit + fresh timing) · ' + warmUp + ' high-fit waiting on a trigger',
+        pills: [
+          { key: 'reason', label: mapSay.recruiting ? 'With reason to move' : 'With signal', meta: String(list.filter(c => c.reason).length), on: quick === 'reason', onClick: () => setQuick('reason') },
+          { key: 'all', label: 'All mapped', meta: String(list.length), on: quick === 'all', onClick: () => setQuick('all') }
+        ]
+      },
+      {
+        key: 'calls', tab: 'First calls', title: gtmWords(shape, market).first,
+        summary: activeCall
+          ? ('#' + (safeCallIdx + 1) + ' ' + activeCall.company + ' (' + activeCall.segment + ' · Fit ' + activeCall.score + (activeCall.signal ? ' · ' + activeCall.signal : '') + ')')
+          : 'No open targets remaining outside the pipeline',
+        pills: calls.map((c, idx) => ({
+          key: c.id, label: '0' + (idx + 1) + ' ' + c.company, meta: String(c.score),
+          on: picked.length === 1 && picked[0] === c.id,
+          onClick: () => { setBriefCallIdx(idx); setPicked([c.id]) }
+        }))
+      }
+    ]
+  }, [market, list, calls, shape, mapSay, facet, quick, picked, briefCallIdx])
+
+  const applyChapter = (stepIdx, callIdx = 0) => {
+    setBriefStep(stepIdx)
+    setBriefCallIdx(callIdx)
+    if (stepIdx === 0) {
+      setPictureMode('landscape'); setLens('seg'); setQuick('all'); setFacet(null); setPicked([])
+    } else if (stepIdx === 1) {
+      setPictureMode('landscape'); setLens('held'); setQuick('all'); setFacet(null); setPicked([])
+    } else if (stepIdx === 2) {
+      const rarest = (market.rates || []).filter(r => r.of > 0).slice().sort((a, b) => a.rate - b.rate)[0] || null
+      setPictureMode('proof'); setQuick('all'); setPicked([])
+      setFacet(rarest ? { kind: 'req', value: rarest.label, label: 'Shows: ' + rarest.label } : null)
+    } else if (stepIdx === 3) {
+      setPictureMode('matrix'); setFacet(null); setPicked([])
+      setQuick(list.some(c => c.reason) ? 'reason' : 'all')
+    } else if (stepIdx === 4) {
+      const safe = Math.max(0, Math.min(calls.length - 1, callIdx))
+      setPictureMode('dial'); setLens('seg'); setQuick('all'); setFacet(null)
+      setPicked(calls[safe] ? [calls[safe].id] : [])
+    }
+  }
+  const startBriefing = () => {
+    preBriefRef.current = { pictureMode, lens, quick, facet, picked, stratOpen }
+    setStratOpen(false)
+    applyChapter(0, 0)
+  }
+  const exitBriefing = () => {
+    const prev = preBriefRef.current
+    setBriefStep(null)
+    preBriefRef.current = null
+    if (prev) {
+      setPictureMode(prev.pictureMode); setLens(prev.lens); setQuick(prev.quick); setFacet(prev.facet); setPicked(prev.picked); setStratOpen(prev.stratOpen)
+    }
+  }
+  useEffect(() => {
+    if (briefStep === null) return undefined
+    const onKey = ev => {
+      if (ev.isComposing || ev.keyCode === 229) return
+      const tag = (ev.target && ev.target.tagName) || ''
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target && ev.target.closest('dialog'))) return
+      if (ev.key === 'Escape') { ev.preventDefault(); exitBriefing() }
+      else if (ev.key === 'ArrowRight' && briefStep < briefChapters.length - 1) { ev.preventDefault(); applyChapter(briefStep + 1, 0) }
+      else if (ev.key === 'ArrowLeft' && briefStep > 0) { ev.preventDefault(); applyChapter(briefStep - 1, 0) }
+      else if (briefStep === 4 && /^[1-5]$/.test(ev.key)) {
+        const idx = Number(ev.key) - 1
+        if (calls[idx]) { ev.preventDefault(); setBriefCallIdx(idx); setPicked([calls[idx].id]) }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [briefStep, briefChapters.length, calls.length])
   const actions = companies => {
     const open = companies.filter(c => c.status !== 'tracked'), nobody = companies.filter(c => !c.buyer)
     return [
@@ -7528,27 +12294,38 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
   let side
   if (chosen.length === 1 && mapSay.people) {
     const c = chosen[0]
-    side = h(MapPerson, { c, market, busy: Boolean(busy), actions: actions([c]), open: c.status === 'tracked' && c.deal ? () => openRecord(c.deal, c.deal_pipeline) : null, move: segment => act.move(c, segment), close: () => setPicked([]) })
+    side = h(MapPerson, { c, market, pipe, busy: Boolean(busy), actions: actions([c]), open: c.status === 'tracked' && c.deal ? () => openRecord(c.deal, c.deal_pipeline) : null, move: segment => act.move(c, segment), close: () => setPicked([]), onVerifyCell: act.verifyCell, onResetFit: () => act.resetFit(c) })
   } else if (chosen.length === 1) {
     const c = chosen[0]
+    const editing = editingTarget === c.id
     side = h('div', null,
-      h('div', { className: 'stoa-eyebrow' }, c.segment + (c.also ? ' · also fits ' + c.also : '')),
+      h('div', { className: 'sd-dossier-head' },
+        h('div', { className: 'stoa-eyebrow' }, c.segment + (c.also ? ' · also fits ' + c.also : '')),
+        h('button', { type: 'button', className: 'sd-dossier-editbtn', onClick: () => setEditingTarget(editing ? '' : c.id) }, editing ? 'Done' : 'Edit')),
       h('div', { className: 'stoa-maph' }, c.company),
-      h('div', { className: 'stoa-sub' }, [c.domain, c.location].filter(Boolean).join(' · ')),
-      h('div', { className: 'stoa-chips' }, status(c), c.signal ? h(Chip, { tone: 'warn', wrap: true }, c.signal) : null,
-        c.signal ? h('span', { className: 'stoa-sub' }, agoWords(c.days) || 'no date on it') : null),
-      h('div', { className: 'stoa-mapscore' }, h('span', { className: 'stoa-eyebrow' }, c.weighed ? 'Fit, by your weights' : 'Fit, Hermes\'s judgement'), h('b', null, c.score), h(Fit, { value: squaresOf(c.score) })),
-      c.why ? h('p', { style: { margin: '10px 0' } }, c.why) : null,
-      h('div', { className: 'stoa-btns' }, c.status === 'tracked' && c.deal ? h(Btn, { kind: 'primary', onClick: () => openRecord(c.deal, c.deal_pipeline) }, 'Open the record') : null, actions([c])),
-      (c.requirements || []).length ? [label('Against your brief'), c.requirements.map(req => h('div', { key: req.label, className: 'stoa-mapreq', 'data-on': req.shown ? '1' : '0' },
-        h('span', null, req.shown ? '[x]' : '[ ]'), h('span', null, h('b', null, req.label), h('span', { className: 'stoa-sub', style: { display: 'block' } }, req.shown ? (req.evidence || 'Shown; the source is on the map') : 'No evidence found'))))] : null,
-      label('Facts'),
-      h('div', { className: 'stoa-facts', style: { marginTop: 0, paddingTop: 0, borderTop: 0 } },
-        [['Size', c.size || 'Not known'], [shape === 'roles' ? 'Works with' : 'Uses today', c.uses || 'Not known'], [who.Cap, c.buyer ? [c.buyer.name, c.buyer.title].filter(Boolean).join(', ') : 'Nobody named yet'],
-          ['Source', c.source || 'None recorded']].map(pair => h('div', { key: pair[0], style: { gridColumn: '1 / -1' } }, h('small', { className: 'stoa-eyebrow' }, pair[0]),
-          pair[0] === 'Source' && /^https?:\/\//.test(pair[1]) ? h('a', { className: 'stoa-alink', href: pair[1], target: '_blank', rel: 'noreferrer', style: { display: 'block', overflowWrap: 'anywhere' } }, bareLink(pair[1])) : h('span', { style: { overflowWrap: 'anywhere' } }, pair[1])))),
-      c.status !== 'tracked' && market.segments.length > 1 ? [label('Adjust'), h('select', { key: 'move', className: 'stoa-select', value: c.segment, disabled: Boolean(busy), 'aria-label': 'Move to another segment',
-        onChange: event => act.move(c, event.target.value) }, market.segments.map(segment => h('option', { key: segment.name, value: segment.name }, (segment.name === c.segment ? 'In ' : 'Move to ') + segment.name)))] : null,
+      editing
+        ? h(TargetEditForm, { c, market, shape, who, pipe, peopleMap: false, onDone: () => setEditingTarget('') })
+        : [
+          h('div', { key: 'dom', className: 'stoa-sub' }, [c.domain, c.location].filter(Boolean).join(' · ')),
+          h('div', { key: 'chips', className: 'stoa-chips' }, status(c), c.signal ? h(Chip, { tone: 'warn', wrap: true }, c.signal) : null,
+            c.signal ? h('span', { className: 'stoa-sub' }, agoWords(c.days) || 'no date on it') : null),
+          h('div', { key: 'score', className: 'stoa-mapscore' },
+            h('div', { className: 'sd-dossier-fitline' },
+              h('span', { className: 'stoa-eyebrow' }, c.weighed ? 'Fit, by your weights' : c.fit_set ? 'Fit, pinned by hand' : 'Fit, Hermes\'s judgement'),
+              c.fit_set && !c.weighed ? h('button', { type: 'button', className: 'sd-req-verify', onClick: () => act.resetFit(c) }, 'Reset to auto') : null),
+            h('b', null, c.score), h(Fit, { value: squaresOf(c.score) })),
+          c.why ? h('p', { key: 'why', style: { margin: '10px 0' } }, c.why) : null,
+          h('div', { key: 'acts', className: 'stoa-btns' }, c.status === 'tracked' && c.deal ? h(Btn, { kind: 'primary', onClick: () => openRecord(c.deal, c.deal_pipeline) }, 'Open the record') : null, actions([c])),
+          h(DossierRequirements, { key: 'reqs', c, market, pipe, onVerifyCell: act.verifyCell, title: 'Against your brief' }),
+          h('div', { key: 'fh', className: 'stoa-sechead', style: { padding: '0 0 6px' } }, h('span', { className: 'stoa-eyebrow' }, 'Facts')),
+          h('div', { key: 'facts', className: 'stoa-facts', style: { marginTop: 0, paddingTop: 0, borderTop: 0 } },
+            [['Size', c.size || 'Not known'], [shape === 'roles' ? 'Works with' : 'Uses today', c.uses || 'Not known'], [who.Cap, c.buyer ? [c.buyer.name, c.buyer.title].filter(Boolean).join(', ') : 'Nobody named yet'],
+              ['Source', c.source || 'None recorded']].map(pair => h('div', { key: pair[0], style: { gridColumn: '1 / -1' } }, h('small', { className: 'stoa-eyebrow' }, pair[0]),
+              pair[0] === 'Source' && /^https?:\/\//.test(pair[1]) ? h('a', { className: 'stoa-alink', href: pair[1], target: '_blank', rel: 'noreferrer', style: { display: 'block', overflowWrap: 'anywhere' } }, bareLink(pair[1])) : h('span', { style: { overflowWrap: 'anywhere' } }, pair[1])))),
+          c.status !== 'tracked' && market.segments.length > 1 ? [h('div', { key: 'ah', className: 'stoa-sechead', style: { padding: '0 0 6px' } }, h('span', { className: 'stoa-eyebrow' }, 'Adjust')),
+            h('select', { key: 'move', className: 'stoa-select', value: c.segment, disabled: Boolean(busy), 'aria-label': 'Move to another segment',
+              onChange: event => act.move(c, event.target.value) }, market.segments.map(segment => h('option', { key: segment.name, value: segment.name }, (segment.name === c.segment ? 'In ' : 'Move to ') + segment.name)))] : null
+        ],
       h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'quiet', onClick: () => setPicked([]) }, 'Close')))
   } else if (chosen.length > 1) {
     const avg = Math.round(chosen.reduce((sum, c) => sum + c.score, 0) / chosen.length)
@@ -7567,7 +12344,7 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
         calls.length > 1 ? h(Btn, { disabled: Boolean(busy), onClick: () => act.add(calls) }, 'Add all ' + calls.length) : null),
       calls.length ? calls.map((c, index) => h('div', { key: c.id, className: 'stoa-setrow' },
         h('span', { className: 'stoa-stagenum', style: { width: 18, margin: 0 } }, '0' + (index + 1)),
-        h('button', { type: 'button', className: 'stoa-maprow stoa-grow', onClick: () => setPicked([c.id]) }, h('b', null, c.company), ' ', h(Fit, { value: squaresOf(c.score) }),
+        h('button', { type: 'button', className: 'stoa-maprow stoa-grow', onClick: () => setPicked([c.id]) }, h('b', null, c.company), ' ', h(Fit, { value: squaresOf(c.score) }), h(RankDelta, { delta: rankDeltaMap.get(c.id) || 0 }),
           h('span', { className: 'stoa-sub', style: { display: 'block' } }, [c.segment, c.signal, agoWords(c.days)].filter(Boolean).join(' · ')), c.why ? h('span', { style: { display: 'block' } }, c.why) : null),
         h(Btn, { disabled: Boolean(busy), onClick: () => act.add([c]) }, 'Add')))
         : h('p', { className: 'stoa-sub' }, 'Every company on the map is in your pipeline. Grow a segment to find more.'),
@@ -7611,6 +12388,9 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
         null),
       h('div', { className: 'stoa-btns', style: { margin: 0 } },
         h(ModelPick, { lane: 'maps' }),
+        h(Btn, { 'data-on': briefStep !== null ? '1' : '0', 'aria-pressed': briefStep !== null,
+          title: 'Step through this map chapter by chapter: territory, incumbent turf, proof, timing, and first calls',
+          onClick: () => (briefStep !== null ? exitBriefing() : startBriefing()) }, briefStep !== null ? 'Exit briefing' : 'Briefing'),
         h(Btn, { title: 'This map by the numbers: what is on it, where it came from, what it has cost, and its limits', onClick: () => setMode('facts') }, 'Map facts'),
         SDK.onPreview ? h(Btn, { title: 'Preview the shareable map page inside Stoa', onClick: () => SDK.onPreview({ kind: 'map', id: market.id, name: market.name, pipeline: $pipe.get() || '' }) }, 'Preview') : null,
         h(Btn, { disabled: Boolean(saving), title: 'The whole map as one web page, with buyers\' names and what is in your pipeline', onClick: () => save(false) }, saving === 'own' ? 'Saving…' : 'Download page'),
@@ -7634,31 +12414,64 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
     gone && dismissed.length ? h('div', { className: 'stoa-box', style: { marginBottom: 12 } }, h('div', { className: 'stoa-sub', style: { marginBottom: 6 } }, 'Taken off this map. ' + mapSay.gone),
       h('div', { className: 'stoa-chips' }, dismissed.map(row => h(Btn, { key: row.id, disabled: Boolean(busy), title: 'Put ' + row.company + ' back on the map',
         onClick: () => send('restore', [row], null, result => ((result.restored || []).length ? row.company + ' is back on the map.' : 'Nothing was put back.')) }, row.company + '  ↩')))) : null,
-    h(MapStrategy, { market, list, facet, setFacet, shape }),
+    h('div', { className: 'sd-strat-ribbon' },
+      h('div', { className: 'sd-strat-rhead' },
+        h('div', { className: 'sd-strat-rmain' },
+          h('span', { className: 'stoa-eyebrow' }, 'Strategy'),
+          h('span', { className: 'sd-strat-rbrief', title: market.brief || '' },
+            market.brief || (market.implications && market.implications[0]) || gtmWords(shape, market).tab)),
+        h('div', { className: 'sd-strat-rchips' },
+          h('span', { className: 'sd-strat-rpill' }, ((market.defined_segments && market.defined_segments.length) || (market.segments || []).length) + ' ' + (shape === 'roles' ? 'pools' : 'segments')),
+          (market.rates || []).length ? h('span', { className: 'sd-strat-rpill' }, (market.rates || []).length + ' requirements') : null,
+          facet ? h('button', { type: 'button', className: 'sd-strat-rpill', 'data-on': '1', title: 'Clear spotlight filter', onClick: () => setFacet(null) }, facet.label + ' ×') : null,
+          h('button', { type: 'button', className: 'stoa-btn sd-strat-toggle', 'data-on': stratOpen ? '1' : '0', 'aria-expanded': stratOpen, onClick: toggleStrat },
+            'Strategy & notes ' + (stratOpen ? '▴' : '▾')))),
+      stratOpen ? h('div', { className: 'sd-strat-drawer' },
+        h(MapStrategy, { market, list, facet, setFacet, shape, pipe })) : null),
+    briefStep !== null ? h(MapBriefingBar, { step: briefStep, setStep: idx => applyChapter(idx, 0), chapters: briefChapters, onExit: exitBriefing }) : null,
     h('div', { className: 'stoa-mapbody' },
       h('div', { className: 'stoa-mapa' },
         h('div', { className: 'stoa-mapbar' },
-          h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'How the map is drawn' }, MAP_LENSES.map(item => h('button', { type: 'button', key: item[0], className: 'stoa-tab', style: { height: 28 },
-            'data-on': lens === item[0] ? '1' : '0', 'aria-pressed': lens === item[0], onClick: () => setLens(item[0]) }, (mapSay.lens && mapSay.lens[item[0]]) || item[1]))),
+          h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'Map visualization mode' },
+            [['dial', 'Dial'], ['landscape', 'Landscape'], ['proof', 'Proof'], ['matrix', 'Fit × Signal']].map(item => h('button', { type: 'button', key: item[0], className: 'stoa-tab', style: { height: 28 },
+              'data-on': pictureMode === item[0] ? '1' : '0', 'aria-pressed': pictureMode === item[0], onClick: () => setViewMode(item[0]) }, item[1]))),
+          pictureMode === 'dial' || pictureMode === 'landscape' ? h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'How the map is drawn' }, MAP_LENSES.map(item => h('button', { type: 'button', key: item[0], className: 'stoa-tab', style: { height: 28 },
+            'data-on': lens === item[0] ? '1' : '0', 'aria-pressed': lens === item[0], onClick: () => setLens(item[0]) }, (mapSay.lens && mapSay.lens[item[0]]) || item[1]))) : null,
           h('div', { className: 'stoa-mapquick' },
             [['all', 'All'], ['open', 'Not in the pipeline'], ['reason', shape === 'roles' ? 'Reason to move' : 'Reason to call'], ['nobuyer', shape === 'roles' ? 'Nobody named' : 'No buyer named'], ['fresh', 'New']].filter(item => (item[0] !== 'fresh' || count('fresh')) && !(item[0] === 'nobuyer' && mapSay.people)).map(item =>
               h(Btn, { key: item[0], kind: 'quiet', 'aria-pressed': quick === item[0], 'data-on': quick === item[0] ? '1' : '0', onClick: () => setQuick(item[0]) }, item[1] + ' ' + count(item[0]))),
             facet ? h(Btn, { title: 'Show every company again', onClick: () => setFacet(null) }, facet.label + ' ×') : null,
             filtered && showing.length ? h(Btn, { onClick: () => setPicked(showing.map(c => c.id)) }, 'Pick these ' + showing.length) : null,
             dismissed.length ? h(Btn, { kind: 'quiet', 'aria-expanded': gone, onClick: () => setGone(!gone) }, dismissed.length + ' dismissed') : null)),
-        h('div', { className: 'stoa-maphow' }, h('p', { className: 'stoa-sub' }, (mapSay.how && mapSay.how[lens]) || MAP_LENSES.find(item => item[0] === lens)[2]),
-          h('input', { className: 'stoa-field stoa-mapfind', type: 'search', value: find, placeholder: mapSay.find || 'Find a company', 'aria-label': mapSay.find || 'Find a company', onChange: event => setFind(event.target.value) })),
-        h(MapPicture, { say: mapSay, market, list, lens, sizeBy, sel, shown, onPick: pick,
-          shape, onReasons: companies => research(gtmWords(shape, market).reasonsAsk(here, companies.map(c => c.company).join(', '))), onClear: () => setPicked(now => (now.length ? [] : now)), onGrow: act.grow, onSuggest: act.suggest,
-          onLasso: (ids, add) => setPicked(now => (add ? [...new Set(now.concat(ids))] : ids)) }),
+        h(MapThesisBar, { market, weights, setWeights, weighed, facet, setFacet, open: thesisOpen, setOpen: setThesisOpen, wanted, setWanted, onRequire: act.require }),
+        h('div', { className: 'stoa-maphow' }, h('p', { className: 'stoa-sub' },
+          pictureMode === 'matrix'
+            ? (mapSay.recruiting ? 'Fit along the horizontal axis against reason-to-move freshness along the vertical axis. Top right is who to approach first.' : 'Fit along the horizontal axis against buying signal freshness along the vertical axis. Top right is who to call first.')
+            : pictureMode === 'landscape'
+              ? (lens === 'held'
+                ? (mapSay.recruiting ? 'Grouped by current employer — see where talent sits today.' : 'Competitor turf & greenfield white space — grouped by what each company uses today.')
+                : (mapSay.recruiting ? 'Candidate pools sized to your map, ordered by priority inside each pool.' : 'Market territories organized by segment, ordered highest priority first.'))
+              : pictureMode === 'proof'
+                ? (proofEdit ? 'Edit proof mode is active — click any requirement mark to toggle verified & rescore live.' : 'Every ' + (mapSay.thing || 'company') + ' checked against your requirements. Hover any mark for evidence; switch to Edit proof to grade inline.')
+                : ((mapSay.how && mapSay.how[lens]) || MAP_LENSES.find(item => item[0] === lens)[2])),
+        h('input', { className: 'stoa-field stoa-mapfind', type: 'search', value: find, placeholder: mapSay.find || 'Find a company', 'aria-label': mapSay.find || 'Find a company', onChange: event => setFind(event.target.value) })),
+        pictureMode === 'landscape'
+          ? h(MapLandscape, { market, list, lens, sel, shown, onPick: pickHere, onGrow: act.grow, rankDeltaMap, say: mapSay })
+          : pictureMode === 'proof'
+            ? h(MapProof, { market, list, weights, sel, shown, facet, setFacet, onPick: pickHere, onToggleCell: act.toggleCell, busyCell, editMode: proofEdit, setEditMode: setProofEdit, rankDeltaMap, say: mapSay })
+            : pictureMode === 'matrix'
+              ? h(MapMatrix, { market, list, sizeBy, sel, shown, onPick: pick, onLasso: (ids, add) => setPicked(now => (add ? [...new Set(now.concat(ids))] : ids)), onClear: () => setPicked(now => (now.length ? [] : now)), say: mapSay })
+              : h(MapPicture, { say: mapSay, market, list, lens, sizeBy, sel, shown, onPick: pick,
+                shape, onReasons: companies => research(gtmWords(shape, market).reasonsAsk(here, companies.map(c => c.company).join(', '))), onClear: () => setPicked(now => (now.length ? [] : now)), onGrow: act.grow, onSuggest: act.suggest,
+                onLasso: (ids, add) => setPicked(now => (add ? [...new Set(now.concat(ids))] : ids)) }),
         h('div', { className: 'stoa-maplegend' },
           h(MapLegend, { shape, market }),
-          h('div', { style: { display: 'none' } },
-            h('span', null, 'Fit ', h('i', { className: 'stoa-mapheat' }), ' cold to hot'),
-            h('span', null, h('i', { className: 'stoa-mapkey', 'data-kind': 'on' }), 'on the map'), h('span', null, h('i', { className: 'stoa-mapkey', 'data-kind': 'in' }), 'in the pipeline'),
-            h('span', null, h('i', { className: 'stoa-mapkey', 'data-kind': 'fresh' }), 'new since you last looked'), h('span', null, h('i', { className: 'stoa-mapkey', 'data-kind': 'sig' }), 'a reason to call')),
-          mapSay.people ? null : h('div', null, h('span', null, 'Size by'), h('span', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'What a mark\'s size shows' }, MAP_SIZES.map(item => h('button', { type: 'button', key: item[0], className: 'stoa-tab',
-            style: { height: 22, padding: '0 8px', fontSize: 10.5 }, title: item[2], 'data-on': sizeBy === item[0] ? '1' : '0', 'aria-pressed': sizeBy === item[0], onClick: () => setSize(item[0]) }, item[1])))))),
+          pictureMode === 'proof'
+            ? h('div', null, h('span', null, 'Amber dot = verbatim quote · Hover mark for evidence · Column header spotlights'))
+            : pictureMode === 'landscape'
+              ? h('div', null, h('span', null, 'Click to inspect · Shift-click to pick several'))
+              : (mapSay.people ? null : h('div', null, h('span', null, 'Size by'), h('span', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'What a mark\'s size shows' }, MAP_SIZES.map(item => h('button', { type: 'button', key: item[0], className: 'stoa-tab',
+                style: { height: 22, padding: '0 8px', fontSize: 10.5 }, title: item[2], 'data-on': sizeBy === item[0] ? '1' : '0', 'aria-pressed': sizeBy === item[0], onClick: () => setSize(item[0]) }, item[1]))))))),
       h('aside', { ref: rail, className: 'stoa-box stoa-mapside', 'aria-live': 'polite' }, side),
       h('div', { className: 'stoa-mapb' },
         h('div', { className: 'stoa-mapcols' },
@@ -7841,13 +12654,17 @@ function RepLegend({ result }) {
 
 /** Win rate: the figure, how it moved, and one square for each record that closed, month by month. */
 function RepRate({ result }) {
-  const figure = result.figure
-  const dots = (count, k, title) => Array.from({ length: Math.min(count, 48) }, (_, index) => h('i', { key: k + index, 'data-k': k, title }))
+  const figure = result && result.figure
+  if (!figure) return null
+  const rows = Array.isArray(result.rows) ? result.rows : []
+  const wonLabel = (rows[0] && rows[0].label) || 'Won'
+  const lostLabel = (rows[1] && rows[1].label) || 'Lost'
+  const dots = (count, k, title) => Array.from({ length: Math.min(Math.max(0, Number(count) || 0), 48) }, (_, index) => h('i', { key: k + index, 'data-k': k, title }))
   return h('div', null,
-    h('div', { className: 'stoa-repfig' }, h('b', { className: 'stoa-repbig' }, figure.text),
-      h('span', null, h('small', null, figure.label), figure.change ? h('small', { 'data-tone': figure.up ? 'good' : 'bad' }, figure.change) : null)),
+    h('div', { className: 'stoa-repfig' }, h('b', { className: 'stoa-repbig' }, figure.text || '0%'),
+      h('span', null, figure.label ? h('small', null, figure.label) : null, figure.change ? h('small', { 'data-tone': figure.up ? 'good' : 'bad' }, figure.change) : null)),
     (result.months || []).length ? h('div', { className: 'stoa-repmonths' }, result.months.map(month => h('div', { key: month.key },
-      h('div', { className: 'stoa-repdots' }, dots(month.won, 'won', result.rows[0].label), dots(month.lost, 'lost', result.rows[1].label)),
+      h('div', { className: 'stoa-repdots' }, dots(month.won, 'won', wonLabel), dots(month.lost, 'lost', lostLabel)),
       h('small', { className: 'stoa-eyebrow' }, month.label)))) : null)
 }
 
@@ -8044,6 +12861,220 @@ function ReportOpen({ id, state, choices, back, openRecord }) {
           removing ? h('p', { className: 'stoa-sub', style: { margin: '8px 0 0' } }, 'Only the report goes. No ' + pb.terms.deal + ' is touched.') : null))))
 }
 
+function SparklineSvg({ points, color, invertGood }) {
+  const clean = (Array.isArray(points) ? points : []).filter(Number.isFinite)
+  if (clean.length < 2) return null
+  const w = 58, h_ = 20, padX = 2.5, padY = 3
+  const minV = Math.min(...clean), maxV = Math.max(...clean), flat = maxV === minV, span = Math.max(maxV - minV, 1)
+  const coords = clean.map((v, idx) => {
+    const x = padX + (idx / (clean.length - 1)) * (w - padX * 2)
+    const norm = (v - minV) / span
+    const y = flat ? (h_ / 2) : (invertGood ? (padY + norm * (h_ - padY * 2)) : (h_ - padY - norm * (h_ - padY * 2)))
+    return { x, y }
+  })
+  const lineD = coords.map((pt, idx) => (idx === 0 ? 'M' : 'L') + pt.x.toFixed(1) + ' ' + pt.y.toFixed(1)).join(' ')
+  const areaD = lineD + ' L' + coords[coords.length - 1].x.toFixed(1) + ' ' + h_ + ' L' + coords[0].x.toFixed(1) + ' ' + h_ + ' Z'
+  const last = coords[coords.length - 1]
+  const safeColor = color || 'var(--stoa-accent)'
+  return h('svg', { className: 'stoa-spark-svg', viewBox: '0 0 ' + w + ' ' + h_, 'aria-hidden': true },
+    h('path', { d: areaD, fill: safeColor, fillOpacity: 0.12, stroke: 'none' }),
+    h('path', { d: lineD, fill: 'none', stroke: safeColor, strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+    h('circle', { cx: last.x.toFixed(1), cy: last.y.toFixed(1), r: 2.2, fill: safeColor }))
+}
+
+function buildFallbackRhythm(activity) {
+  const days = []
+  const now = new Date()
+  const map = new Map()
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)
+    const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+    const item = { day: key, short: String(d.getDate()), label: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), calls: 0, emails: 0, approvals: 0, total: 0 }
+    days.push(item)
+    map.set(key, item)
+  }
+  for (const a of (activity || [])) {
+    if (a.undone || a.kind === 'undo') continue
+    const raw = String(a.at || '')
+    let key = ''
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      key = raw
+    } else {
+      const dt = new Date(raw)
+      key = !isNaN(dt)
+        ? dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0')
+        : raw.slice(0, 10)
+    }
+    const bucket = map.get(key)
+    if (!bucket) continue
+    if (a.kind === 'call' || a.kind === 'meeting') bucket.calls += 1
+    else if (a.kind === 'email' || a.kind === 'note') bucket.emails += 1
+    else bucket.approvals += 1
+    bucket.total += 1
+  }
+  return days
+}
+
+function ReportsInsights({ state, data }) {
+  const [hoverDay, setHoverDay] = useState(null)
+  const [selectedDay, setSelectedDay] = useState(null)
+  const pb = state.playbook, totals = state.totals || {}, deals = state.deals || []
+  const hideFees = noFees(state)
+  const cards = data.cards || []
+  const byId = new Map(cards.map(c => [c.id, c]))
+  const winCard = byId.get('winrate'), timeCard = byId.get('time'), stagesCard = byId.get('stages'), hermesCard = byId.get('hermes')
+
+  // Deterministic 6-week series from real state.deals timestamps
+  const cash = state.cash
+  const oddsMap = new Map((((cash && cash.forecast && cash.forecast.odds) || [])).map(item => [item.stage, (item.odds || 0) / 100]))
+  const stageIdxMap = new Map((pb.stages || []).map((s, idx) => [s.id, idx]))
+  const nowMs = Date.now(), weekMs = 7 * 864e5
+  const pipeTrend = [], wonTrend = [], weeklyWin = [], weightedTrend = []
+  for (let w = 5; w >= 0; w--) {
+    const endMs = nowMs - w * weekMs
+    const startMs = endMs - weekMs
+    const openHere = [], weightedHere = []
+    let wonSum = 0, closedWon = 0, closedLost = 0
+    for (const d of deals) {
+      const cMs = Date.parse(d.created_at || '') || 0
+      const sMs = Date.parse(d.stage_at || d.updated_at || '') || 0
+      const val = hideFees ? 1 : (d.value || 0)
+      if (cMs <= endMs && (d.status === 'open' || sMs > endMs)) {
+        openHere.push(d.status === 'open' ? d : { ...d, status: 'open' })
+        if (!hideFees && d.status === 'open') {
+          const stIdx = stageIdxMap.has(d.stage) ? stageIdxMap.get(d.stage) : (d.position || 0)
+          const odds = oddsMap.has(d.stage) ? oddsMap.get(d.stage) : ((stIdx + 1) / ((pb.stages || []).length + 1))
+          weightedHere.push({ ...d, value: Math.round((d.value || 0) * odds) })
+        }
+      }
+      const inWeek = (w === 5 ? sMs >= startMs : sMs > startMs) && sMs <= endMs
+      if (inWeek) {
+        if (d.status === 'won') { wonSum += val; closedWon += 1 }
+        else if (d.status === 'lost') { closedLost += 1 }
+      }
+    }
+    pipeTrend.push(hideFees ? openHere.length : inPlay(openHere, state))
+    wonTrend.push(wonSum)
+    if (closedWon + closedLost > 0) weeklyWin.push(Math.round((100 * closedWon) / (closedWon + closedLost)))
+    if (!hideFees) weightedTrend.push(inPlay(weightedHere, state))
+  }
+  if (!hideFees && totals.open_value !== undefined) pipeTrend[pipeTrend.length - 1] = totals.open_value
+  else if (hideFees) pipeTrend[pipeTrend.length - 1] = totals.open || 0
+
+  const winMonths = (winCard && winCard.months) || []
+  const winSeries = (winCard && winCard.figure)
+    ? (winMonths.length >= 2
+        ? winMonths.slice(-6).map(m => { const tot = (m.won || 0) + (m.lost || 0); return tot ? Math.round((100 * m.won) / tot) : 0 })
+        : (weeklyWin.length >= 2 ? weeklyWin : null))
+    : (!hideFees && deals.some(d => d.status === 'open') ? weightedTrend : null)
+
+  const timeRows = (timeCard && timeCard.rows) || []
+  const avgStageDays = (() => {
+    const withCount = timeRows.filter(r => r.n !== null && r.n !== undefined && r.count > 0)
+    if (withCount.length) {
+      const totCnt = withCount.reduce((s, r) => s + r.count, 0)
+      return totCnt ? Math.round(withCount.reduce((s, r) => s + r.n * r.count, 0) / totCnt) : 0
+    }
+    const openDays = deals.filter(d => d.status === 'open').map(d => daysSince(d.stage_at)).filter(v => v !== null)
+    return openDays.length ? Math.round(openDays.reduce((s, v) => s + v, 0) / openDays.length) : 0
+  })()
+  const timeSeries = timeRows
+    .filter(r => r.n !== null && r.n !== undefined && r.count > 0)
+    .map(r => Math.max(0, Math.round(r.n)))
+  const dealStagePace = timeSeries.length >= 2
+    ? timeSeries
+    : (pb.stages || []).map(st => {
+        const ds = deals.filter(d => d.status === 'open' && d.stage === st.id).map(d => daysSince(d.stage_at)).filter(v => v !== null)
+        return ds.length ? Math.round(ds.reduce((s, v) => s + v, 0) / ds.length) : null
+      }).filter(v => v !== null)
+  const paceSeries = dealStagePace.length >= 2 ? dealStagePace : null
+
+  // Narrative read-back
+  const saysPts = [stagesCard, winCard, timeCard, hermesCard]
+    .filter(c => c && c.ok && Array.isArray(c.says) && (c.says[0] || c.says[1]))
+    .map(c => [c.says[0], c.says[1]].filter(Boolean).join(' '))
+    .slice(0, 3)
+  const lead = (stagesCard && stagesCard.says && stagesCard.says[0])
+    || (totals.open ? 'Pipeline holds ' + plural(totals.open, 'open ' + pb.terms.deal, 'open ' + pb.terms.deals) + (!hideFees && totals.open_value ? ' totaling ' + money(totals.open_value, pb.currency) : '') + '.' : 'Desk overview ready.')
+  const pipePctDelta = pipeTrend[0] > 0 ? Math.round(((pipeTrend[pipeTrend.length - 1] - pipeTrend[0]) / pipeTrend[0]) * 100) : 0
+
+  // 14-day rhythm
+  const rhythm = (Array.isArray(data.rhythm) && data.rhythm.length) ? data.rhythm : buildFallbackRhythm(state.activity)
+  const totalCaptured = rhythm.reduce((s, d) => s + (d.total || 0), 0)
+  const maxDayTotal = Math.max(1, ...rhythm.map(d => d.total || 0))
+  const defaultIdx = Math.max(0, rhythm.length - 1)
+  const activeIdx = hoverDay !== null ? hoverDay : (selectedDay !== null && rhythm[selectedDay] ? selectedDay : defaultIdx)
+  const activeDay = rhythm[activeIdx] || null
+
+  return h('div', null,
+    h('div', { className: 'stoa-repreadback', 'aria-label': 'Journal Read-back' },
+      h('div', { className: 'stoa-eyebrow', style: { marginBottom: 6 } }, 'Journal Read-back'),
+      h('p', { className: 'stoa-repreadback-lead' }, lead),
+      h('p', { className: 'stoa-repreadback-body' },
+        'Active pipeline stands at ', h('strong', null, !hideFees && totals.open_value ? money(totals.open_value, pb.currency) : plural(totals.open || 0, pb.terms.deal, pb.terms.deals)),
+        !hideFees && cash && cash.forecast ? [' (', h('strong', { key: 'w' }, moneyOrZero(cash.forecast.weighted, pb.currency)), ' weighted)'] : null,
+        !hideFees && cash && cash.strip ? [', with ', h('strong', { key: 'c' }, moneyOrZero(cash.strip.collected_month.value, pb.currency)), ' collected this month',
+          cash.strip.overdue.value ? [' and ', h('strong', { key: 'o', style: { color: 'var(--ui-red-text, var(--ui-red))' } }, money(cash.strip.overdue.value, pb.currency)), ' overdue'] : ''] : null,
+        '. ',
+        totals.stale ? plural(totals.stale, pb.terms.deal, pb.terms.deals) + ' gone quiet.' : 'No stalled ' + pb.terms.deals + ' right now.'),
+      saysPts.length ? h('ul', { className: 'stoa-repreadback-pts' }, saysPts.map((pt, idx) => h('li', { key: idx }, pt))) : null),
+    h('div', { className: 'stoa-repstats', 'aria-label': 'Key performance indicators' },
+      h('div', { className: 'stoa-repstat' },
+        h('div', { className: 'stoa-repstat-lbl' }, !hideFees ? 'Active Pipeline' : 'Open ' + cap(pb.terms.deals)),
+        h('div', { className: 'stoa-repstat-val' }, !hideFees ? moneyOrZero(totals.open_value, pb.currency) : String(totals.open || 0)),
+        h('div', { className: 'stoa-repstat-foot' },
+          h('span', { className: 'stoa-repstat-sub', 'data-tone': pipePctDelta >= 0 ? 'good' : '' }, (pipePctDelta >= 0 ? '+' : '') + pipePctDelta + '% · 6 wk'),
+          h(SparklineSvg, { points: pipeTrend, color: 'var(--stoa-accent)', invertGood: false }))),
+      h('div', { className: 'stoa-repstat' },
+        h('div', { className: 'stoa-repstat-lbl' }, !hideFees && cash ? 'Collected (Month)' : cap(pb.won.label)),
+        h('div', { className: 'stoa-repstat-val' }, !hideFees && cash ? moneyOrZero(cash.strip.collected_month.value, pb.currency) : (!hideFees ? moneyOrZero(totals.won_value, pb.currency) : String(totals.won || 0))),
+        h('div', { className: 'stoa-repstat-foot' },
+          h('span', { className: 'stoa-repstat-sub' }, !hideFees && totals.won_value ? money(totals.won_value, pb.currency) + ' won total' : (totals.won || 0) + ' ' + pb.won.label.toLowerCase()),
+          h(SparklineSvg, { points: wonTrend, color: 'var(--ui-green-bright, #34C759)', invertGood: false }))),
+      h('div', { className: 'stoa-repstat' },
+        h('div', { className: 'stoa-repstat-lbl' }, winCard && winCard.figure ? 'Win Rate' : 'Weighted Forecast'),
+        h('div', { className: 'stoa-repstat-val' }, winCard && winCard.figure ? winCard.figure.text : (!hideFees && cash && cash.forecast ? moneyOrZero(cash.forecast.weighted, pb.currency) : String(totals.open || 0))),
+        h('div', { className: 'stoa-repstat-foot' },
+          h('span', { className: 'stoa-repstat-sub', 'data-tone': winCard && winCard.figure && winCard.figure.up ? 'good' : '' },
+            (winCard && winCard.figure && (winCard.figure.change || winCard.figure.label)) || 'Live forecast'),
+          h(SparklineSvg, { points: winSeries, color: 'var(--stoa-accent)', invertGood: false }))),
+      h('div', { className: 'stoa-repstat' },
+        h('div', { className: 'stoa-repstat-lbl' }, 'Stage Pace'),
+        h('div', { className: 'stoa-repstat-val' }, avgStageDays + 'd avg'),
+        h('div', { className: 'stoa-repstat-foot' },
+          h('span', { className: 'stoa-repstat-sub', 'data-tone': totals.stale === 0 ? 'good' : '' }, totals.stale ? totals.stale + ' quiet' : 'All on pace'),
+          h(SparklineSvg, { points: paceSeries, color: 'var(--ui-green-bright, #34C759)', invertGood: true })))),
+    h('div', { className: 'stoa-reprhythm', role: 'region', 'aria-label': '14-Day Activity Rhythm' },
+      h('div', { className: 'stoa-reprhythm-head' },
+        h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
+          h('span', { className: 'stoa-eyebrow' }, '14-Day Activity Rhythm'),
+          h('span', { className: 'stoa-num' }, totalCaptured + ' logged')),
+        h('div', { className: 'stoa-reprhythm-keys' },
+          h('span', null, h('span', { className: 'stoa-reprhythm-sw', 'data-k': 'calls' }), 'Calls & meetings'),
+          h('span', null, h('span', { className: 'stoa-reprhythm-sw', 'data-k': 'emails' }), 'Emails & notes'),
+          h('span', null, h('span', { className: 'stoa-reprhythm-sw', 'data-k': 'approvals' }), 'Stages & updates'))),
+      h('div', { className: 'stoa-reprhythm-grid', onMouseLeave: () => setHoverDay(null) },
+        rhythm.map((d, idx) => {
+          const maxBarH = 44
+          const callH = d.calls > 0 ? Math.max(3, Math.round((d.calls / maxDayTotal) * maxBarH)) : 0
+          const emailH = d.emails > 0 ? Math.max(3, Math.round((d.emails / maxDayTotal) * maxBarH)) : 0
+          const appH = d.approvals > 0 ? Math.max(3, Math.round((d.approvals / maxDayTotal) * maxBarH)) : 0
+          const isAct = idx === activeIdx
+          return h('button', { key: d.day, type: 'button', className: 'stoa-reprhythm-day', 'data-rhythm-day': d.day, 'data-on': isAct ? '1' : '0',
+            'aria-pressed': isAct, 'aria-label': d.label + ': ' + d.total + ' activities',
+            onMouseEnter: () => setHoverDay(idx), onFocus: () => setHoverDay(idx), onBlur: () => setHoverDay(null),
+            onClick: () => setSelectedDay(idx) },
+          h('div', { className: 'stoa-reprhythm-stack' },
+            callH > 0 ? h('span', { className: 'stoa-reprhythm-seg', 'data-k': 'calls', style: { height: callH } }) : null,
+            emailH > 0 ? h('span', { className: 'stoa-reprhythm-seg', 'data-k': 'emails', style: { height: emailH } }) : null,
+            appH > 0 ? h('span', { className: 'stoa-reprhythm-seg', 'data-k': 'approvals', style: { height: appH } }) : null),
+          h('span', { className: 'stoa-reprhythm-num' }, d.short))
+        })),
+      activeDay ? h('div', { className: 'stoa-reprhythm-detail', 'aria-live': 'polite' },
+        h('span', null, h('b', null, activeDay.label), ' · ', activeDay.calls, ' calls · ', activeDay.emails, ' emails & notes · ', activeDay.approvals, ' moves & updates'),
+        h('span', { className: 'stoa-sub' }, activeDay.total ? activeDay.total + ' total' : 'No logged activity')) : null))
+}
+
 function Reports({ state, openRecord }) {
   const rep = useValue($rep), pb = state.playbook
   const query = useQuery({ queryKey: ['stoa', 'reports', state.pipeline || '', rep.period, rep.compare], queryFn: () => rest('/reports' + repQuery(rep)), refetchInterval: 20000, staleTime: 1500 })
@@ -8093,14 +13124,12 @@ function Reports({ state, openRecord }) {
   const hints = ['Value of open ' + pb.terms.deals + ' by owner', 'Lost ' + pb.terms.deals + ' by stage', 'New ' + pb.terms.deals + ' each month, and how they ended']
   return h('div', { className: 'stoa-rep' },
     h('div', { className: 'stoa-repbar' },
-      h('div', null, h('div', { className: 'stoa-tabs', role: 'group', 'aria-label': 'Dashboard' },
-        h('button', { type: 'button', className: 'stoa-tab', 'data-on': rep.list ? '0' : '1', 'aria-pressed': !rep.list, onClick: () => setRep({ list: false }) }, 'Dashboard'),
-        h('button', { type: 'button', className: 'stoa-tab', 'data-on': rep.list ? '1' : '0', 'aria-pressed': rep.list, onClick: () => setRep({ list: true }) }, 'All reports', h('small', null, String(data.reports.length))))),
       h('div', null,
         h('select', { className: 'stoa-select', 'aria-label': 'Period', value: rep.period, onChange: event => setRep({ period: event.target.value }) },
           data.choices.periods.map(option => h('option', { key: option[0], value: option[0] }, option[1]))),
         data.period.before ? h(Btn, { kind: rep.compare ? 'go' : '', 'aria-pressed': rep.compare, title: 'Set each figure against the same stretch of time before it', onClick: () => setRep({ compare: !rep.compare }) },
-          'Against ' + data.period.before) : null,
+          'Against ' + data.period.before) : null),
+      h('div', null,
         h(Btn, { onClick: savePage, title: 'The dashboard as one web page: figures only, no ' + pb.terms.deal + ' is named' }, 'Download'),
         h(Btn, { onClick: () => setRep({ making: !rep.making }) }, '+  New report'))),
     drafts.length ? h('div', { className: 'stoa-repdraft', role: 'status' },
@@ -8119,9 +13148,10 @@ function Reports({ state, openRecord }) {
           item.pinned && !item.draft ? h(Btn, { kind: 'quiet', title: 'Move it earlier on the dashboard', 'aria-label': 'Move ' + item.title + ' earlier', onClick: () => repAct(item.id, { verb: 'up' }) }, '↑') : null,
           item.pinned && !item.draft ? h(Btn, { kind: 'quiet', title: 'Move it later on the dashboard', 'aria-label': 'Move ' + item.title + ' later', onClick: () => repAct(item.id, { verb: 'down' }) }, '↓') : null,
           h(Btn, { onClick: () => open(item.id) }, 'Open')))))
-      : data.cards.length
-        ? h('div', { className: 'stoa-repgrid' }, data.cards.map(card => h(ReportCard, { key: card.id, card, pb, open })))
-        : h('p', { className: 'stoa-sub' }, 'Nothing is on the dashboard. Put a report on it from All reports.'),
+      : [h(ReportsInsights, { key: 'insights', state, data }),
+        data.cards.length
+          ? h('div', { key: 'grid', className: 'stoa-repgrid' }, data.cards.map(card => h(ReportCard, { key: card.id, card, pb, open })))
+          : h('p', { key: 'empty', className: 'stoa-sub' }, 'Nothing is on the dashboard. Put a report on it from All reports.')],
     h('div', { className: 'stoa-repask' },
       h('label', { className: 'stoa-eyebrow', htmlFor: 'stoa-repask' }, 'Ask for a report'),
       h('form', { onSubmit: send },
@@ -8361,12 +13391,13 @@ function dbEditor(thing, row, col, pb) {
   }
   if (thing === 'people') {
     const how = row.edit || {}
-    if (!['name', 'title', 'email', 'phone', 'linkedin'].includes(key)) return null
+    if (!['name', 'title', 'role', 'email', 'phone', 'linkedin'].includes(key)) return null
     const must = key === 'name'
-    if (how.record) return { kind: 'text', must, save: value => act(how.record, { verb: 'update', ...(key === 'title' ? { fields: { title: value } } : { [key]: value }) }) }
+    const kind = key === 'role' ? 'suggest' : 'text'
+    if (how.record) return { kind, must, save: value => act(how.record, { verb: 'update', ...(key === 'title' || key === 'role' ? { fields: { [key]: value } } : { [key]: value }) }) }
     const body = value => ({ verb: 'update', person: how.person, [key === 'name' ? 'new_name' : key]: value })
-    if (how.deal) return { kind: 'text', must, save: value => send('/deal/' + encodeURIComponent(how.deal) + '/person', body(value)) }
-    if (how.group) return { kind: 'text', must, save: value => send('/group/person', { ...body(value), group: how.group }) }
+    if (how.deal) return { kind, must, save: value => send('/deal/' + encodeURIComponent(how.deal) + '/person', body(value)) }
+    if (how.group) return { kind, must, save: value => send('/group/person', { ...body(value), group: how.group }) }
     return null
   }
   if ((key === 'domain' || key === 'note') && row.in_pipeline) return { kind: 'text', save: value => send('/company', { name: row.name, [key]: value }) }
@@ -8421,10 +13452,11 @@ function DbCell({ row, col, thing, pb, currency, open, editor, editing, patched,
     return h('td', { ...props, 'data-tone': late ? 'bad' : now ? 'warn' : '' }, shortDate(text.slice(0, 10)) + (late ? ' · overdue' : now ? ' · today' : ''))
   }
   if (col.key === 'status') return h('td', props, h(Chip, { tone: text === pb.won.label || text === 'Customer' ? 'good' : '' }, text))
+  if (col.key === 'role' && thing === 'people') return h('td', props, h(RoleBadge, { role: text }))
   if (col.key === 'fit') return h('td', { ...props, 'data-num': '0' }, h(Fit, { value: Number(raw) }))
-  if (col.key === 'company' && open && open.company) return h('td', props, h('button', { type: 'button', className: 'stoa-proplink', onClick: () => open.company(text) }, text))
+  if (col.key === 'company' && open && open.company) return h('td', props, h('button', { type: 'button', className: 'stoa-proplink', onClick: event => open.company(text, Boolean(event && (event.metaKey || event.ctrlKey))) }, text))
   if (col.key === 'record_names' && thing === 'people' && open) return h('td', props, (row.records || []).map((item, index) => [index ? ', ' : null,
-    h('button', { key: item.id, type: 'button', className: 'stoa-proplink', onClick: () => open.record(item.id) }, item.name)]), row.record_count > (row.records || []).length ? ' and ' + (row.record_count - row.records.length) + ' more' : null)
+    h('button', { key: item.id, type: 'button', className: 'stoa-proplink', onClick: event => open.record(item.id, Boolean(event && (event.metaKey || event.ctrlKey))) }, item.name)]), row.record_count > (row.records || []).length ? ' and ' + (row.record_count - row.records.length) + ' more' : null)
   return h('td', props, text)
 }
 
@@ -8482,21 +13514,51 @@ function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exp
             doing.kind === 'next' ? null : h('datalist', { key: 'l', id: 'stoa-dbbulklist' }, (suggestions[doing.kind] || []).map(item => h('option', { key: item, value: item })))]
   const start = (kind, label) => h(Btn, { key: kind, disabled: busy, onClick: () => setDoing({ kind, value: '', due: '' }) }, label)
   const NAMES = { owner: 'Owner', source: 'Source', next: 'Next step', close: 'Expected close', stage: 'Stage', lost: pb.lost.label }
-  return h('div', { className: 'stoa-dbbulk', role: 'region', 'aria-label': 'What to do with the rows ticked' },
-    h('b', null, plural(n, noun[0], noun[1]) + ' ticked'),
+  return h('div', { className: 'stoa-dbbulk stoa-bulkbar', role: 'region', 'aria-label': 'What to do with the rows ticked' },
+    h('span', { className: 'stoa-bulkcount' }, plural(n, noun[0], noun[1]) + ' selected'),
     doing
       ? [h('span', { key: 'what', className: 'stoa-eyebrow' }, NAMES[doing.kind]), h('span', { key: 'form', className: 'stoa-dbbulkform' }, form),
         h(Btn, { key: 'go', kind: doing.kind === 'lost' ? 'danger' : 'primary', disabled: busy || !ready, onClick: go }, busy ? 'Saving…' : 'Apply to ' + n),
         h(Btn, { key: 'no', kind: 'quiet', disabled: busy, onClick: () => setDoing(null) }, 'Cancel')]
-      : (thing === 'deals' ? [start('owner', 'Set owner'), start('stage', 'Move to stage'), start('next', 'Set next step'), start('source', 'Set source'), start('close', 'Set expected close'), start('lost', 'Close as ' + pb.lost.label.toLowerCase())] : [])
+      : (thing === 'deals' ? [
+          start('owner', 'Set owner'),
+          start('stage', 'Move to stage'),
+          start('next', 'Set next step'),
+          h('select', {
+            key: 'snooze',
+            className: 'stoa-select',
+            value: '',
+            disabled: busy,
+            'aria-label': 'Snooze selected',
+            onChange: async e => {
+              const v = e.target.value
+              if (!v) return
+              setBusy(true)
+              await batchSnoozeDeals(picked.map(r => r.id), Number(v))
+              setBusy(false)
+              onDone()
+            }
+          },
+            h('option', { value: '' }, 'Snooze…'),
+            h('option', { value: '1' }, 'Tomorrow (1d)'),
+            h('option', { value: '3' }, 'In 3 days'),
+            h('option', { value: '7' }, 'Next week (7d)'),
+            h('option', { value: '0' }, 'Wake up')),
+          start('source', 'Set source'),
+          start('close', 'Set close'),
+          start('lost', 'Close ' + pb.lost.label.toLowerCase())
+        ] : [])
         .concat(targets.length ? [h(Btn, { key: 'track', kind: 'go', disabled: busy, title: 'Open a ' + pb.terms.deal + ' for each company that is on a map and not yet in the pipeline', onClick: track }, busy ? 'Adding…' : 'Add ' + targets.length + ' to the pipeline')] : [])
-        .concat([h('span', { key: 'gap', className: 'stoa-grow' }),
+        .concat([
+          h(Btn, { key: 'ask', kind: 'go', disabled: busy, onClick: () => prefillBulkPrompt(noun[1], picked) }, '✦  Ask Stoa'),
+          h('span', { key: 'gap', className: 'stoa-grow' }),
           emails.length ? h(Btn, { key: 'copy', kind: 'quiet', onClick: copyEmails }, 'Copy ' + plural(emails.length, 'email', 'emails')) : null,
-          h(Btn, { key: 'csv', kind: 'quiet', onClick: exportRows }, 'Export these'),
-          h(Btn, { key: 'clear', kind: 'quiet', onClick: clear }, 'Untick all')]))
+          h(Btn, { key: 'csv', kind: 'quiet', onClick: exportRows }, 'Export CSV'),
+          h(Btn, { key: 'clear', kind: 'quiet', onClick: clear }, 'Clear')
+        ]))
 }
 
-function Database({ state, openRecord, openGroup, openCompany, openMap }) {
+function Database({ state, openRecord, openGroup, openCompany, openPerson, openMap }) {
   const pb = state.playbook
   const query = useQuery({ queryKey: ['stoa', 'database', state.pipeline || ''], queryFn: () => rest('/database'), refetchInterval: 20000, staleTime: 1500 })
   const db = useValue($db)
@@ -8517,6 +13579,19 @@ function Database({ state, openRecord, openGroup, openCompany, openMap }) {
   const columns = useMemo(() => (data ? dbColumns(thing, data, pb) : []), [data, thing, pb])
   const starters = useMemo(() => (data ? dbStarters(thing, data, pb) : []), [data, thing, pb])
   useEffect(() => { setPatches({}) }, [data])
+  useEffect(() => {
+    if (!picked.size) return undefined
+    const onEsc = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || !deskShowing()) return
+      if (editing || saving !== null || document.querySelector('[aria-modal="true"], dialog[open], .stoa-insp')) return
+      const el = event.target
+      if (el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName || ''))) return
+      event.preventDefault()
+      setPicked(new Set())
+    }
+    window.addEventListener('keydown', onEsc)
+    return () => window.removeEventListener('keydown', onEsc)
+  }, [picked.size, Boolean(editing), saving !== null])
   if (!data) return h(Unavailable, { error: query.error, loading: query.isLoading })
   const rows = data[thing] || []
   const kept = (data.views || []).filter(view => view.object === thing)
@@ -8539,12 +13614,13 @@ function Database({ state, openRecord, openGroup, openCompany, openMap }) {
   // what a name opens
   const open = {
     record: openRecord,
-    company: name => { const row = (data.accounts || []).find(item => sameName(item.name, name)); if (row && row.in_pipeline && pb.group_is_company && row.group) openGroup(row.group); else openCompany(name) },
+    company: (name, full) => { const row = (data.accounts || []).find(item => sameName(item.name, name)); if (row && row.in_pipeline && pb.group_is_company && row.group) openGroup(row.group, full); else openCompany(name, full) },
     row: null
   }
-  const opener = row => (thing === 'deals' ? () => openRecord(row.id)
-    : thing === 'accounts' ? (row.in_pipeline ? () => open.company(row.name) : row.map_id ? () => openMap(row.map_id) : null)
-      : row.records && row.records.length ? () => openRecord(row.records[0].id) : null)
+  const opener = row => (thing === 'deals' ? event => openRecord(row.id, Boolean(event && (event.metaKey || event.ctrlKey)))
+    : thing === 'accounts' ? (row.in_pipeline ? event => open.company(row.name, Boolean(event && (event.metaKey || event.ctrlKey))) : row.map_id ? () => openMap(row.map_id) : null)
+      : openPerson ? event => { if (event && (event.metaKey || event.ctrlKey) && row.records && row.records.length) { openRecord(row.records[0].id, true); return } openPerson(row.key) }
+        : (row.records && row.records.length ? () => openRecord(row.records[0].id) : null))
   // a number worth adding up, for the foot of the table and each group
   const sumCol = columns.find(col => col.key === (thing === 'deals' ? 'value' : thing === 'accounts' ? 'open_value' : ''))
   const total = list => (sumCol ? list.reduce((sum, row) => sum + (Number(dbValue(row, sumCol.key)) || 0), 0) : 0)
@@ -8605,7 +13681,7 @@ function Database({ state, openRecord, openGroup, openCompany, openMap }) {
     download('stoa-' + thing + '-' + today() + '.csv', [cols.map(col => cell(col.label)).join(',')].concat(scope.map(row => cols.map(col => cell(dbValue(row, col.key))).join(','))).join('\n'), 'text/csv')
   }
   const emails = [...new Set(scope.map(row => String(row.email || '').trim()).filter(Boolean))]
-  const suggestions = { owner: [...new Set((data.deals || []).map(row => row.owner).filter(Boolean))].sort(), source: [...new Set((data.deals || []).map(row => row.source).filter(Boolean))].sort() }
+  const suggestions = { owner: [...new Set((data.deals || []).map(row => row.owner).filter(Boolean))].sort(), source: [...new Set((data.deals || []).map(row => row.source).filter(Boolean))].sort(), role: ROLE_PRESETS }
   const order = sections.flatMap(section => (shut[section.label || '—'] ? [] : section.rows))
   const tick = (row, event) => {
     const key = keyOf(row), next = new Set(picked), on = !picked.has(key)
@@ -8657,7 +13733,7 @@ function Database({ state, openRecord, openGroup, openCompany, openMap }) {
         h('button', { type: 'button', key: pair[0], role: 'tab', 'aria-selected': thing === pair[0], className: 'stoa-tab', 'data-on': thing === pair[0] ? '1' : '0',
           onClick: () => { $db.set({ ...db, thing: pair[0] }); setSaving(null); setShut({}); setEditing(null); setPicked(new Set()); lastPick.current = null } }, pair[0] === 'deals' ? cap(pb.terms.deals) : pair[0] === 'accounts' && pb.group_is_company ? cap(pb.terms.groups) : pair[1],
         h('small', null, String((data[pair[0]] || []).length))))),
-      h('span', { className: 'stoa-sub' }, 'Everything on the desk. Press a name to open it, a cell to change it, a box to tick the row. Anything can be selected and copied.')),
+      h('span', { className: 'stoa-sub' }, 'Click any name to open, or any cell to edit inline.')),
     h('div', { className: 'stoa-dbviews', role: 'group', 'aria-label': 'Views' },
       views.map(view => h('button', { type: 'button', key: view.id, className: 'stoa-dbview', 'data-on': current.id === view.id ? '1' : '0', 'data-own': String(view.id).startsWith('@') ? '0' : '1',
         'aria-pressed': current.id === view.id, title: String(view.id).startsWith('@') ? 'A view that comes with Stoa' : 'A view you kept', onClick: () => pick(view) },
@@ -8698,25 +13774,279 @@ function Database({ state, openRecord, openGroup, openCompany, openMap }) {
       : shown.length === 0
         ? h('div', { className: 'stoa-box stoa-sub' }, 'No ' + noun[1] + ' match what you are looking for.  ',
           h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => set({ filters: [], search: '' }) }, 'Show them all'))
-        : [ticked.length ? h(DbBulk, { key: 'bulk', thing, picked: ticked, pb, data, noun, suggestions, emails, onDone: () => {}, clear: () => setPicked(new Set()), exportRows: csv, copyEmails }) : null,
-          h('div', { key: 'table', className: 'stoa-dbwrap' }, h('table', { className: 'stoa-db' }, head, h('tbody', null, body)))],
+        : [h('div', { key: 'table', className: 'stoa-dbwrap' }, h('table', { className: 'stoa-db' }, head, h('tbody', null, body))),
+          ticked.length ? h(DbBulk, { key: 'bulk', thing, picked: ticked, pb, data, noun, suggestions, emails, onDone: () => {}, clear: () => setPicked(new Set()), exportRows: csv, copyEmails }) : null],
     h('div', { className: 'stoa-dbfoot' }, h('span', { className: 'stoa-num' }, figure),
       h('span', { className: 'stoa-sub' }, look.sort ? 'Sorted by ' + (columns.find(col => col.key === look.sort.field) || { label: '' }).label.toLowerCase() + (look.sort.dir === 'asc' ? ', lowest first' : ', highest first') + '. Press a heading to change it.' : 'Press a heading to sort by it.')))
 }
 
+// -- the search box: one search over everything on the desk -------------------------------------------
+// It asks the desk (GET /search, search.py), which looks through every pipeline at once: the records, the people on
+// them, the groups, companies and clients, the maps and who is on them, the motions, the assets and what was written
+// on a record. Nothing is asked of a model. Each thing found opens where it lives (the page's `go`).
+
+/** A name, with what was typed marked in it. */
+function Marked({ text, words }) {
+  const parts = useMemo(() => {
+    const wanted = words.filter(Boolean).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    if (!wanted.length) return [String(text)]
+    try { return String(text).split(new RegExp('(' + wanted.join('|') + ')', 'ig')) } catch { return [String(text)] }
+  }, [text, words.join(' ')])
+  return parts.map((part, at) => (at % 2 ? h('mark', { key: at }, part) : part))
+}
+
+function Search({ go, terms }) {
+  const [text, setText] = useState('')
+  const [asked, setAsked] = useState('')          // what is being looked for: the words typed, a moment after the typing stops
+  const [open, setOpen] = useState(false)
+  const [pick, setPick] = useState(0)
+  const [last, setLast] = useState(null)          // the last answer, kept on show until the next arrives so the list does not blink
+  const box = useRef(null), field = useRef(null), list = useRef(null)
+  const wanted = useValue($find)
+  useEffect(() => {
+    if (!wanted || Date.now() - wanted > 1500 || !field.current) return
+    field.current.focus()
+    field.current.select()
+    setOpen(true)
+  }, [wanted])
+  useEffect(() => { const timer = setTimeout(() => setAsked(text.trim()), 130); return () => clearTimeout(timer) }, [text])
+  useEffect(() => { setPick(0) }, [asked])
+  const query = useQuery({ queryKey: ['stoa', 'search', asked], queryFn: () => rest('/search?q=' + encodeURIComponent(asked)), enabled: open && Boolean(asked), staleTime: 4000 })
+  useEffect(() => { if (query.data) setLast(query.data) }, [query.data])
+  useEffect(() => {
+    if (!open) return undefined
+    const away = event => { if (box.current && !box.current.contains(event.target)) setOpen(false) }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [open])
+  const answer = asked ? last : null
+  const rows = (answer && answer.found) || []
+  const on = rows.length ? Math.min(pick, rows.length - 1) : -1
+  // The list ends above the talk box at the foot of the page, which is drawn over everything else, and scrolls inside itself.
+  useEffect(() => {
+    const el = open ? list.current : null
+    if (!el) return
+    const page = el.closest('.stoa-page'), dock = page && page.querySelector('.stoa-dock')
+    const floor = dock ? dock.getBoundingClientRect().top : window.innerHeight
+    el.style.maxHeight = Math.max(170, Math.min(470, Math.floor(floor - el.getBoundingClientRect().top - 14))) + 'px'
+  }, [open, rows.length, asked])
+  useEffect(() => {
+    const row = open && list.current ? list.current.querySelector('[data-on="1"]') : null
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' })
+  }, [on, open])
+  const choose = hit => {
+    setOpen(false)
+    setText('')
+    if (field.current) field.current.blur()
+    go(hit)
+  }
+  const onKeyDown = event => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      setOpen(true)
+      if (rows.length) setPick((Math.max(on, 0) + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length)
+    } else if (event.key === 'Enter' && open && rows[on]) {
+      event.preventDefault()
+      choose(rows[on])
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (text) setText('')
+      else { setOpen(false); event.currentTarget.blur() }
+    }
+  }
+  const words = asked.toLowerCase().split(/\s+/)
+  const more = answer ? answer.total - rows.length : 0
+  return h('div', { className: 'stoa-find', ref: box },
+    h('label', { className: 'stoa-findbox' },
+      h(Icon, { name: 'find', size: 14 }),
+      h('input', { ref: field, type: 'text', value: text, placeholder: 'Search the desk', 'aria-label': 'Search everything on the desk', spellCheck: false, autoComplete: 'off',
+        role: 'combobox', 'aria-expanded': open, 'aria-controls': 'stoa-findlist', 'aria-autocomplete': 'list', 'aria-activedescendant': open && on >= 0 ? 'stoa-found-' + on : undefined,
+        onChange: event => { setText(event.target.value); setOpen(true) }, onFocus: () => setOpen(true), onKeyDown }),
+      text ? h('button', { type: 'button', className: 'stoa-findclear', 'aria-label': 'Clear the search', onClick: () => { setText(''); if (field.current) field.current.focus() } }, h(Icon, { name: 'x', size: 12 }))
+        : h('kbd', { className: 'stoa-key', title: 'Press / anywhere on the page to search' }, '/')),
+    open ? h('div', { className: 'stoa-findlist', id: 'stoa-findlist', ref: list, role: 'listbox', 'aria-label': 'What the search found' },
+      !asked ? h('p', { className: 'stoa-findnote' }, 'Every pipeline at once: ' + terms.deals + ', people, ' + terms.groups + ', companies, market maps, motions, assets, and what was written on a record.')
+        : !answer ? h('p', { className: 'stoa-findnote' }, query.error ? 'The search could not be run. Restart Hermes if you have just updated Stoa.' : 'Looking…')
+          : !rows.length ? h('p', { className: 'stoa-findnote' }, query.isFetching && answer.query !== asked ? 'Looking…' : 'Nothing on the desk matches “' + asked + '”.')
+            : [rows.map((hit, at) => h('button', { type: 'button', key: hit.kind + ':' + (hit.pipeline || '') + ':' + hit.id + ':' + at, id: 'stoa-found-' + at, role: 'option', 'aria-selected': at === on,
+              className: 'stoa-findrow', 'data-on': at === on ? '1' : '0', 'data-kind': hit.kind, onMouseMove: () => { if (at !== on) setPick(at) },
+              onMouseDown: event => event.preventDefault(), onClick: () => choose(hit) },
+            h('span', { className: 'stoa-chip' }, hit.label),
+            h('span', { className: 'stoa-findmain' }, h('b', null, h(Marked, { text: hit.name, words })), hit.sub ? h('small', null, hit.sub) : null),
+            h('span', { className: 'stoa-findgo', 'aria-hidden': true }, '↵'))),
+            h('div', { key: 'foot', className: 'stoa-findfoot' },
+              h('span', null, more > 0 ? more + ' more. Keep typing to narrow it down.' : rows.length === 1 ? 'The one thing that matches' : 'All ' + rows.length + ' that match'),
+              h('span', { 'aria-hidden': true }, '↑↓ move  ·  ↵ open  ·  esc close'))]) : null)
+}
+
+const ACT_FILTERS = [
+  ['all', 'All'],
+  ['stages', 'Stages'],
+  ['notes', 'Notes & Calls'],
+  ['updates', 'Updates']
+]
+
+/** The Log tab: chronological activity grouped by date, with kind filters, quick deal jump, and undo/restore. */
+function ActivityLog({ state, openRecord }) {
+  const [kindFilter, setKindFilter] = useState('all')
+  const entries = state.activity || []
+  const dealIds = useMemo(() => new Set((state.deals || []).map(item => item.id)), [state.deals])
+  const matchesKind = entry => {
+    const k = String(entry.kind || '').toLowerCase()
+    if (kindFilter === 'stages') return k === 'stage' || k === 'created' || k === 'restored'
+    if (kindFilter === 'notes') return k === 'call' || k === 'meeting' || k === 'email' || k === 'note'
+    if (kindFilter === 'updates') return k === 'updated' || k === 'person' || k === 'invoice' || k === 'undo' || k === 'removed'
+    return true
+  }
+  const filtered = entries.filter(matchesKind)
+  const groups = []
+  let curDay = null
+  for (const entry of filtered) {
+    const label = dayLabel(entry.at) || 'Earlier'
+    if (!curDay || curDay.label !== label) {
+      curDay = { label, items: [] }
+      groups.push(curDay)
+    }
+    curDay.items.push(entry)
+  }
+  if (!entries.length) {
+    return h('div', { className: 'stoa-act' },
+      h('p', { className: 'stoa-sub' }, 'Everything that happens on the desk is logged here: who did it, when, and what changed.'))
+  }
+  return h('div', { className: 'stoa-act' },
+    h('div', { className: 'stoa-actbar' },
+      h('div', { className: 'stoa-actpills', role: 'group', 'aria-label': 'Filter log entries' },
+        ACT_FILTERS.map(item => h('button', { type: 'button', key: item[0], className: 'stoa-actpill',
+          'data-on': kindFilter === item[0] ? '1' : '0', 'aria-pressed': kindFilter === item[0],
+          onClick: () => setKindFilter(item[0]) }, item[1]))),
+      h('span', { className: 'stoa-num' }, filtered.length === entries.length ? entries.length + ' entries' : filtered.length + ' of ' + entries.length)),
+    filtered.length ? groups.map(group => h('div', { key: group.label },
+      h('div', { className: 'stoa-actday' },
+        h('span', { className: 'stoa-eyebrow' }, group.label),
+        h('span', { className: 'stoa-num' }, String(group.items.length))),
+      group.items.map(entry => h('div', { key: entry.id, className: 'stoa-actrow', 'data-undone': entry.undone ? '1' : '0' },
+        h('span', { className: 'stoa-actkind', 'data-k': entry.undone ? 'undo' : entry.kind }, entry.undone ? 'taken back' : (LOG_KINDS[entry.kind] || entry.kind)),
+        h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+          h('div', null,
+            dealIds.has(entry.deal)
+              ? h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => openRecord(entry.deal) }, entry.name)
+              : h('span', { className: 'stoa-name' }, entry.name),
+            h('span', { className: 'stoa-acttext' }, '  ' + entry.text)),
+          h('div', { className: 'stoa-sub' }, [clock(entry.at), ago(entry.at), entry.by].filter(Boolean).join(' · '))),
+        h('div', { className: 'stoa-actacts' },
+          entry.can_undo ? h(Btn, { kind: 'quiet', title: 'This is the last change on ' + entry.name + ': put it back as it was', onClick: () => undo(entry.deal, entry.op) },
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(Icon, { name: 'back', size: 13 }), 'Undo')) : null,
+          entry.can_restore ? h(Btn, { kind: 'quiet', title: entry.name + ' was taken off the desk, not destroyed', onClick: () => putBack(entry.deal) }, 'Put back') : null)))))
+      : h('p', { className: 'stoa-sub' }, 'No log entries match this filter.'))
+}
+
+const RAIL_PATHS = {
+  today: 'M12 3v2M12 19v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M3 12h2M19 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+  pipeline: 'M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v12h-4z',
+  market: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 3.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
+  cash: 'M12 3v18M15.5 7.5c0-1.6-1.5-2.5-3.5-2.5s-3.5.9-3.5 2.5 1.5 2.2 3.5 2.7 3.5 1.1 3.5 2.8-1.5 2.5-3.5 2.5-3.5-.9-3.5-2.5',
+  reports: 'M4 19h16M7 15v-4M12 15V8M17 15v-7',
+  sliders: 'M4 7h16M4 12h16M4 17h16M9 5v4M15 10v4M11 15v4',
+  sidebar: 'M4 5h16v14H4zM9 5v14'
+}
+function RailGlyph({ name, size = 15 }) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('path', { d: RAIL_PATHS[name] || RAIL_PATHS.today }))
+}
+
 function Page() {
   const query = useDesk()
-  const tab = useValue($tab)
+  const rawTab = useValue($tab)
+  const todaySub = useValue($todaySub)
+  const cashSub = useValue($cashSub)
+  const gtmView = useValue($gtmView)
+  const rep = useValue($rep)
+  const dbState = useValue($db)
+  const pinsAll = useValue($pins)
+  const recentsAll = useValue($recents)
+  const boardViewsAll = useValue($savedViews)
+  const triageOn = useValue($triage)
+  const callModeId = useValue($callMode)
+  const tab = rawTab === 'activity' ? 'today' : rawTab === 'database' ? 'pipeline' : rawTab
   // What is open on a page of its own: a record, a group or a company, in the order they were opened, so Back
   // goes to the one before. Empty: the tab's own list is on screen.
   const [stack, setStack] = useState([])
+  const [inspect, setInspect] = useState(null) // { kind: 'record' | 'group' | 'company' | 'client' | 'person', id }
+  const inspectId = inspect && inspect.kind === 'record' ? inspect.id : ''
+  const setInspectId = id => setInspect(id ? { kind: 'record', id } : null)
+  const closeInspect = () => { $callMode.set(''); setInspect(null) }
+  const inspectSig = inspect ? inspect.kind + ':' + inspect.id : ''
   const [adding, setAdding] = useState(false)
   const [marketId, setMarketId] = useState('')
   const savedView = useValue($view)
+  const filterNow = useValue($filter)
   const [dropping, setDropping] = useState(false)
   const [welcomed, setWelcomed] = useState(() => Boolean(storage && storage.get('welcomed', false)))
-  const split = useRef(null)
+  const [railOpen, setRailOpen] = useState(() => (storage ? storage.get('rail.open', true) !== false : true))
+  const toggleRail = () => setRailOpen(v => { const next = !v; if (storage) storage.set('rail.open', next); return next })
+  const split = useRef(null), inspBodyRef = useRef(null), inspNavRef = useRef(null)
   const typing = useValue($typing)
+  useEffect(() => () => { $activeDeal.set(null) }, [])
+  useEffect(() => {
+    if (inspBodyRef.current) inspBodyRef.current.scrollTo({ top: 0 })
+  }, [inspectSig])
+  useEffect(() => {
+    if (!inspectSig) return undefined
+    const onKey = event => {
+      if (event.defaultPrevented || !deskShowing()) return
+      if (document.querySelector('[aria-modal="true"], dialog[open], .stoa-stagemenu, .sd-create-menu, .sd-tour-menu')) return
+      const el = event.target
+      const inField = Boolean(el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName || '')))
+      if (inspectId && $callMode.get() === inspectId) {
+        if (event.key === 'Escape' && !inField) {
+          event.preventDefault()
+          event.stopPropagation()
+          $callMode.set('')
+        }
+        return
+      }
+      if (event.key === 'Escape' && !inField) {
+        event.preventDefault()
+        event.stopPropagation()
+        setInspect(null)
+        return
+      }
+      if (inField) return
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (inspNavRef.current) inspNavRef.current.expand()
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key === 'j' || event.key === 'ArrowDown') {
+        if (inspNavRef.current && inspNavRef.current.step(1)) { event.preventDefault(); event.stopPropagation() }
+      } else if (event.key === 'k' || event.key === 'ArrowUp') {
+        if (inspNavRef.current && inspNavRef.current.step(-1)) { event.preventDefault(); event.stopPropagation() }
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [inspectSig, inspectId])
+  // Normalize any legacy direct $tab.set('activity' | 'database') into the nested 5-pillar model.
+  useEffect(() => {
+    if (rawTab === 'activity') { $todaySub.set('activity'); $tab.set('today') }
+    else if (rawTab === 'database') { $view.set('table'); $tab.set('pipeline') }
+  }, [rawTab])
+  const tourExample = query.data && query.data.tour ? query.data.tour.example : ''
+  const tourTitle = query.data && query.data.tour ? query.data.tour.title : ''
+  useEffect(() => {
+    if (!HOST_TOUR) return undefined
+    SDK.onTour(tourExample ? {
+      example: tourExample,
+      title: tourTitle,
+      leave: () => { setStack([]); setInspectId(''); return tour('leave') },
+      switchTo: example => { setStack([]); setInspectId(''); return tour('start', example) }
+    } : null)
+    return () => SDK.onTour(null)
+  }, [tourExample, tourTitle])
   // While the page is on screen, a click that calls for writing goes to its own dock.
   useEffect(() => {
     onPage = true
@@ -8730,13 +14060,47 @@ function Page() {
     if (!want) return
     if (!['today', 'pipeline', 'database', 'cash', 'reports', 'activity'].includes($tab.get())) $tab.set('pipeline')
     setAdding(false)
-    setStack(now => (now.length && now[now.length - 1].kind === 'record' && now[now.length - 1].id === want ? now : now.concat([{ kind: 'record', id: want }]).slice(-12)))
+    setStack([])
+    setInspectId(want)
     $want.set('')
   }, [want])
   const top = stack.length ? stack[stack.length - 1] : null
+  const activeDealId = (top && top.kind === 'record' ? top.id : inspectId) || ''
+  const activeDealObj = activeDealId && query.data ? (query.data.deals || []).find(item => item.id === activeDealId) || null : null
+  useEffect(() => {
+    $activeDeal.set(activeDealObj ? { id: activeDealObj.id, name: activeDealObj.name, company: activeDealObj.company || activeDealObj.group || '' } : null)
+  }, [activeDealObj ? activeDealObj.id + ':' + activeDealObj.name : ''])
+  // Track recently viewed deals, accounts, companies, clients, and people (scoped cleanly between real desk and sample tours).
+  const viewedTarget = top || inspect
+  const dbQuery = useQuery({ queryKey: ['stoa', 'database', (query.data && query.data.pipeline) || ''], queryFn: () => rest('/database'), enabled: Boolean(query.data), staleTime: 15000 })
+  const dbData = dbQuery.data
+  const viewedSig = query.data && viewedTarget ? [itemScope(query.data), query.data.pipeline || 'main', viewedTarget.kind, viewedTarget.id].join(':') : ''
+  useEffect(() => {
+    if (!viewedSig || !query.data || !viewedTarget) return
+    const d = query.data, pbNow = d.playbook, scope = itemScope(d), pipe = d.pipeline || 'main'
+    let name = viewedTarget.id, sub = ''
+    if (viewedTarget.kind === 'record') {
+      const found = (d.deals || []).find(x => x.id === viewedTarget.id)
+      if (!found) return
+      name = found.name
+      sub = found.company || found.group || cap(pbNow.terms.deal)
+    } else if (viewedTarget.kind === 'group') {
+      sub = cap(pbNow.terms.group)
+    } else if (viewedTarget.kind === 'company') {
+      sub = 'Company'
+    } else if (viewedTarget.kind === 'client') {
+      sub = 'Client'
+    } else if (viewedTarget.kind === 'person') {
+      const pRow = ((dbData && dbData.people) || []).find(x => x.key === viewedTarget.id)
+      if (!pRow) return
+      name = pRow.name
+      sub = pRow.company || pRow.title || 'Person'
+    }
+    pushRecentItem({ key: makeItemKey(scope, pipe, viewedTarget.kind, viewedTarget.id), scope, pipeline: pipe, kind: viewedTarget.kind, id: viewedTarget.id, name, sub })
+  }, [viewedSig, Boolean(dbData)])
   // A record, a group or a company opens at the top of the page.
   useEffect(() => {
-    const page = split.current && split.current.closest ? split.current.closest('.stoa-page') : document.querySelector('.stoa-page')
+    const page = split.current && split.current.closest ? split.current.closest('.stoa-shell-main, .stoa-page') : document.querySelector('.stoa-shell-main, .stoa-page')
     if (top && page) page.scrollTo({ top: 0 })
   }, [top ? top.kind + ':' + top.id : ''])
   // The form for a new record opens beside the list: bring it clear of the dock if it would sit under it.
@@ -8744,7 +14108,7 @@ function Page() {
     if (!adding) return undefined
     const timer = setTimeout(() => {
       const box = split.current && split.current.querySelector(':scope > .stoa-box')
-      const page = split.current && split.current.closest('.stoa-page')
+      const page = split.current && split.current.closest('.stoa-shell-main, .stoa-page')
       if (!box || !page) return
       const frame = page.getBoundingClientRect(), rect = box.getBoundingClientRect()
       const hidden = rect.bottom - (frame.bottom - 150)
@@ -8752,60 +14116,409 @@ function Page() {
     }, 260)
     return () => clearTimeout(timer)
   }, [adding, tab])
-  // A desk whose records are never billed has no Production tab: if that was the last one shown, show Today.
+  // A desk whose records are never billed has no Cash pillar: if that was the last one shown, show Today.
   const cashShown = Boolean(query.data && query.data.playbook && (query.data.playbook.billing !== 'none' || hasClientMoney(query.data)))
   useEffect(() => { if (tab === 'cash' && query.data && !cashShown) $tab.set('today') }, [tab, cashShown, Boolean(query.data)])
   // A map that was not there a moment ago (Hermes has just saved it) is the one to show.
   const mapIds = query.data ? query.data.markets.map(item => item.id).join('|') : null
   const knownMaps = useRef(null)
+  const wantMap = useRef('')          // a map the search box asked for in another pipeline: the one to show when that pipeline's maps arrive
+  const showing = query.data ? query.data.pipeline : ''
   useEffect(() => {
     if (mapIds === null) return
     const ids = mapIds ? mapIds.split('|') : []
-    if (knownMaps.current) { const fresh = ids.find(id => !knownMaps.current.includes(id)); if (fresh) setMarketId(fresh) }
+    if (wantMap.current && ids.includes(wantMap.current)) setMarketId(wantMap.current)
+    else if (knownMaps.current) { const fresh = ids.find(id => !knownMaps.current.includes(id)); if (fresh) setMarketId(fresh) }
+    wantMap.current = ''
     knownMaps.current = ids
-  }, [mapIds])
+  }, [mapIds, showing])
+  // What the search box found is opened here (go, below). The app the page is in may ask for the same (SDK.onJump).
+  const jump = useRef(null)
+  useEffect(() => (typeof SDK.onJump === 'function' ? SDK.onJump(hit => (jump.current ? jump.current(hit) : false)) : undefined), [])
+  const setTab = (name, sub) => {
+    setStack([]); setInspectId(''); setAdding(false); $callMode.set('')
+    if (name !== 'today' || sub === 'activity' || name === 'activity') $triage.set(false)
+    if (name === 'activity') { $todaySub.set('activity'); $tab.set('today'); return }
+    if (name === 'database') { $view.set('table'); $tab.set('pipeline'); return }
+    if (name === 'today' && sub) $todaySub.set(sub)
+    else if (name === 'pipeline' && sub) $view.set(sub)
+    else if (name === 'market' && sub) $gtmView.set(sub)
+    else if (name === 'cash' && sub) $cashSub.set(sub)
+    else if (name === 'reports') {
+      if (sub === 'summary') setRep({ list: false, open: '', making: false })
+      else if (sub === 'reports') setRep({ list: true, open: '', making: false })
+    }
+    $tab.set(name)
+  }
+  const switchPageTab = useRef(null)
+  useEffect(() => (typeof SDK.onTab === 'function' ? SDK.onTab(target => (switchPageTab.current ? switchPageTab.current(target) : false)) : undefined), [])
+  const PRIMARY_TABS = ['today', 'pipeline', 'market'].concat(cashShown ? ['cash', 'reports'] : ['reports'])
+  const VALID_TABS = ['today', 'pipeline', 'market', 'cash', 'reports', 'database', 'activity', 'setup']
+  switchPageTab.current = target => {
+    let tabId = ''
+    if (typeof target === 'number') {
+      if (!Number.isInteger(target) || target < 0 || target >= PRIMARY_TABS.length) return false
+      tabId = PRIMARY_TABS[target]
+    } else if (typeof target === 'string') {
+      const key = target.trim().toLowerCase()
+      if (!VALID_TABS.includes(key)) return false
+      if (key === 'cash' && !cashShown) return false
+      tabId = key
+    } else {
+      return false
+    }
+    setTab(tabId)
+    return true
+  }
+  const navGoRef = useRef(null)
+  const goDirectory = thing => {
+    setStack([]); setInspectId(''); setAdding(false)
+    if (DB_THINGS.some(p => p[0] === thing)) $db.set({ ...$db.get(), thing })
+    $view.set('table')
+    $tab.set('pipeline')
+  }
+  const openCreateModal = kind => {
+    if (kind === 'map') { setTab('market', 'maps'); return }
+    $createModal.set({ kind: kind || 'deal', at: Date.now() })
+  }
+  const toggleTriage = () => {
+    if (tab === 'today' && todaySub === 'briefing' && !stack.length && $triage.get()) {
+      $triage.set(false)
+      return
+    }
+    setStack([]); setInspectId(''); setAdding(false); $callMode.set('')
+    $todaySub.set('briefing')
+    $tab.set('today')
+    $triage.set(true)
+  }
+  const startCall = dealId => {
+    const dList = (query.data && query.data.deals) || []
+    const targetId = dealId || activeDealId || (dList.find(d => d.status === 'open') || dList[0] || {}).id || ''
+    if (!targetId) return
+    if ($callMode.get() === targetId && (inspectId === targetId || (top && top.kind === 'record' && top.id === targetId))) {
+      $callMode.set('')
+      return
+    }
+    if (!(top && top.kind === 'record' && top.id === targetId)) {
+      if ($tab.get() === 'setup') $tab.set('pipeline')
+      setAdding(false)
+      setStack([])
+      setInspectId(targetId)
+    }
+    $callMode.set(targetId)
+  }
+  // Build the shared 5-pillar + Directory + Views + Pinned/Recent navigation model for StoaDesk (HOST_NAV) and standalone Hermes.
+  const qData = query.data
+  const qPb = qData && qData.playbook, qTot = qData && qData.totals, qDay = (qData && qData.today) || { counts: {}, needs: 0 }
+  const qSigned = String(typing ?? ((qData && qData.sign && qData.sign.text) || '')).trim()
+  const qWelcome = Boolean(qData && qData.fresh) && !welcomed
+  const qWaiting = (qDay.counts && qDay.counts.approvals) || 0
+  const qView = qPb && (savedView === 'companies' || savedView === 'clients') && qPb.group_is_company ? 'groups' : savedView
+  const cashOverdueCount = (qData && qData.cash && qData.cash.strip && qData.cash.strip.overdue && qData.cash.strip.overdue.count) || 0
+  const cashToBillCount = (qData && qData.cash && qData.cash.strip && qData.cash.strip.to_bill && qData.cash.strip.to_bill.count) || 0
+  const cashAlert = cashOverdueCount + cashToBillCount
+  const activeSub = tab === 'today' ? todaySub
+    : tab === 'pipeline' ? (['board', 'velocity', 'table', 'clients'].includes(qView) ? qView : 'board')
+    : tab === 'market' ? gtmView
+    : tab === 'cash' ? (qPb && qPb.billing === 'none' && cashSub === 'delivery' ? 'overview' : cashSub)
+    : tab === 'reports' ? (rep.list ? 'reports' : 'summary') : ''
+  const deskTitle = !qData ? 'Stoa' : (qWelcome ? 'Stoa' : (qSigned || qPb.title || 'Stoa'))
+  const headline = !qData || qWelcome ? '' : (qTot.open_value ? money(qTot.open_value, qPb.currency) + ' in play' : plural(qTot.open, qPb.terms.deal, qPb.terms.deals) + ' open')
+  const marketLabel = marketTabLabel(qPb && qPb.shape)
+  const pillars = qData ? [
+    { id: 'today', label: 'Today', kbd: '⌘1', badge: qDay.needs || 0, tone: qWaiting ? 'warn' : '',
+      subs: [{ id: 'briefing', label: 'Briefing' }, { id: 'activity', label: 'Activity' }] },
+    { id: 'pipeline', label: 'Pipeline', kbd: '⌘2', badge: qTot.open || 0, tone: '',
+      subs: [{ id: 'board', label: 'Board' }, { id: 'velocity', label: 'Velocity' }, { id: 'table', label: 'Table' }]
+        .concat(qPb.group_is_company ? [] : [{ id: 'clients', label: 'Clients' }]) },
+    { id: 'market', label: marketLabel, kbd: '⌘3', badge: qTot.mapped || 0, tone: '',
+      subs: [{ id: 'maps', label: 'Maps', idAttr: 'sd-gtm-maps', badge: (qData.markets || []).length || 0 },
+        { id: 'motions', label: 'Motions', idAttr: 'sd-gtm-motions' },
+        { id: 'assets', label: 'Assets', idAttr: 'sd-gtm-assets' }] },
+  ].concat(cashShown ? [{
+    id: 'cash', label: 'Cash', kbd: '⌘4', badge: cashAlert || 0, tone: cashOverdueCount ? 'bad' : cashAlert ? 'warn' : '',
+    subs: [{ id: 'overview', label: 'Overview' }]
+      .concat(qPb.billing !== 'none' ? [{ id: 'delivery', label: 'Delivery' }] : [])
+      .concat([{ id: 'invoices', label: 'Invoices', badge: cashAlert || 0 }])
+  }] : []).concat([{
+    id: 'reports', label: 'Insights', kbd: cashShown ? '⌘5' : '⌘4', badge: 0, tone: '',
+    subs: [{ id: 'summary', label: 'Summary' }, { id: 'reports', label: 'Reports' }]
+  }]) : []
+  const onTable = !stack.length && tab === 'pipeline' && activeSub === 'table'
+  const directory = qData ? [
+    { id: 'accounts', label: qPb.group_is_company ? cap(qPb.terms.groups) : 'Accounts', count: dbData ? (dbData.accounts || []).length : (qData.groups || []).length, active: onTable && dbState.thing === 'accounts' },
+    { id: 'deals', label: cap(qPb.terms.deals), count: dbData ? (dbData.deals || []).length : (qData.deals || []).length, active: onTable && dbState.thing === 'deals' },
+    { id: 'people', label: 'People', count: dbData ? (dbData.people || []).length : 0, active: onTable && dbState.thing === 'people' }
+  ] : []
+  const curScope = itemScope(qData)
+  const curPipe = (qData && qData.pipeline) || 'main'
+  const curDealMap = new Map(((qData && qData.deals) || []).map(d => [d.id, d]))
+  const hydrateSaved = list => !qData ? [] : list.filter(x => x && x.scope === curScope && !(x.pipeline === curPipe && x.kind === 'record' && !curDealMap.has(x.id)))
+    .map(x => {
+      if (x.pipeline === curPipe && x.kind === 'record') {
+        const d = curDealMap.get(x.id)
+        if (d) return { ...x, name: d.name, sub: d.company || d.group || x.sub }
+      }
+      return x
+    })
+  const shownPins = hydrateSaved(pinsAll)
+  const pinKeySet = new Set(shownPins.map(x => x.key))
+  // One line per thing: a person seen on their own and on their deal (same name, same company) is one recent.
+  const recentLook = new Set(shownPins.map(x => String(x.name || '').toLowerCase() + '|' + String(x.sub || '').toLowerCase()))
+  const shownRecents = hydrateSaved(recentsAll).filter(x => {
+    if (pinKeySet.has(x.key)) return false
+    const look = String(x.name || '').toLowerCase() + '|' + String(x.sub || '').toLowerCase()
+    if (recentLook.has(look)) return false
+    recentLook.add(look)
+    return true
+  }).slice(0, 4)
+  const sameFilterObj = (a, b) => Boolean(a && b)
+    && String(a.text || '') === String(b.text || '')
+    && String(a.owner || '') === String(b.owner || '')
+    && String(a.group || '') === String(b.group || '')
+    && Boolean(a.due) === Boolean(b.due)
+    && Boolean(a.quiet) === Boolean(b.quiet)
+    && String(a.stage || '') === String(b.stage || '')
+  const shownViews = qData ? [
+    ...boardViewsAll.filter(v => v && v.scope === curScope && (v.pipeline || 'main') === curPipe).map(v => ({
+      id: v.id,
+      source: 'board',
+      name: v.name,
+      sub: v.sub === 'velocity' ? 'Velocity' : 'Board',
+      icon: 'pipeline',
+      active: !stack.length && tab === 'pipeline' && activeSub === (v.sub === 'velocity' ? 'velocity' : 'board') && sameFilterObj(filterNow, v.filter),
+      raw: v
+    })),
+    ...((dbData && dbData.views) || []).map(tv => {
+      const obj = tv.object || 'deals'
+      const subLabel = obj === 'accounts' ? (qPb.group_is_company ? cap(qPb.terms.groups) : 'Accounts') : obj === 'people' ? 'People' : cap(qPb.terms.deals)
+      return {
+        id: 'tv:' + tv.id,
+        rawId: tv.id,
+        source: 'table',
+        name: tv.name,
+        sub: subLabel + ' table',
+        icon: obj === 'accounts' ? 'building' : obj === 'people' ? 'users' : 'briefcase',
+        active: Boolean(onTable && dbState.thing === obj && dbState[obj] && dbState[obj].view === tv.id),
+        tableView: tv
+      }
+    })
+  ] : []
+  const openSavedView = v => {
+    if (!v) return
+    setStack([]); closeInspect(); setAdding(false); $callMode.set('')
+    if (v.source === 'board' && v.raw) {
+      setFilter({ ...NO_FILTER, ...(v.raw.filter || {}) })
+      $view.set(v.raw.sub === 'velocity' ? 'velocity' : 'board')
+      $tab.set('pipeline')
+      return
+    }
+    if (v.source === 'table' && v.tableView) {
+      const tv = v.tableView, obj = tv.object || 'deals'
+      const nextLook = {
+        view: tv.id,
+        filters: (tv.filters || []).map(x => ({ ...x })),
+        search: tv.search || '',
+        sort: tv.sort && tv.sort.field ? { ...tv.sort } : null,
+        group: tv.group || '',
+        columns: tv.columns && tv.columns.length ? tv.columns.slice() : null
+      }
+      $db.set({ ...$db.get(), thing: obj, [obj]: nextLook })
+      $view.set('table')
+      $tab.set('pipeline')
+    }
+  }
+  const removeSavedView = v => {
+    if (!v) return
+    if (v.source === 'board') {
+      removeBoardView(v.id)
+      return
+    }
+    if (v.source === 'table' && v.rawId) {
+      rest('/database/view', { method: 'POST', body: { remove: v.rawId } }).then(res => {
+        if (res && res.ok) queryClient.setQueryData(['stoa', 'database', (qData && qData.pipeline) || ''], old => (old ? { ...old, views: res.views } : old))
+      }).catch(() => {})
+    }
+  }
+  const createLabels = qData ? {
+    deal: 'New ' + qPb.terms.deal,
+    account: 'New ' + qPb.terms.group,
+    person: 'New person',
+    log: 'Log call or note',
+    map: 'New market map'
+  } : null
+  const qTriageCount = qData ? buildTriageQueue(qData).length : 0
+  const activeDealNav = activeDealObj ? { id: activeDealObj.id, name: activeDealObj.name } : null
+  navGoRef.current = {
+    go: (pillarId, subId) => setTab(pillarId, subId),
+    goDirectory,
+    openSaved: item => {
+      if (!item || !jump.current) return
+      jump.current({ kind: item.kind, id: item.id, record: item.kind === 'record' ? item.id : '', pipeline: item.pipeline })
+    },
+    unpin: key => unpinByKey(key),
+    openView: openSavedView,
+    removeView: removeSavedView,
+    openCreate: kind => openCreateModal(kind),
+    toggleTriage,
+    startCall
+  }
+  const navSig = qData ? JSON.stringify({ deskTitle, headline, tab, activeSub, qWaiting, pillars, directory, shownViews: shownViews.map(v => ({ id: v.id, name: v.name, sub: v.sub, active: v.active })), shownPins, shownRecents, createLabels, triageOn, qTriageCount, activeDealNav, callModeId }) : ''
+  useEffect(() => {
+    if (!HOST_NAV) return undefined
+    if (!qData) { SDK.onNavState(null); return () => SDK.onNavState(null) }
+    SDK.onNavState({
+      deskTitle, headline, pillar: tab, sub: activeSub, waiting: qWaiting,
+      pillars, directory, views: shownViews, pins: shownPins, recents: shownRecents, createLabels,
+      triageActive: Boolean(triageOn && tab === 'today' && todaySub === 'briefing'),
+      triageCount: qTriageCount,
+      activeDeal: activeDealNav,
+      callActive: Boolean(callModeId && activeDealNav && callModeId === activeDealNav.id),
+      go: (p, s) => navGoRef.current && navGoRef.current.go(p, s),
+      goDirectory: thing => navGoRef.current && navGoRef.current.goDirectory(thing),
+      openSaved: item => navGoRef.current && navGoRef.current.openSaved(item),
+      unpin: key => navGoRef.current && navGoRef.current.unpin(key),
+      openView: v => navGoRef.current && navGoRef.current.openView(v),
+      removeView: v => navGoRef.current && navGoRef.current.removeView(v),
+      openCreate: kind => navGoRef.current && navGoRef.current.openCreate(kind),
+      toggleTriage: () => navGoRef.current && navGoRef.current.toggleTriage(),
+      startCall: id => navGoRef.current && navGoRef.current.startCall(id)
+    })
+    return undefined
+  }, [navSig])
+  useEffect(() => (HOST_NAV ? () => SDK.onNavState(null) : undefined), [])
+  // "/" anywhere on the page puts the caret in the search box, unless something is being typed into.
+  useEffect(() => {
+    const key = event => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || !deskShowing()) return
+      const el = event.target
+      if (el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName || ''))) return
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return
+      event.preventDefault()
+      openSearch()
+    }
+    document.addEventListener('keydown', key)
+    return () => document.removeEventListener('keydown', key)
+  }, [])
   if (!query.data) return h('div', { className: 'stoa stoa-page' }, h(Unavailable, { error: query.error, loading: query.isLoading }))
   const state = query.data, pb = state.playbook, totals = state.totals
-  const sign = state.sign || { text: '', place: 'art' }, signed = String(typing ?? sign.text ?? '').trim(), ink = sign.ink || 'auto'
+  const sign = state.sign || { text: '', place: 'art' }, ink = sign.ink || 'auto'
   const day = state.today || { counts: {}, needs: 0 }
   const market = state.markets.find(item => item.id === marketId) || state.markets[0]
-  const setTab = name => { $tab.set(name); setStack([]); setAdding(false) }
-  const add = () => { if (tab !== 'today' && tab !== 'pipeline') $tab.set('pipeline'); setStack([]); setAdding(true) }
+  const add = () => openCreateModal('deal')
   const push = (kind, id) => {
     if (!id) return
     setAdding(false)
+    setInspect(null)
     setStack(now => (now.length && now[now.length - 1].kind === kind && now[now.length - 1].id === id ? now : now.concat([{ kind, id }]).slice(-12)))
   }
-  const openRecord = id => push('record', id)
+  const openRecord = (id, full) => {
+    if (!id) { closeInspect(); return }
+    if (full || (stack.length && ['today', 'market', 'pipeline', 'database', 'cash', 'reports', 'activity'].includes(tab))) {
+      push('record', id)
+      return
+    }
+    setAdding(false)
+    setInspect({ kind: 'record', id })
+  }
   const openGroup = name => push('group', name)
   const openCompany = name => push('company', name)
   const openClient = name => push('client', name)
+  const inspectGroup = (name, full) => {
+    if (!name) { closeInspect(); return }
+    if (full || (stack.length && ['today', 'market', 'pipeline', 'database', 'cash', 'reports', 'activity'].includes(tab))) {
+      push('group', name)
+      return
+    }
+    setAdding(false)
+    setInspect({ kind: 'group', id: name })
+  }
+  const inspectCompany = (name, full) => {
+    if (!name) { closeInspect(); return }
+    if (full || (stack.length && ['today', 'market', 'pipeline', 'database', 'cash', 'reports', 'activity'].includes(tab))) {
+      push('company', name)
+      return
+    }
+    setAdding(false)
+    setInspect({ kind: 'company', id: name })
+  }
+  const inspectClient = (name, full) => {
+    if (!name) { closeInspect(); return }
+    if (full || (stack.length && ['today', 'market', 'pipeline', 'database', 'cash', 'reports', 'activity'].includes(tab))) {
+      push('client', name)
+      return
+    }
+    setAdding(false)
+    setInspect({ kind: 'client', id: name })
+  }
+  const inspectPerson = key => {
+    if (!key) { closeInspect(); return }
+    setAdding(false)
+    setStack([])
+    setInspect({ kind: 'person', id: key })
+  }
+  const inspectAccountByName = name => {
+    if (!name) return
+    const acc = ((dbData && dbData.accounts) || []).find(a => sameName(a.name, name))
+    if (acc && acc.in_pipeline && pb.group_is_company && acc.group) inspectGroup(acc.group)
+    else if (pb.group_is_company && (state.groups || []).some(g => sameName(g.name, name))) inspectGroup(name)
+    else inspectCompany(name)
+  }
   const back = () => setStack(now => now.slice(0, -1))
   const renamed = name => setStack(now => now.slice(0, -1).concat([{ kind: 'group', id: name }]))
   // Where an account or a client is the company, there is one place to look: the group's own page. No separate list of companies.
-  const view = (savedView === 'companies' || savedView === 'clients') && pb.group_is_company ? 'groups' : savedView
+  const view = qView
   const groups = state.groups || []
   const pipes = state.pipelines || []
   const showPipe = id => {
     if (id === state.pipeline) return
     $pipe.set(id === 'main' ? '' : id)
     if (storage) storage.set('pipe', id === 'main' ? '' : id)
-    setStack([]); setAdding(false)
+    setStack([]); setInspect(null); setAdding(false)
     refresh()
   }
-  const waiting = (day.counts && day.counts.approvals) || 0
-  const welcome = Boolean(state.fresh) && !welcomed
+  // Open what the search found, where it lives: a record, a group, a company or a client on a page of its own (in
+  // its own pipeline, which is shown first), a map with whoever was found picked out on it, a motion, the assets, a report.
+  const go = hit => {
+    if (!hit || !hit.kind) return false
+    const elsewhere = Boolean(hit.pipeline) && hit.pipeline !== state.pipeline && pipes.some(one => one.id === hit.pipeline)
+    const there = () => { if (elsewhere) showPipe(hit.pipeline) }
+    const room = () => { if ($tab.get() === 'setup') $tab.set('pipeline') }          // every other tab can show a record's page
+    const gtm = view => { $tab.set('market'); setStack([]); setAdding(false); $gtmView.set(view) }
+    const map = (id, who) => {
+      there()
+      wantMap.current = elsewhere ? id : ''
+      gtm('maps')
+      setMarketId(id)
+      if (who) $mapPick.set({ market: id, id: who, at: Date.now() })
+    }
+    if (hit.kind === 'record' || hit.kind === 'note') { there(); room(); openRecord(hit.record || hit.id) }
+    else if (hit.kind === 'person') {
+      there(); room()
+      const rawKey = String(hit.id || '')
+      const pKey = rawKey.startsWith('c:') || rawKey.startsWith('r:') ? rawKey : (rawKey ? 'c:' + rawKey : '')
+      if (!elsewhere && pKey && dbData && (dbData.people || []).some(p => p.key === pKey)) inspectPerson(pKey)
+      else if (hit.record) openRecord(hit.record)
+      else if (hit.group) inspectGroup(hit.group)
+      else return false
+    }
+    else if (hit.kind === 'group') { there(); room(); inspectGroup(hit.id) }
+    else if (hit.kind === 'company') { there(); room(); inspectCompany(hit.id) }
+    else if (hit.kind === 'client') { there(); room(); inspectClient(hit.id) }
+    else if (hit.kind === 'map') map(hit.id)
+    else if (hit.kind === 'target') map(hit.map, hit.id)
+    else if (hit.kind === 'motion') { gtm('motions'); $motionAsk.set(hit.id) }
+    else if (hit.kind === 'asset') gtm('assets')
+    else if (hit.kind === 'report') { there(); $tab.set('reports'); setStack([]); setAdding(false); setRep({ open: hit.id, making: false }) }
+    else return false
+    return true
+  }
+  jump.current = go
+  const waiting = qWaiting
+  const welcome = qWelcome
   const skip = () => { setWelcomed(true); if (storage) storage.set('welcomed', true) }
-  // Each number says what it counts when you rest on it; the ones that are lists take you there.
-  const stats = [
-    ['Open', totals.open, cap(pb.terms.deals) + ' still in play: not ' + pb.won.label.toLowerCase() + ', not ' + pb.lost.label.toLowerCase() + '.', 'pipeline'],
-    ['Due', totals.due, 'Next steps dated today or earlier. Snoozed ' + pb.terms.deals + ' are left out. Press to see them.', 'today'],
-    ['Quiet', totals.stale, 'No call, email, note or move for longer than the stage allows. Your playbook sets the days for each stage. Press to see them.', 'today'],
-    ['Mapped', totals.mapped, 'Companies on your market maps.', 'market'],
-    ['From the map', totals.tracked, cap(pb.terms.deals) + ' that started on a market map.', ''],
-    ['Won', totals.won + (totals.won_value ? ' · ' + money(totals.won_value, pb.currency) : ''), 'Closed as ' + pb.won.label.toLowerCase() + ', all time.', '']]
   const side = adding ? h(NewRecord, { state, close: () => setAdding(false), opened: id => { setAdding(false); openRecord(id) } }) : null
-  const tabLabel = { today: 'Today', pipeline: view === 'groups' ? cap(pb.terms.groups) : view === 'companies' ? 'Companies' : view === 'clients' ? 'Clients' : 'Pipeline', database: 'Data', cash: 'Production', reports: 'Dashboard', activity: 'Log', market: 'GTM' }[tab] || 'Back'
+  const tabLabel = { today: todaySub === 'activity' ? 'Activity' : 'Today', pipeline: view === 'table' ? 'Table' : view === 'groups' ? cap(pb.terms.groups) : view === 'companies' ? 'Companies' : view === 'clients' ? 'Clients' : 'Pipeline', database: 'Table', cash: 'Cash', reports: 'Insights', activity: 'Activity', market: marketTabLabel(pb && pb.shape) }[tab] || 'Back'
   const before = stack.length > 1 ? stack[stack.length - 2] : null
   const backLabel = !before ? tabLabel : before.kind === 'record' ? ((state.deals.find(item => item.id === before.id) || {}).name || 'Back') : before.id
   const sheet = !top ? null
@@ -8814,89 +14527,268 @@ function Page() {
         : top.kind === 'client' ? h(ClientPage, { key: 'cl:' + top.id, name: top.id, state, back, backLabel, openRecord, openGroup })
           : h(CompanyPage, { key: 'c:' + top.id, name: top.id, state, back, backLabel, openRecord, openGroup })
   const paged = Boolean(sheet) && ['today', 'market', 'pipeline', 'database', 'cash', 'reports', 'activity'].includes(tab)      // a record opened from the map or a motion, too
+  const activeInspect = !paged ? inspect : null
+  const inspectedDeal = activeInspect && activeInspect.kind === 'record' ? (state.deals.find(deal => deal.id === activeInspect.id) || null) : null
+  const inspectedPerson = activeInspect && activeInspect.kind === 'person' ? (((dbData && dbData.people) || []).find(p => p.key === activeInspect.id) || null) : null
   seen = { tab, paged, open: top ? { kind: top.kind, id: top.id } : null, pipeline: state.pipeline, pipelines: state.pipelines,
-    market: market ? market.name : '', record: top && top.kind === 'record' ? ((state.deals.find(deal => deal.id === top.id) || {}).name || '') : '' }
+    market: market ? market.name : '', record: top && top.kind === 'record' ? ((state.deals.find(deal => deal.id === top.id) || {}).name || '') : '',
+    inspected: activeInspect ? activeInspect.id : '', inspectedName: inspectedDeal ? inspectedDeal.name : (inspectedPerson ? inspectedPerson.name : (activeInspect ? activeInspect.id : '')) }
+  // Ordered targets visible in the current view so J/K and ↑/↓ step smoothly through Deals, Accounts, or People.
+  const dealIdSet = new Set((state.deals || []).map(d => d.id))
+  const stepTargets = (() => {
+    const kind = activeInspect ? activeInspect.kind : 'record'
+    if (kind === 'person') {
+      return ((dbData && dbData.people) || []).map(p => ({ kind: 'person', id: p.key }))
+    }
+    if (kind === 'group') {
+      const names = onTable && dbData && dbData.accounts
+        ? [...new Set(dbData.accounts.filter(a => a.in_pipeline && a.group).map(a => a.group))]
+        : (state.groups || []).map(g => g.name)
+      return names.map(name => ({ kind: 'group', id: name }))
+    }
+    if (kind === 'company') {
+      const names = dbData && dbData.accounts ? dbData.accounts.filter(a => a.in_pipeline).map(a => a.name) : []
+      return names.map(name => ({ kind: 'company', id: name }))
+    }
+    if (kind === 'client') {
+      return (state.clients || []).map(c => ({ kind: 'client', id: c.name }))
+    }
+    const out = []
+    const seenIds = new Set()
+    const addId = id => { if (id && dealIdSet.has(id) && !seenIds.has(id)) { seenIds.add(id); out.push({ kind: 'record', id }) } }
+    if (tab === 'today') {
+      if (todaySub === 'activity') {
+        for (const entry of (state.activity || [])) addId(entry.deal)
+      } else {
+        for (const prop of (day.approvals || [])) addId(prop.deal)
+        for (const list of TODAY_LISTS) for (const row of (day[list.key] || [])) addId(row.id)
+        for (const row of (day.coming || [])) addId(row.id)
+      }
+    } else if (tab === 'pipeline' && (view === 'board' || view === 'velocity')) {
+      const openFiltered = (state.deals || []).filter(d => d.status === 'open' && matches(d, filterNow))
+      for (const stage of pb.stages) for (const d of openFiltered) if (d.stage === stage.id) addId(d.id)
+      for (const d of openFiltered) addId(d.id)
+      for (const d of (state.deals || []).filter(d => d.status === 'won' && matches(d, { ...filterNow, due: false, quiet: false }))) addId(d.id)
+    } else if (tab === 'cash' && state.cash) {
+      if (cashSub === 'delivery' && state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
+      for (const inv of (state.cash.invoices || [])) addId(inv.deal)
+      if (state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
+    }
+    if (!out.length) for (const d of (state.deals || [])) addId(d.id)
+    return out
+  })()
+  const inspIdx = activeInspect ? stepTargets.findIndex(t => t.kind === activeInspect.kind && t.id === activeInspect.id) : -1
+  const stepInspector = delta => {
+    if (!stepTargets.length) return false
+    if (inspIdx < 0) { setInspect(stepTargets[0]); return true }
+    const nextIdx = inspIdx + delta
+    if (nextIdx < 0 || nextIdx >= stepTargets.length) return false
+    setInspect(stepTargets[nextIdx])
+    return true
+  }
+  const expandInspector = () => {
+    if (!activeInspect) return
+    if (activeInspect.kind === 'person') {
+      if (inspectedPerson && inspectedPerson.records && inspectedPerson.records.length) push('record', inspectedPerson.records[0].id)
+      else if (inspectedPerson && inspectedPerson.company) push(pb.group_is_company ? 'group' : 'company', inspectedPerson.company)
+      return
+    }
+    push(activeInspect.kind, activeInspect.id)
+  }
+  inspNavRef.current = {
+    step: stepInspector,
+    expand: expandInspector
+  }
   const nothing = h('div', { className: 'stoa-sub' },
     h('p', { style: { marginTop: 0 } }, 'Nothing on the desk yet. Add a ' + pb.terms.deal + ' with the button above, tell Stoa about one below, drop a list on the page, or ask it to map a market.'),
     h(Btn, { onClick: () => setTab('setup') }, 'See how it works, or look around with sample data'))
+  const currentPillar = pillars.find(p => p.id === tab)
+  const calmHead = tab === 'today' && todaySub !== 'activity' && !triageOn && !welcome
+  const vheadTitle = calmHead ? greetingNow() : currentPillar ? currentPillar.label : (tab === 'setup' ? 'Setup' : 'Stoa')
+  const vheadSubs = currentPillar && Array.isArray(currentPillar.subs) ? currentPillar.subs : []
+  const vheadMeta = tab === 'today'
+    ? longDate(day.date)
+    : tab === 'pipeline'
+      ? [totals.open ? plural(totals.open, pb.terms.deal, pb.terms.deals) + ' open' : '', totals.open_value ? money(totals.open_value, pb.currency) : ''].filter(Boolean).join(' · ')
+      : tab === 'market'
+        ? (totals.mapped ? totals.mapped + ' mapped' : '')
+        : tab === 'cash' && state.cash && state.cash.strip
+          ? [state.cash.strip.collected_month.value ? money(state.cash.strip.collected_month.value, pb.currency) + ' collected' : '',
+            state.cash.strip.overdue.value ? money(state.cash.strip.overdue.value, pb.currency) + ' overdue' : ''].filter(Boolean).join(' · ')
+          : ''
   // A file dragged in from the computer lands on the desk, wherever on the page it is let go.
   const carrying = event => Boolean(event.dataTransfer) && [...event.dataTransfer.types].includes('Files')
-  return h('div', { className: 'stoa stoa-page', 'data-drop': dropping ? '1' : '0',
+  const content = [
+    dropping ? h('div', { key: 'drop', className: 'stoa-dropnote' }, 'Drop it on the desk: a CSV becomes a review to approve, anything else goes to Hermes with your next message') : null,
+    h('div', { key: 'wrap', className: 'stoa-wrap' },
+      !HOST_TOUR && state.tour ? h('div', { className: 'stoa-tour', role: 'status' },
+        h('span', null, h('b', null, state.tour.example === 'recruiting' ? 'Recruiting Sample Data' : 'B2B Sample Data'), ' · ' + state.tour.title + '. Your own desk is untouched.'),
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+          h(Btn, { kind: 'quiet', onClick: () => { setStack([]); tour('start', state.tour.example === 'recruiting' ? 'saas' : 'recruiting') } }, 'Switch tour'),
+          h(Btn, { onClick: () => { setStack([]); tour('leave') } }, 'Leave Tour'))) : null,
+      pipes.length > 1 ? h('div', { className: 'stoa-pipes', role: 'tablist', 'aria-label': 'Pipelines' }, pipes.map(item =>
+        h('button', { type: 'button', key: item.id, role: 'tab', 'aria-selected': item.id === state.pipeline, className: 'stoa-pipe', 'data-on': item.id === state.pipeline ? '1' : '0',
+          title: item.title + ': its own ' + 'records and its own playbook', onClick: () => showPipe(item.id) }, item.name, h('small', null, String(item.open))))) : null,
+      !paged && !(welcome && (tab === 'today' || tab === 'pipeline') && !waiting) ? h('header', { className: 'stoa-vhead' },
+        h('div', { className: 'stoa-vhead-left' },
+          !HOST_NAV ? h('button', { type: 'button', className: 'stoa-vhead-railbtn', title: railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-label': railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-pressed': railOpen, onClick: toggleRail }, h(RailGlyph, { name: 'sidebar', size: 15 })) : null,
+          h('h1', { className: 'stoa-vhead-title', 'data-calm': calmHead ? '1' : '0' }, vheadTitle),
+          vheadSubs.length > 1 ? h('div', { className: 'stoa-tabs stoa-vhead-seg', role: 'tablist', 'aria-label': vheadTitle + ' views' },
+            vheadSubs.map(sub => h('button', { type: 'button', key: sub.id, id: sub.idAttr || undefined, role: 'tab', 'aria-selected': activeSub === sub.id,
+              className: 'stoa-tab', 'data-on': activeSub === sub.id ? '1' : '0',
+              onClick: () => setTab(tab, sub.id) }, sub.label, sub.badge ? h('small', null, String(sub.badge)) : null))) : null,
+          vheadMeta ? h('span', { className: 'stoa-vhead-meta' }, vheadMeta) : null),
+        h('div', { className: 'stoa-vhead-right' },
+          waiting && tab !== 'today' && tab !== 'setup' ? h('button', { type: 'button', className: 'stoa-waiting',
+            title: waiting + ' waiting for your approval — see Today', onClick: () => setTab('today', 'briefing') },
+            h('b', null, String(waiting)), ' waiting', h('span', { className: 'stoa-sub' }, ' · Today ›')) : null,
+          tab === 'today' && todaySub !== 'activity' && !welcome
+            ? (triageOn
+                ? h(Btn, { onClick: () => $triage.set(false) }, 'Exit focus')
+                : qTriageCount > 0
+                  ? h('button', { type: 'button', className: 'stoa-focus-launch', title: 'Work through Today one item at a time (⌘E)', onClick: () => $triage.set(true) },
+                      h('span', null, 'Start focus'), h('kbd', null, '⌘E'))
+                  : null)
+            : null,
+          welcome || HOST_SEARCH ? null : h(Search, { go, terms: pb.terms }),
+          tab === 'pipeline' && !welcome ? h(Btn, { kind: 'primary', onClick: add }, '+  New ' + pb.terms.deal) : null)) : null,
+      (tab === 'today' || tab === 'pipeline') && welcome && !waiting ? h(Welcome, { skip, ink }) : null,
+      paged ? h('div', { ref: split }, sheet) : null,
+      !paged && tab === 'today' && (!welcome || waiting) ? (
+        todaySub === 'activity'
+          ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
+              h(ActivityLog, { state, openRecord }), side)
+          : triageOn
+            ? h('div', { ref: split },
+                h(TriageView, { state, inspectId, setOpenId: openRecord, openCall: startCall, onExit: () => $triage.set(false), setTab }))
+            : h('div', { className: 'stoa-split', ref: split, 'data-side': side || state.deals.length ? '1' : '0' },
+                state.deals.length || waiting || (day.to_bill || []).length ? h(Today, { state, openId: inspectId, setOpenId: openRecord, openClient, setTab, cashShown }) : nothing,
+                side || (state.deals.length ? h(Ahead, { state, setOpenId: openRecord }) : null))
+      ) : null,
+      !paged && tab === 'pipeline' && (!welcome || waiting) ? (
+        view === 'table'
+          ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
+              h(Database, { state, openRecord, openGroup: inspectGroup, openCompany: inspectCompany, openPerson: inspectPerson, openMap: id => { setMarketId(id); setTab('market', 'maps') } }), side)
+          : view === 'clients' && !pb.group_is_company
+            ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' }, h(Clients, { state, openClient: inspectClient }), side)
+            : h('div', null,
+                h(PipelinesHead, { state, showPipe, openGroup, hideFigures: view === 'board' && state.deals.length > 0, filter: { store: $filter, use: useValue, set: setFilter } }),
+                state.deals.length && view === 'board' ? h(PipelineRibbon, { state, openVelocity: () => setTab('pipeline', 'velocity') }) : null,
+                state.deals.length && view === 'velocity' ? h(Funnel, { state }) : null,
+                state.deals.length || groups.length ? h('div', { className: 'stoa-viewrow' },
+                  h('div', { className: 'stoa-grow', style: { maxWidth: 760 } }, h(Filters, { state }))) : null,
+                h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
+                  view === 'groups' && (state.deals.length || groups.length) ? h(Groups, { state, current: '', openGroup: inspectGroup })
+                    : !state.deals.length ? nothing : view === 'companies' ? h(Companies, { state, current: '', openCompany: inspectCompany })
+                      : view === 'velocity' ? h(VelocityView, { state, openRecord })
+                        : h(Board, { state, openId: inspectId, setOpenId: openRecord }), side))
+      ) : null,
+      !paged && tab === 'cash' ? h('div', { className: 'stoa-split', ref: split, 'data-side': '0' },
+        h(Cash, { state, openId: inspectId, setOpenId: openRecord, openClient: inspectClient })) : null,
+      tab === 'market' && !paged ? h(GtmTab, { state, openRecord, showPipe }, market
+        ? h(MarketMap, { market, markets: state.markets, onMarket: setMarketId, shape: state.playbook.shape,
+          // a company added as a lead may be in the lead pipeline, not this one: show that one, then open it
+          openRecord: (id, pipe) => { if (pipe && pipe !== state.pipeline && (state.pipelines || []).some(one => one.id === pipe)) showPipe(pipe); openRecord(id) } })
+        : h('div', { style: { maxWidth: 720 } }, h(NewMap, { first: true, shape: state.playbook.shape }))) : null,
+      !paged && tab === 'reports' ? h(Reports, { state, openRecord }) : null,
+    tab === 'setup' ? h(Setup, { state, go: what => { if (what === 'add') add() } }) : null),
+    activeInspect ? h('div', { key: 'insp-scrim', className: 'stoa-insp-scrim', onClick: closeInspect }) : null,
+    activeInspect ? h('aside', { key: 'insp', className: 'stoa-insp', 'data-call': Boolean(inspectId && callModeId === inspectId) ? '1' : '0', role: 'complementary', 'aria-label': 'Record inspector' },
+      h('div', { className: 'stoa-insp-bar' },
+        h('div', { className: 'stoa-insp-nav' },
+          h('button', { type: 'button', className: 'stoa-insp-btn', title: 'Close inspector (Esc)', 'aria-label': 'Close inspector', onClick: closeInspect }, h(Icon, { name: 'x', size: 13 })),
+          stepTargets.length > 1 ? h('button', { type: 'button', className: 'stoa-insp-btn', disabled: inspIdx <= 0, title: 'Previous (K or ↑)', 'aria-label': 'Previous item', onClick: () => stepInspector(-1) }, '↑') : null,
+          stepTargets.length > 1 ? h('button', { type: 'button', className: 'stoa-insp-btn', disabled: inspIdx >= 0 && inspIdx >= stepTargets.length - 1, title: 'Next (J or ↓)', 'aria-label': 'Next item', onClick: () => stepInspector(1) }, '↓') : null,
+          inspIdx >= 0 ? h('span', { className: 'stoa-insp-pos' }, (inspIdx + 1) + ' of ' + stepTargets.length) : null),
+        h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
+          inspectedDeal ? h('button', {
+            type: 'button',
+            className: 'stoa-insp-btn',
+            'data-on': callModeId === inspectId ? '1' : '0',
+            'aria-pressed': callModeId === inspectId,
+            title: 'Pre-call brief & live call notes (⇧⌘C)',
+            onClick: () => $callMode.set(callModeId === inspectId ? '' : inspectId)
+          },
+            (callModeId === inspectId || Boolean(($callDrafts.get(inspectId) || {}).notes && String($callDrafts.get(inspectId).notes).trim()))
+              ? h('i', { className: 'stoa-call-dot', 'data-paused': callModeId === inspectId ? '0' : '1', 'aria-hidden': true })
+              : null,
+            h('span', null, callModeId === inspectId ? 'In Call' : (Boolean(($callDrafts.get(inspectId) || {}).notes && String($callDrafts.get(inspectId).notes).trim()) ? 'Resume Call' : 'Call Mode'))) : null,
+          inspectedDeal
+            ? h(PinBtn, { state, kind: 'record', id: inspectedDeal.id, name: inspectedDeal.name, sub: inspectedDeal.company || inspectedDeal.group || cap(pb.terms.deal) })
+            : activeInspect.kind === 'group'
+              ? h(PinBtn, { state, kind: 'group', id: activeInspect.id, name: activeInspect.id, sub: cap(pb.terms.group) })
+              : activeInspect.kind === 'company'
+                ? h(PinBtn, { state, kind: 'company', id: activeInspect.id, name: activeInspect.id, sub: 'Company' })
+                : activeInspect.kind === 'client'
+                  ? h(PinBtn, { state, kind: 'client', id: activeInspect.id, name: activeInspect.id, sub: 'Client' })
+                  : inspectedPerson
+                    ? h(PinBtn, { state, kind: 'person', id: inspectedPerson.key, name: inspectedPerson.name, sub: inspectedPerson.company || inspectedPerson.title || 'Person' })
+                    : null,
+          activeInspect.kind !== 'person' || (inspectedPerson && ((inspectedPerson.records && inspectedPerson.records.length) || inspectedPerson.company))
+            ? h('button', { type: 'button', className: 'stoa-insp-btn', title: 'Open full-page dossier (⌘Enter)', onClick: expandInspector },
+                h('span', null, '⤢ Full page'), h('kbd', null, '⌘↵'))
+            : null)),
+      h('div', { className: 'stoa-insp-body', ref: inspBodyRef },
+        activeInspect.kind === 'record'
+          ? h(RecordPage, { key: 'ir:' + activeInspect.id, id: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openGroup: inspectGroup, openCompany: inspectCompany, openClient: inspectClient, drawer: true })
+          : activeInspect.kind === 'group'
+            ? h(GroupPage, { key: 'ig:' + activeInspect.id, name: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openClient: inspectClient, onRenamed: nextName => setInspect({ kind: 'group', id: nextName }), drawer: true })
+            : activeInspect.kind === 'company'
+              ? h(CompanyPage, { key: 'ic:' + activeInspect.id, name: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openGroup: inspectGroup, drawer: true })
+              : activeInspect.kind === 'client'
+                ? h(ClientPage, { key: 'icl:' + activeInspect.id, name: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openGroup: inspectGroup, drawer: true })
+                : h(PersonInspector, { key: 'ip:' + activeInspect.id, personKey: activeInspect.id, state, dbData, openRecord, openAccount: inspectAccountByName, startCall }))) : null,
+    h(CreateModal, { key: 'cmodal', state, openRecord, openGroup }),
+    h(Dock, { key: 'dock', state }),
+    h(SetupFlow, { key: 'flow' })
+  ]
+  const standaloneRail = !HOST_NAV ? h('aside', { key: 'rail', className: 'stoa-rail', 'data-open': railOpen ? '1' : '0', 'aria-label': 'Workspace navigation' },
+    h('div', { className: 'stoa-rail-head', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+      h('div', { style: { minWidth: 0 } },
+        h('b', null, deskTitle),
+        headline ? h('span', null, headline) : null),
+      h('button', { type: 'button', className: 'stoa-vhead-railbtn', title: 'Create new…', 'aria-label': 'Create new', onClick: () => openCreateModal('deal') }, '+')),
+    h('nav', { className: 'stoa-rail-nav', 'aria-label': 'CRM workspace' },
+      pillars.map(pillar => {
+        const on = tab === pillar.id
+        return h('div', { key: pillar.id },
+          h('button', { type: 'button', className: 'stoa-rail-item', 'data-on': on ? '1' : '0', 'aria-current': on ? 'page' : undefined,
+            onClick: () => setTab(pillar.id) },
+          h(RailGlyph, { name: pillar.id, size: 15 }),
+          h('span', null, pillar.label),
+          pillar.badge ? h('small', null, String(pillar.badge)) : null),
+          on && pillar.subs && pillar.subs.length > 1 ? h('div', { className: 'stoa-rail-subs' }, pillar.subs.map(sub =>
+            h('button', { type: 'button', key: sub.id, className: 'stoa-rail-sub', 'data-on': activeSub === sub.id ? '1' : '0',
+              onClick: () => setTab(pillar.id, sub.id) },
+            h('span', null, sub.label),
+            sub.badge ? h('small', null, String(sub.badge)) : null))) : null)
+      }),
+      directory.length ? h('div', { className: 'stoa-rail-sec' },
+        h('div', { className: 'stoa-rail-lbl' }, 'Directory'),
+        directory.map(dir => h('button', { type: 'button', key: dir.id, className: 'stoa-rail-item', 'data-on': dir.active ? '1' : '0', onClick: () => goDirectory(dir.id) },
+          h('span', null, dir.label),
+          dir.count ? h('small', null, String(dir.count)) : null))) : null,
+      shownViews.length ? h('div', { className: 'stoa-rail-sec' },
+        h('div', { className: 'stoa-rail-lbl' }, 'Views'),
+        shownViews.map(v => h('button', { type: 'button', key: v.id, className: 'stoa-rail-item', 'data-on': v.active ? '1' : '0', onClick: () => navGoRef.current.openView(v) },
+          h('span', null, v.name)))) : null,
+      shownPins.length ? h('div', { className: 'stoa-rail-sec' },
+        h('div', { className: 'stoa-rail-lbl' }, 'Pinned'),
+        shownPins.map(item => h('button', { type: 'button', key: item.key, className: 'stoa-rail-item', onClick: () => navGoRef.current.openSaved(item) },
+          h('span', null, '★  ' + item.name)))) : null,
+      shownRecents.length ? h('div', { className: 'stoa-rail-sec' },
+        h('div', { className: 'stoa-rail-lbl' }, 'Recent'),
+        shownRecents.map(item => h('button', { type: 'button', key: item.key, className: 'stoa-rail-item', onClick: () => navGoRef.current.openSaved(item) },
+          h('span', null, item.name)))) : null),
+    h('div', { className: 'stoa-rail-foot' },
+      h('button', { type: 'button', className: 'stoa-rail-item', 'data-on': tab === 'setup' ? '1' : '0', onClick: () => setTab('setup') },
+        h(RailGlyph, { name: 'sliders', size: 14 }), h('span', null, 'Setup')))) : null
+  return h('div', { className: 'stoa stoa-page', 'data-drop': dropping ? '1' : '0', 'data-shell': HOST_NAV ? '0' : '1',
     onDragOver: event => { if (carrying(event)) { event.preventDefault(); if (!dropping) setDropping(true) } },
     onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropping(false) },
     onDrop: async event => { if (!carrying(event)) return; event.preventDefault(); setDropping(false); for (const one of [...event.dataTransfer.files]) await takeFile(one) } },
   h(Style),
-  dropping ? h('div', { className: 'stoa-dropnote' }, 'Drop it on the desk: a CSV becomes a review to approve, anything else goes to Hermes with your next message') : null,
-  h('div', { className: 'stoa-wrap' },
-    state.tour ? h('div', { className: 'stoa-tour', role: 'status' },
-      h('span', null, h('b', null, 'Sample data'), ' · ' + state.tour.title + '. Everyone on it is made up, and your own desk is untouched.'),
-      h(Btn, { onClick: () => { setStack([]); tour('leave') } }, 'Leave the tour')) : null,
-    pipes.length > 1 ? h('div', { className: 'stoa-pipes', role: 'tablist', 'aria-label': 'Pipelines' }, pipes.map(item =>
-      h('button', { type: 'button', key: item.id, role: 'tab', 'aria-selected': item.id === state.pipeline, className: 'stoa-pipe', 'data-on': item.id === state.pipeline ? '1' : '0',
-        title: item.title + ': its own ' + 'records and its own playbook', onClick: () => showPipe(item.id) }, item.name, h('small', null, String(item.open))))) : null,
-    h('div', { className: 'stoa-head', 'data-sign': welcome || !signed ? '' : sign.place === 'beside' ? 'beside' : 'art' },
-      welcome ? null : h('div', { className: 'stoa-headart' },
-        signed && sign.place !== 'beside' ? h(NameArt, { text: signed, side: 'right', ink }) : h(Art, { name: 'head', ink })),
-      h('div', { className: 'stoa-headmain' },
-        // Beside the stoa the name is always here. In place of the stoa it is here only when the page is too narrow for it there.
-        signed && !welcome ? h('div', { className: 'stoa-headname', 'data-narrow': sign.place === 'beside' ? '0' : '1' }, h(NameArt, { text: signed, side: 'left', ink })) : null,
-        h('div', { className: 'stoa-eyebrow' }, welcome ? 'Stoa' : 'Stoa · ' + pb.title),
-        h('div', { className: 'stoa-figure' }, h(DotFigure, { text: money(totals.open_value, pb.currency) || String(totals.open) }), h('small', null, totals.open_value ? 'in play' : pb.terms.deals + ' open'))),
-      h('div', { className: 'stoa-headstats' }, stats.map(item => h('button', { type: 'button', key: item[0], className: 'stoa-stat', title: item[2], 'data-press': item[3] ? '1' : '0',
-        onClick: item[3] ? () => setTab(item[3]) : undefined }, h('span', { className: 'stoa-eyebrow' }, item[0]), h('b', null, String(item[1])))))),
-    h('div', { className: 'stoa-rule' }),
-    h('div', { className: 'stoa-tabsrow' },
-      h('div', { className: 'stoa-tabs', role: 'tablist' }, [['today', 'Today', day.needs], ['market', 'GTM', totals.mapped], ['pipeline', 'Pipeline', totals.open], ['reports', 'Dashboard', 0], ['database', 'Data', 0], ['activity', 'Log', 0]]
-        .concat(cashShown ? [['cash', 'Production', state.cash ? state.cash.strip.overdue.count + (state.cash.strip.to_bill || { count: 0 }).count : 0]] : [])
-        .concat([['setup', 'Setup', 0]]).map(item =>
-        h('button', { type: 'button', key: item[0], role: 'tab', 'aria-selected': tab === item[0], className: 'stoa-tab', 'data-on': tab === item[0] ? '1' : '0',
-          onClick: () => setTab(item[0]) }, item[1], item[2] ? h('small', null, String(item[2])) : null))),
-      (tab === 'today' || tab === 'pipeline') && !welcome ? h(Btn, { onClick: add }, '+  New ' + pb.terms.deal) : null),
-    waiting && tab !== 'today' && tab !== 'setup' ? h('button', { type: 'button', className: 'stoa-waiting', onClick: () => setTab('today') },
-      h('b', null, String(waiting)), ' waiting for your approval', h('span', { className: 'stoa-sub' }, '  ·  see Today  ›')) : null,
-    (tab === 'today' || tab === 'pipeline') && welcome && !waiting ? h(Welcome, { skip, ink }) : null,
-    paged ? h('div', { ref: split }, sheet) : null,
-    !paged && tab === 'today' && (!welcome || waiting) ? h('div', { className: 'stoa-split', ref: split, 'data-side': side || state.deals.length ? '1' : '0' },
-      state.deals.length || waiting || (day.to_bill || []).length ? h(Today, { state, openId: '', setOpenId: openRecord, openClient }) : nothing,
-      side || (state.deals.length ? h(Ahead, { state, setOpenId: openRecord }) : null)) : null,
-    !paged && tab === 'pipeline' && (!welcome || waiting) ? h('div', null,
-      h(PipelinesHead, { state, showPipe, openGroup, filter: { store: $filter, use: useValue, set: setFilter } }),
-      null,          // each pipeline its own: a form left open does not follow the page to another
-      state.deals.length && view === 'board' ? h(Funnel, { state }) : null,
-      state.deals.length || groups.length ? h('div', { className: 'stoa-viewrow' },
-        h('div', { className: 'stoa-grow', style: { maxWidth: 760 } }, h(Filters, { state })),
-        h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'group', 'aria-label': 'How the pipeline is shown' },
-          [['board', 'Board']].concat(pb.group_is_company ? [] : [['clients', 'Clients']]).concat([['groups', cap(pb.terms.groups || 'groups')]])
-            .concat(pb.group_is_company ? [] : [['companies', 'Companies']]).map(item => h('button', { type: 'button', key: item[0], className: 'stoa-tab', style: { height: 26, padding: '0 11px', fontSize: 12 },
-            'data-on': view === item[0] ? '1' : '0', 'aria-pressed': view === item[0], onClick: () => $view.set(item[0]) }, item[1])))) : null,
-      h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
-        view === 'clients' && !pb.group_is_company ? h(Clients, { state, openClient })
-          : view === 'groups' && (state.deals.length || groups.length) ? h(Groups, { state, current: '', openGroup })
-          : !state.deals.length ? nothing : view === 'companies' ? h(Companies, { state, current: '', openCompany })
-            : h(Board, { state, openId: '', setOpenId: openRecord }), side)) : null,
-    !paged && tab === 'database' ? h(Database, { state, openRecord, openGroup, openCompany, openMap: id => { setMarketId(id); setTab('market') } }) : null,
-    !paged && tab === 'cash' ? h('div', { className: 'stoa-split', ref: split, 'data-side': '0' },
-      h(Cash, { state, openId: '', setOpenId: openRecord, openClient })) : null,
-    tab === 'market' && !paged ? h(GtmTab, { state, openRecord, showPipe }, market
-      ? h(MarketMap, { market, markets: state.markets, onMarket: setMarketId, shape: state.playbook.shape,
-        // a company added as a lead may be in the lead pipeline, not this one: show that one, then open it
-        openRecord: (id, pipe) => { if (pipe && pipe !== state.pipeline && (state.pipelines || []).some(one => one.id === pipe)) showPipe(pipe); openRecord(id) } })
-      : h('div', { style: { maxWidth: 720 } }, h(NewMap, { first: true, shape: state.playbook.shape }))) : null,
-    !paged && tab === 'reports' ? h(Reports, { state, openRecord }) : null,
-    !paged && tab === 'activity' ? h('div', { style: { maxWidth: 800 } }, state.activity.length ? state.activity.map(entry => h('div', { key: entry.id, className: 'stoa-row', style: { cursor: 'default', alignItems: 'center' } },
-      h('i', { className: 'stoa-dot', style: { marginTop: 0 }, 'data-tone': entry.kind === 'stage' && !entry.undone ? 'good' : '' }),
-      h('span', { className: 'stoa-grow', style: entry.undone ? { opacity: 0.55 } : undefined },
-        state.deals.some(item => item.id === entry.deal)
-          ? h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => openRecord(entry.deal) }, entry.name)
-          : h('span', { className: 'stoa-name' }, entry.name), h('span', { style: entry.undone ? { textDecoration: 'line-through' } : undefined }, '  ' + entry.text),
-        h('span', { className: 'stoa-sub', style: { display: 'block' } }, ago(entry.at) + ' · ' + (entry.undone ? 'taken back' : entry.kind) + (entry.by ? ' · ' + entry.by : ''))),
-      entry.can_undo ? h(Btn, { kind: 'quiet', title: 'This is the last change on ' + entry.name + ': put it back as it was', onClick: () => undo(entry.deal, entry.op) },
-        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(Icon, { name: 'back', size: 13 }), 'Undo')) : null,
-      entry.can_restore ? h(Btn, { kind: 'quiet', title: entry.name + ' was taken off the desk, not destroyed', onClick: () => putBack(entry.deal) }, 'Put back') : null))
-      : h('p', { className: 'stoa-sub' }, 'Everything that happens on the desk is logged here: who did it, when, and what changed.')) : null,
-    tab === 'setup' ? h(Setup, { state, go: what => { if (what === 'add') add() } }) : null),
-  h(Dock, { state }),
-  h(SetupFlow))
+  HOST_NAV ? content : [standaloneRail, h('div', { key: 'main', className: 'stoa-shell-main' }, content)])
 }
 
 // -- drawn inside a reply: ::stoa-card{id="…"} and ::stoa-map{market="…"} ------------------------
@@ -9126,6 +15018,9 @@ export default {
         .then(answer => seenAnswer(path, pipe, answer))        // how the pipeline is paid for is noted, and a contract pipeline's fees are left out
     }
     try { $folds.set({ ...(storage.get('folds', {}) || {}) }) } catch { /* no storage: every group starts closed */ }
+    try { const savedPins = storage.get('pins', []); if (Array.isArray(savedPins)) $pins.set(savedPins) } catch {}
+    try { const savedRecents = storage.get('recents', []); if (Array.isArray(savedRecents)) $recents.set(savedRecents) } catch {}
+    try { const savedBoardViews = storage.get('savedViews', []); if (Array.isArray(savedBoardViews)) $savedViews.set(savedBoardViews) } catch {}
     try { const view = storage.get('gtm.view', ''); if (['maps', 'motions', 'assets'].includes(view)) $gtmView.set(view) } catch { /* no storage: the GTM tab opens on Maps */ }
     for (const lane of Object.keys(LANES)) {
       const was = (ctx.storage.get(LANES[lane].key, {}) || {}).model
@@ -9185,7 +15080,9 @@ export default {
       { id: 'intake', area: 'transcript.directives', data: { name: 'stoa-intake', render: props => h(ReviewInChat, props) } },
       { id: 'today', area: 'transcript.directives', data: { name: 'stoa-today', render: props => h(TodayInChat, props) } },
       { id: 'report', area: 'transcript.directives', data: { name: 'stoa-report', render: props => h(ReportInChat, props) } },
-      { id: 'open', area: 'palette', data: { id: 'stoa.open', label: 'Stoa: open the desk', keywords: ['pipeline', 'gtm', 'market map'], run: () => host.navigate('/stoa') } }
+      { id: 'open', area: 'palette', data: { id: 'stoa.open', label: 'Stoa: open the desk', keywords: ['pipeline', 'gtm', 'market map'], run: () => host.navigate('/stoa') } },
+      { id: 'find', area: 'palette', data: { id: 'stoa.search', label: 'Stoa: search the desk', keywords: ['find', 'search', 'record', 'contact', 'company', 'note'],
+        run: () => { host.navigate('/stoa'); ctx.setTimeout(openSearch, 80) } } }
     ])
   }
 }

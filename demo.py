@@ -406,12 +406,21 @@ RECRUITING_PROPOSALS = [
 ]
 SAAS_PROPOSALS = [
     ("Miles Brandt", {"stage": "won"}, "The signed order form came back.", "email", "Miles Brandt",
-     "Signed copy attached. Looking forward to getting started next month."),
+     "Signed copy attached. Looking forward to getting started next month.",
+     {"bullets": ["Signed order form returned via email yesterday.",
+                  "Kickoff targeted for next month; legal and procurement clear."],
+      "draft": "Hi Miles, thanks for sending over the signed order form. I have marked the deal as Won and will send kickoff calendar invites for next week."}),
     ("Jonas Weber", {"next_step": "Send the two-year pricing option", "next_due": 3}, "He asked for a second option before deciding.",
-     "email", "Jonas Weber", "Can you send a two-year option as well? Finance wants to see both side by side."),
+     "email", "Jonas Weber", "Can you send a two-year option as well? Finance wants to see both side by side.",
+     {"bullets": ["Finance requested a side-by-side two-year pricing comparison.",
+                  "Follow-up due in 3 days before their internal budget review."],
+      "draft": "Hi Jonas, here is the two-year pricing option alongside the annual plan so Finance can compare both side by side. Happy to walk through it on a quick call."}),
     ("Imani Clarke", {"person": {"name": "Ravi Menon", "title": "Head of Engineering", "role": "technical evaluator"}},
      "She copied him in to run the evaluation, and he is not on the record yet.", "email", "Imani Clarke",
-     "Adding Ravi, who will run the technical evaluation on our side."),
+     "Adding Ravi, who will run the technical evaluation on our side.",
+     {"bullets": ["Ravi Menon (Head of Engineering) copied onto the thread as technical evaluator.",
+                  "Technical evaluation starts this week ahead of commercial sign-off."],
+      "draft": "Hi Imani and Ravi, great to meet you, Ravi. Sharing our sandbox setup guide and technical overview ahead of the evaluation."}),
 ]
 PROPOSAL_SOURCE = "Activity sweep (sample)"
 
@@ -520,10 +529,16 @@ def _load_around(desk, example: dict, playbook) -> None:
         store.grp_put(group, actor="demo", client=group.split(" · ")[-1], fields=facts or None)
     yesterday = (dt.date.today() - dt.timedelta(days=1)).strftime("%b %d").replace(" 0", " ")
     rows = []
-    for record, change, why, kind, who, words in example.get("proposals") or []:
+    for item in example.get("proposals") or []:
+        record, change, why, kind, who, words = item[:6]
+        extra = item[6] if len(item) > 6 and isinstance(item[6], dict) else {}
         if record not in by_name:
             continue
         row = dict(change, record=by_name[record]["id"], why=why, evidence=[{"kind": kind, "at": yesterday, "who": who, "text": words}])
+        if extra.get("bullets"):
+            row["bullets"] = list(extra["bullets"])
+        if extra.get("draft"):
+            row["draft"] = extra["draft"]
         if row.get("stage") == "won":
             row["stage"] = playbook.won["id"]
         if isinstance(row.get("next_due"), int):

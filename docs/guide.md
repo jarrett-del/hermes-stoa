@@ -65,6 +65,16 @@ what is in play, in figures. Under it, the tabs: **Today**, **GTM**, **Pipeline*
 **Dashboard**, **Data**, **Log**, **Production** and **Setup**. At the foot of every tab, a box
 to [talk to the desk](#talking-to-the-desk).
 
+**Search.** Beside the tabs is one search box for the whole desk. Press **/** anywhere on the
+page, or choose *Stoa: search the desk* from Hermes's own palette, and type a name, a company, an
+email or a few words from a note. It looks through every pipeline at once: the records, the other
+people on them, the searches or accounts, the companies and clients, the market maps and everyone
+on them, the motions, the assets, this pipeline's reports, and what was written on a record. The
+words can come in any order, and capitals and accents do not matter. Each result says what it is,
+and why it is there when that is not its name. Arrow keys move, Return opens it where it lives: a
+record on its own page (in its own pipeline), a company on its map with it picked out, a motion,
+a report. No model is asked, so it answers as you type.
+
 Every colour comes from the app's own theme, so the page looks like part of Hermes in whatever
 theme you run. Any text on it (a name, an email, a note, a next step) can be selected and copied.
 

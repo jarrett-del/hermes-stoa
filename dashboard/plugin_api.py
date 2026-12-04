@@ -238,6 +238,7 @@ def state() -> dict:
     markets = []
     for market in d.markets.list_markets():
         summary = d.markets.summary(market["id"], text=False)
+        raw_market = d.markets._market(market["id"]) or {}
         markets.append({
             "id": market["id"], "name": market["name"], "brief": market["brief"],
             "updated": (summary["market"].get("updated_at") or "")[:10],
@@ -246,6 +247,7 @@ def state() -> dict:
             "rows": summary.get("rows", ""), "search": summary.get("search", ""),      # on a recruiting pipeline: what the rows are, and the search a candidate map feeds
             "segments": [{"name": seg["segment"], "description": seg["description"], "count": seg["count"], "share": seg["share"],
                           "avg_fit": seg["avg_fit"], "companies": seg["companies"]} for seg in summary["segments"]],
+            "defined_segments": raw_market.get("segments") or [],
             "rates": summary["requirements"], "holds": summary["holds"], "holds_of": summary["holds_of"],
             "regions": summary["regions"], "sizes": summary["sizes"], "bridges": summary["bridges"],
             "first_calls": summary["first_calls"],
@@ -313,6 +315,12 @@ def state() -> dict:
         "integrations": {"enrich": d.can_enrich(playbook), "slack": bool(d.slack is not None and d.slack.available)},
         "stamp": (activity[0]["id"] if activity else 0),
     }
+
+
+@router.get("/search")
+def search(q: str = "", limit: int = 24) -> dict:
+    """The page's search box: everything on the desk that answers ``q``, in every pipeline, best first (search.py)."""
+    return desk().search.run(q, limit)
 
 
 @router.get("/deal/{deal_id}")
@@ -708,11 +716,65 @@ def database_view(body: dict = Body(...)) -> dict:
     return d.database.save_view(body)
 
 
+def _reports_rhythm(d, days: int = 14) -> list:
+    """14-day stacked activity rhythm buckets from the desk's store (calls, emails/notes, moves/approvals)."""
+    from datetime import date, datetime, timedelta, timezone
+    now = date.today()
+    start = now - timedelta(days=days - 1)
+    buckets = {}
+    ordered = []
+    for offset in range(days):
+        day = start + timedelta(days=offset)
+        key = day.isoformat()
+        bucket = {"day": key, "short": str(day.day), "label": day.strftime("%b ") + str(day.day),
+                  "calls": 0, "emails": 0, "approvals": 0, "total": 0}
+        buckets[key] = bucket
+        ordered.append(bucket)
+    try:
+        rows = d.store.activities(limit=500, since=(start - timedelta(days=1)).isoformat())
+    except Exception:
+        rows = []
+    for row in rows:
+        if row.get("undone"):
+            continue
+        kind = str(row.get("kind") or "").lower()
+        if kind == "undo":
+            continue
+        raw_at = row.get("at")
+        day_key = ""
+        if isinstance(raw_at, str) and raw_at:
+            try:
+                when = datetime.strptime(raw_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                day_key = when.astimezone().date().isoformat()
+            except ValueError:
+                try:
+                    when = datetime.fromisoformat(raw_at[:-1] + "+00:00" if raw_at.endswith("Z") else raw_at)
+                    day_key = (when.astimezone() if when.tzinfo else when).date().isoformat()
+                except ValueError:
+                    day_key = raw_at[:10]
+        bucket = buckets.get(day_key)
+        if bucket is None:
+            continue
+        if kind in ("call", "meeting"):
+            bucket["calls"] += 1
+        elif kind in ("email", "note"):
+            bucket["emails"] += 1
+        elif kind in ("stage", "created", "invoice", "restored", "updated"):
+            bucket["approvals"] += 1
+        else:
+            bucket["approvals"] += 1
+        bucket["total"] += 1
+    return ordered
+
+
 @router.get("/reports")
 def reports(period: str = "", compare: int = 1) -> dict:
     """The Dashboard tab: the reports on the dashboard, worked out, and the list of every report this pipeline has.
     Counted by the plugin from its own database; no model and no outside service is asked anything."""
-    return desk().reports.dashboard(period, bool(compare))
+    d = desk()
+    out = dict(d.reports.dashboard(period, bool(compare)))
+    out["rhythm"] = _reports_rhythm(d)
+    return out
 
 
 @router.get("/reports/page")
@@ -1092,6 +1154,24 @@ def market_rename(market_id: str, body: dict = Body(...)) -> dict:
     """Call a map something else."""
     d = desk()
     result = d.markets.rename(market_id, body.get("name"))
+    d.announce()
+    return result
+
+
+@router.post("/market/{market_id}/edit")
+def market_edit(market_id: str, body: dict = Body(default=None)) -> dict:
+    """Edit a map's segments, reading, implications, or requirements."""
+    d = desk()
+    result = d.markets.edit_market(market_id, body if isinstance(body, dict) else {})
+    d.announce()
+    return result
+
+
+@router.post("/target/{target_id}/edit")
+def target_edit(target_id: str, body: dict = Body(default=None)) -> dict:
+    """Edit a company or candidate on a map and rescore automatically."""
+    d = desk()
+    result = d.markets.edit_target(target_id, body if isinstance(body, dict) else {})
     d.announce()
     return result
 

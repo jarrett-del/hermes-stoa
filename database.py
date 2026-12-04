@@ -112,7 +112,7 @@ class Database:
                 row = person_row("r:" + deal["id"], {"name": deal["name"], "title": deal["fields"].get("title"), "email": deal["email"],
                                                       "phone": deal.get("phone"), "linkedin": deal["linkedin"], "created_at": deal["created_at"]},
                                  "Person" if as_deal else playbook.terms["deal"].capitalize(), {"record": deal["id"]})
-                on_record(row, deal, "", True)
+                on_record(row, deal, str(deal["fields"].get("role") or ""), True)
             for person in on.get(deal["id"], []):
                 row = person_row("c:%s" % person["id"], person, "Person", {"deal": deal["id"], "person": str(person["id"])})
                 # On a deal, its people are at its company. On a candidate's record a hiring manager is not at the

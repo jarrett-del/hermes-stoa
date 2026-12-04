@@ -27,6 +27,7 @@ from .files import Handed
 from .intake import Intake
 from .market import Markets
 from .reports import Reports
+from .search import Search
 from .usage import Meter
 from .playbook import DEFAULT, MOST_STAGES, SHAPES, Library, Playbook, PlaybookError
 
@@ -202,6 +203,7 @@ class Desk:
         self.markets = Markets(self)
         self.intake = Intake(self)
         self.reports = Reports(self)
+        self.search = Search(self)            # one search over everything the desk keeps, for the page's search box
         self.database = Database(self)        # accounts, deals and people as rows, and the views kept of them
         self.handed = Handed(self)            # the files the talk box handed to Hermes, and removing them
         self._gtm_parts: dict = {}            # motions, assets, the go-to-market reading and hand-overs, made when first used

@@ -982,6 +982,64 @@ class MarketTests(unittest.TestCase):
         self.assertEqual([(c["company"], c["why"]) for c in shown["first_calls"]], [("H1", "Knows us")])
         self.assertEqual((shown["market"]["reading"], shown["market"]["implications"]), ("Thin market.", ["Go wide"]))
 
+    def test_edit_market_and_edit_target_rescore(self):
+        self.desk.markets.define({
+            "name": "Fintech Compliance",
+            "brief": "Compliance teams in US fintech.",
+            "segments": [{"name": "Neobanks", "description": "Consumer wallets"}],
+            "requirements": ["Own compliance team", "Sponsor bank", "Real-time onboarding"],
+        })
+        self.desk.markets.add({
+            "market": "Fintech Compliance",
+            "companies": [
+                {"company": "Meridian Pay", "segment": "Neobanks", "size": "120 people", "uses": "Spreadsheets",
+                 "requirements": {"Own compliance team": "3 analysts", "Sponsor bank": "Column", "Real-time onboarding": ""}},
+                {"company": "Pinned Labs", "segment": "Neobanks", "fit": 5,
+                 "requirements": {"Own compliance team": "Yes", "Sponsor bank": "", "Real-time onboarding": ""}},
+            ],
+        })
+        res = self.desk.markets.edit_market("Fintech Compliance", {
+            "segments": [{"from": "Neobanks", "name": "Neobanks & Wallets", "description": "Revised"}, {"name": "Crypto Ramps", "description": "On-ramps"}],
+            "implications": ["Lead with onboarding latency", "Sponsor-bank switches create urgency"],
+            "reading": "Strong greenfield fit across mid-market neobanks.",
+            "requirements": [
+                {"from": "Own compliance team", "label": "Dedicated risk & compliance"},
+                {"label": "Sponsor bank"},
+            ],
+        })
+        self.assertTrue(res["ok"])
+        shown = self.desk.markets.show({"market": "Fintech Compliance"})
+        self.assertEqual([s["segment"] for s in shown["segments"]], ["Neobanks & Wallets"])
+        self.assertEqual(shown["market"]["requirements"], ["Dedicated risk & compliance", "Sponsor bank"])
+        self.assertEqual(shown["market"]["implications"], ["Lead with onboarding latency", "Sponsor-bank switches create urgency"])
+        self.assertIn("mid-market neobanks", shown["market"]["reading"])
+        cos = {c["company"]: c for c in shown["segments"][0]["companies"]}
+        # Renamed requirement kept its verified evidence so auto-fit rescored to 5/5 (2 of 2) while Pinned Labs stayed pinned
+        self.assertEqual(cos["Meridian Pay"]["fit"], 5)
+        self.assertFalse(cos["Meridian Pay"].get("fit_set", False))
+        self.assertEqual(cos["Pinned Labs"]["fit"], 5)
+        self.assertTrue(cos["Pinned Labs"].get("fit_set", False))
+        # Editing target facts, toggling one requirement off + updating uses/buyer/signal auto-rescores to 3/5 (1 of 2 -> int(2.5 + 0.5)=3)
+        tid = cos["Meridian Pay"]["id"]
+        edited = self.desk.markets.edit_target(tid, {
+            "company": "Meridian Financial",
+            "segment": "Crypto Ramps",
+            "size": "180 people",
+            "uses": "Chainalysis & Spreadsheets",
+            "signal": "Series B closed",
+            "signal_date": "2026-11-15",
+            "buyer": {"name": "Nora Cho", "title": "Head of Risk"},
+            "requirements": {"Sponsor bank": ""},
+        })
+        self.assertEqual((edited["ok"], edited["company"], edited["fit"], edited["fit_set"]), (True, "Meridian Financial", 3, False))
+        # Resetting Pinned Labs to auto rescores it from 5 down to 3 (1 of 2 requirements shown)
+        unpinned = self.desk.markets.edit_target(cos["Pinned Labs"]["id"], {"fit_mode": "auto"})
+        self.assertEqual((unpinned["fit"], unpinned["fit_set"]), (3, False))
+        after = {c["company"]: c for seg in self.desk.markets.show({"market": "Fintech Compliance"})["segments"] for c in seg["companies"]}
+        self.assertEqual(after["Meridian Financial"]["uses"], "Chainalysis & Spreadsheets")
+        self.assertEqual(after["Meridian Financial"]["signal_date"], "2026-11-15")
+        self.assertEqual(after["Meridian Financial"]["people"][0]["name"], "Nora Cho")
+
     def test_buyers_found_are_kept_and_used(self):
         desk = make_desk(self.tmp.name, playbook="b2b-sales", http=self.http, secrets={"PDL_API_KEY": "p"})
         desk.market({"action": "define", "name": "Freight"})
@@ -3213,6 +3271,34 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual((done["status"], done["result"]["updated"], done["result"]["left"]), ("applied", 2, 1))
         self.assertEqual(self.desk.store.people(self.marcus)[0]["name"], "Lena Ortiz")
         self.assertEqual(self.desk.intake.queue(), [])
+
+    def test_proposal_bullets_and_draft_round_trip_without_leaking_into_kept_notes(self):
+        out = self.desk.intake.propose({
+            "kind": "proposal",
+            "source": "activity sweep",
+            "rows": [{
+                "record": self.dana,
+                "next_step": "Send calendar options",
+                "why": "She asked for Thursday afternoon slots.",
+                "evidence": [{"kind": "email", "who": "Dana Whitfield", "text": "Thursday after 2 works well."}],
+                "bullets": ["  Candidate confirmed availability for Thursday afternoon.  ", "", "   Hiring manager aligned on interview panel.  "],
+                "draft": "Hi Dana, sending over two Thursday afternoon calendar slots for the panel.",
+            }],
+        }, {})
+        self.assertEqual((out["origin"], out["counts"]["update"]), ("proposal", 1))
+        queue = self.desk.intake.queue()
+        self.assertEqual(len(queue), 1)
+        self.assertEqual(queue[0]["bullets"], [
+            "Candidate confirmed availability for Thursday afternoon.",
+            "Hiring manager aligned on interview panel.",
+        ])
+        self.assertEqual(queue[0]["draft"], "Hi Dana, sending over two Thursday afternoon calendar slots for the panel.")
+        approvals = self.desk.today()["approvals"]
+        self.assertEqual(approvals[0]["bullets"], queue[0]["bullets"])
+        self.assertEqual(approvals[0]["draft"], queue[0]["draft"])
+        stored = self.desk.store.intake_get(out["id"])
+        self.assertEqual(stored["rows"][0]["row"]["kept"], [])
+        self.assertEqual(self.desk.intake.unplaced(stored), [])
         self.desk.undo(self.dana)                                                         # an approved change goes back like any other
         self.assertEqual(self.desk.store.get(self.dana)["stage"], "screened")
 
@@ -5698,6 +5784,19 @@ class MapOnThePageTests(unittest.TestCase):
         self.assertEqual((stopped["ok"], stopped["found"]), (False, []))
         self.assertIn("People Data Labs is not set up", stopped["problem"])
 
+    def test_exported_page_carries_four_lenses_thesis_shortlist_and_respects_share(self):
+        out = self.desk.markets.export({"market": self.market["id"], "share": True})
+        html = Path(out["path"]).read_text(encoding="utf-8")
+        for token in ('id="sm-views"', 'data-view="dial"', 'data-view="landscape"', 'data-view="proof"', 'data-view="matrix"',
+                      'id="sm-thesis"', 'id="sm-land"', 'id="sm-proof"', 'id="sm-matrix"', 'id="sm-shortlist"', 'data-act="short"'):
+            self.assertIn(token, html)
+        for hidden_in_share in ('"people"', '"status"', '"in_pipe_one"', '"ask_for"', 'class="pg-who"'):
+            self.assertNotIn(hidden_in_share, html)
+        self.assertNotIn("Hermes", html)
+        js = (Path(__file__).resolve().parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        for brief_token in ("function MapBriefingBar", "className: 'sd-brief'", "tab: 'Territory'"):
+            self.assertIn(brief_token, js)
+
 
 class FileBoundaryTests(unittest.TestCase):
     """A path in a tool call is the model's choice, and a model can be talked into things. So the desk
@@ -7362,6 +7461,152 @@ class HostHookTests(unittest.TestCase):
             none_res = desk.markets.search({"query": "devtools"})
             self.assertFalse(none_res["ok"])
             self.assertIn("EXA_API_KEY", none_res["error"])
+
+
+class SearchTests(unittest.TestCase):
+    """The search box on the page: one search over everything the desk keeps, in every pipeline (search.py)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.desk = make_desk(self.tmp.name, playbook="b2b-sales")
+        fixture.load(self.desk)
+
+    def found(self, query, **more):
+        out = self.desk.search.run(query, **more)
+        self.assertTrue(out["ok"])
+        return out["found"]
+
+    def kinds(self, query):
+        return [(hit["kind"], hit["name"]) for hit in self.found(query)]
+
+    def test_a_record_is_found_by_its_name_whatever_the_capitals_accents_or_order(self):
+        tomas = self.desk.store.find("Tomás Ibarra")
+        for typed in ("Tomás", "tomas", "TOMAS IB", "ibarra tomas"):
+            hits = self.found(typed)
+            self.assertEqual((hits[0]["kind"], hits[0]["id"], hits[0]["label"]), ("record", tomas["id"], "Deal"), typed)
+        self.assertEqual(self.found("tomas")[0]["sub"], "Quill & Co · " + self.desk.playbook().label(tomas["stage"]))
+        self.assertEqual(self.found(""), [])
+        self.assertEqual(self.found("   "), [])
+        self.assertEqual(self.found("no such thing anywhere"), [])
+
+    def test_a_word_is_matched_where_a_word_starts_and_inside_one_only_when_nothing_else_answers(self):
+        self.desk.deal({"action": "add", "name": "Bianca Russo", "company": "Thistle"})
+        self.desk.deal({"action": "log", "deal": "Marcus Oyelaran", "text": "Asked whether SSO is on the roadmap."})
+        self.assertEqual(self.kinds("sso"), [("note", "Marcus Oyelaran")])            # not Russo: the note says the word
+        self.assertEqual(self.kinds("usso"), [("record", "Bianca Russo")])           # nothing starts that way, so inside a word counts
+
+    def test_what_is_found_by_something_other_than_its_name_says_what(self):
+        dana = self.found("dana@example.com")[0]
+        self.assertEqual((dana["kind"], dana["name"]), ("record", "Dana Whitfield"))
+        self.assertTrue(dana["sub"].startswith("dana@example.com · Kestrel Labs"), dana["sub"])
+        step = next(hit for hit in self.found("redlines") if hit["kind"] == "record")
+        self.assertEqual((step["name"], step["sub"].split(" · ")[0]), ("Priya Raman", "Next: Reply on redlines"))
+        field = self.found("carrier scorecards")
+        self.assertIn(("record", "Ingrid Solberg"), [(hit["kind"], hit["name"]) for hit in field])
+        self.assertTrue(next(hit for hit in field if hit["name"] == "Ingrid Solberg")["sub"].startswith("Use case: Carrier scorecards"), field)
+
+    def test_a_name_comes_before_a_mention_and_open_before_closed(self):
+        self.desk.deal({"action": "add", "name": "Kestrel renewal", "company": "Kestrel Labs", "group": "Kestrel Labs"})
+        old = self.desk.deal({"action": "add", "name": "Kestrel pilot", "company": "Kestrel Labs", "group": "Kestrel Labs"})["deal"]
+        self.assertTrue(self.desk.deal({"action": "close", "deal": old["id"], "outcome": "lost", "reason": "No budget"})["ok"])
+        order = self.kinds("kestrel")
+        self.assertEqual(order[:3], [("record", "Kestrel renewal"), ("record", "Kestrel pilot"), ("group", "Kestrel Labs")])    # named so; the open one first
+        self.assertLess(order.index(("group", "Kestrel Labs")), order.index(("record", "Dana Whitfield")))      # before one that is only there
+        self.assertNotIn("company", [kind for kind, _ in order])                       # an account is the company here: one place to look
+
+    def test_people_on_a_record_and_on_a_group_are_found(self):
+        dana = self.desk.store.find("Dana Whitfield")
+        self.desk.contact({"action": "add", "deal": dana["id"], "name": "Gareth Lloyd", "email": "gareth@kestrel.example", "title": "CFO", "role": "finance"})
+        self.desk.contact({"action": "add", "group": "Kestrel Labs", "name": "Helena Marsh", "title": "Procurement lead"})
+        gareth = self.found("gareth")[0]
+        self.assertEqual((gareth["kind"], gareth["record"], gareth["sub"]), ("person", dana["id"], "CFO · on Dana Whitfield"))
+        self.assertEqual(self.found("gareth@kestrel.example")[0]["sub"], "gareth@kestrel.example · CFO · on Dana Whitfield")
+        helena = self.found("helena marsh")[0]
+        self.assertEqual((helena["kind"], helena.get("group"), helena.get("record")), ("person", "Kestrel Labs", None))
+        self.desk.store.take_off(dana["id"], actor="tester")                           # off the desk: neither it nor who was on it is found
+        self.assertEqual(self.found("gareth"), [])
+        self.assertNotIn("Dana Whitfield", [hit["name"] for hit in self.found("dana")])
+
+    def test_maps_and_who_is_on_them_are_found(self):
+        market = self.desk.markets._market(fixture.MARKET["name"])
+        hits = self.found("regional freight")
+        self.assertEqual((hits[0]["kind"], hits[0]["id"], hits[0]["sub"]), ("map", market["id"], "7 companies"))
+        on_map = next(hit for hit in self.found("brightside freight") if hit["kind"] == "target")
+        self.assertEqual((on_map["map"], on_map["sub"]), (market["id"], "Regional freight brokers (demo) · Digital-first"))
+        buyer = self.found("tobias lindqvist")[0]
+        self.assertEqual((buyer["kind"], buyer["id"], buyer["map"]), ("target", on_map["id"], market["id"]))
+        self.assertIn("Head of Carrier Operations at Brightside Freight", buyer["sub"])
+        self.desk.markets.dismiss({"market": market["id"], "targets": [on_map["id"]]})
+        self.assertEqual([hit for hit in self.found("brightside freight") if hit["kind"] == "target"], [])
+        self.desk.markets.archive(market["id"])                                        # put away: the map and everyone on it
+        self.assertEqual([hit["kind"] for hit in self.found("freight") if hit["kind"] in ("map", "target")], [])
+
+    def test_motions_assets_and_reports_are_found(self):
+        self.desk.motions.add({"name": "Freight week dinner", "kind": "event", "status": "running", "goal": "Meet twelve compliance leads in Chicago"})
+        self.desk.assets.add_link("Booking page", "cal.example.com/us")
+        self.desk.assets.add_asset_link("Carrier scoring one-pager", "docs.example.com/one-pager", "one-pager")
+        motion = self.found("freight week")[0]
+        self.assertEqual((motion["kind"], motion["sub"]), ("motion", "Event · Running"))
+        self.assertEqual(self.found("compliance leads chicago")[0]["sub"], "Meet twelve compliance leads in Chicago · Event · Running")
+        link = self.found("booking")[0]
+        self.assertEqual((link["kind"], link["label"], link["url"], link["sub"]), ("asset", "Link", "https://cal.example.com/us", "cal.example.com/us"))
+        self.assertEqual((self.found("one-pager")[0]["kind"], self.found("one-pager")[0]["label"]), ("asset", "Asset"))
+        self.assertEqual([(hit["kind"], hit["name"]) for hit in self.found("win rate")], [("report", "Win rate")])
+
+    def test_a_note_brings_up_its_record_once_with_the_words_around_it(self):
+        marcus = self.desk.store.find("Marcus Oyelaran")
+        self.desk.deal({"action": "log", "deal": marcus["id"], "text": "Long call. " + "They talked through their stack. " * 8
+                        + "The security review needs a pen-test report before legal will sign anything at all."})
+        self.desk.deal({"action": "log", "deal": marcus["id"], "text": "Pen-test report sent."})
+        hits = self.found("pen-test report")
+        self.assertEqual([(hit["kind"], hit["record"], hit["label"]) for hit in hits], [("note", marcus["id"], "Note")])
+        self.assertTrue(hits[0]["sub"].startswith("“Pen-test report sent.”"), hits[0]["sub"])          # the newest that says it
+        long = self.found("security review legal")[0]["sub"]
+        self.assertTrue(long.startswith("“…") and "security review" in long and len(long) < 150, long)
+        self.assertEqual([hit["kind"] for hit in self.found("marcus pen-test")], [])                   # every word in one place, not spread over the record
+        self.assertEqual([hit["kind"] for hit in self.found("webinar")], ["note"])                     # found by the note alone
+        self.assertEqual([hit["kind"] for hit in self.found("marcus")], ["record"])                    # found by name: the record says enough
+
+    def test_every_pipeline_is_looked_through_and_a_result_says_which(self):
+        self.assertEqual({hit["pipeline_name"] for hit in self.found("dana")}, {""})               # one pipeline: nothing to say
+        made = self.desk.pipeline_add("Searches", "recruiting")["added"]
+        with self.desk.on(made["id"]):
+            self.desk.deal({"action": "add", "name": "Dana Okonkwo", "company": "Pallas Systems", "group": "Staff Backend · Northwind"})
+            self.desk.group({"action": "set", "group": "Staff Backend · Northwind", "client": "Northwind"})
+        hits = self.found("dana")
+        self.assertEqual({(hit["name"], hit["pipeline"], hit["label"]) for hit in hits},
+                         {("Dana Whitfield", "main", "Deal"), ("Dana Okonkwo", made["id"], "Candidate")})
+        self.assertTrue(all(hit["sub"].endswith(hit["pipeline_name"]) and hit["pipeline_name"] for hit in hits), hits)
+        there = {(hit["kind"], hit["name"], hit["label"]) for hit in self.found("northwind") if hit["pipeline"] == made["id"]}
+        self.assertEqual(there, {("client", "Northwind", "Client"), ("group", "Staff Backend · Northwind", "Search"), ("record", "Dana Okonkwo", "Candidate")})
+        # A report reads one pipeline: only the one in hand offers its own.
+        self.assertEqual([hit["pipeline"] for hit in self.found("win rate")], ["main"])
+        with self.desk.on(made["id"]):
+            self.assertEqual([hit["pipeline"] for hit in self.found("win rate")], [made["id"]])
+
+    def test_no_one_kind_takes_the_whole_list(self):
+        for n in range(30):
+            self.desk.deal({"action": "add", "name": "Sam Number %02d" % n, "company": "Co %d" % n})
+        self.desk.markets.define({"name": "Sam's market", "brief": "A map with the same name."})
+        out = self.desk.search.run("sam")
+        self.assertEqual((len([hit for hit in out["found"] if hit["kind"] == "record"]), out["total"]), (8, 32))    # and the map whose brief says "sample"
+        self.assertIn(("map", "Sam's market"), [(hit["kind"], hit["name"]) for hit in out["found"]])
+        self.assertEqual(len(self.desk.search.run("sam", 3)["found"]), 3)
+        self.assertEqual(len(self.desk.search.run("sam", "many")["found"]), 10)        # a limit that is not a number: the usual one
+
+    def test_the_page_asks_through_its_own_route(self):
+        try:
+            import fastapi  # noqa: F401
+        except ImportError:
+            self.skipTest("fastapi is not installed here; Hermes provides it")
+        spec = importlib.util.spec_from_file_location("stoa_dash_api_search", ROOT / "dashboard" / "plugin_api.py")
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+        api._profile_desk = lambda: self.desk
+        out = api.search("dana whit", 5)
+        self.assertEqual((out["query"], [hit["name"] for hit in out["found"]]), ("dana whit", ["Dana Whitfield"]))
+        self.assertEqual(api.search()["found"], [])
 
 
 if __name__ == "__main__":

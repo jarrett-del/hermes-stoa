@@ -3,7 +3,7 @@
 Standard library only. The desk logic has no Hermes imports, so the tests run anywhere:
 
 ```
-python3 -m unittest discover -s tests     # 392 tests, no network
+python3 -m unittest discover -s tests     # 413 tests, no network
 hermes plugins validate . --install-deps
 hermes plugins doctor . --ci
 ```
@@ -17,6 +17,7 @@ hermes plugins doctor . --ci
 | `cards.py` | Block Kit cards and their text twins |
 | `slackdesk.py` | Posting cards and answering button clicks |
 | `reports.py` | Reports: what the desk's records add up to, counted here with no model |
+| `search.py` | The page's search box: one search over every pipeline, the maps, the motions, the assets and the notes on a record, ranked here with no model |
 | `database.py` | The Data tab: accounts, deals and people as rows, and the views a person saves |
 | `intake.py` | Lists sent in: matching rows to records, the review, and applying what was approved |
 | `market.py` | Market maps: segments, requirements, what the map adds up to, and the step into the pipeline |

@@ -25,7 +25,7 @@ MAP_CARD = "map:"  # cards.deal_id prefix for a posted map message
 FIELDS = ("domain", "segment", "size", "location", "why", "signal", "source")
 ACCOUNT_WORDS = ("account", "client", "company", "customer", "buyer")
 SIZE_BANDS = ((50, "1–49"), (200, "50–199"), (1000, "200–999"), (10 ** 12, "1,000+"))
-MAX_PEOPLE, MAX_CRITERIA, MAX_FIRST_CALLS = 6, 8, 7
+MAX_PEOPLE, MAX_CRITERIA, MAX_FIRST_CALLS, MAX_SEGMENTS = 6, 8, 7, 12
 # Words in a job title that say how senior someone is or where they sit, not what they do.
 TITLE_NOISE = frozenset("""manager managing head director senior junior vice president chief officer lead leader principal associate assistant
     executive global regional national north south east west america american americas europe emea apac latam international interim
@@ -1205,6 +1205,254 @@ class Markets:
         self._refresh(market["id"])
         return {"ok": True, "id": market["id"], "name": name}
 
+    def edit_market(self, ref: Any, body: dict) -> dict:
+        """Edit a map's segments, reading, implications, or requirements, and re-score auto-fit targets."""
+        market = self._market(ref)
+        if market is None:
+            return {"ok": False, "error": "That map is no longer on the desk."}
+        body = body if isinstance(body, dict) else {}
+        brief = market.get("brief") or ""
+        if "brief" in body:
+            new_brief = _clean(body.get("brief"), 1200)
+            if new_brief or not brief:
+                brief = new_brief
+        segments = list(market.get("segments") or [])
+        renames = []
+        if "segments" in body and isinstance(body["segments"], list):
+            next_segs, seen_seg = [], set()
+            for raw in body["segments"][:MAX_SEGMENTS]:
+                if isinstance(raw, str):
+                    raw = {"name": raw}
+                if not isinstance(raw, dict):
+                    continue
+                sname = _clean(raw.get("name"), 80)
+                if not sname or sname.lower() in seen_seg:
+                    continue
+                seen_seg.add(sname.lower())
+                sdesc = _clean(raw.get("description"), 240)
+                old_name = _clean(raw.get("from"), 80)
+                if old_name and old_name.lower() != sname.lower():
+                    renames.append((old_name, sname))
+                next_segs.append({"name": sname, "description": sdesc})
+            segments = next_segs
+        detail = dict(market.get("detail") or {})
+        if "implications" in body and isinstance(body["implications"], list):
+            imps = [_clean(x, 320) for x in body["implications"] if _clean(x, 320)][:5]
+            if imps:
+                detail["implications"] = imps
+            else:
+                detail.pop("implications", None)
+        if "reading" in body:
+            read_text = "\n".join(" ".join(line.split()) for line in str(body.get("reading") or "").splitlines() if line.strip())[:1600]
+            if read_text:
+                detail["reading"] = read_text
+            else:
+                detail.pop("reading", None)
+        rescore_targets = False
+        new_criteria = None
+        if "requirements" in body and isinstance(body["requirements"], list):
+            old_list = list(detail.get("criteria") or [])
+            old_by_key = {c["key"]: c["key"] for c in old_list}
+            old_by_label = {c["label"].lower(): c["key"] for c in old_list}
+            next_crit, seen_keys = [], set()
+            for raw in body["requirements"][:MAX_CRITERIA]:
+                if isinstance(raw, str):
+                    raw = {"label": raw}
+                if not isinstance(raw, dict):
+                    continue
+                label = _clean(raw.get("label") or raw.get("name"), 80)
+                if not label:
+                    continue
+                from_label = _clean(raw.get("from"), 80)
+                cand_key = _clean(raw.get("key"), 80)
+                key = ((old_by_key.get(cand_key) if cand_key else None)
+                       or (old_by_label.get(from_label.lower()) if from_label else None)
+                       or old_by_label.get(label.lower())
+                       or _key(label))
+                if not key:
+                    continue
+                base, suffix = key, 2
+                while key in seen_keys:
+                    key = "%s_%d" % (base[:76], suffix)
+                    suffix += 1
+                seen_keys.add(key)
+                next_crit.append({"key": key, "label": label})
+            detail["criteria"] = next_crit
+            new_criteria = next_crit
+            rescore_targets = True
+        stamp = st.now()
+        with self.store._conn() as conn:
+            for old_seg, new_seg in renames:
+                conn.execute("UPDATE targets SET segment = ?, updated_at = ? WHERE market_id = ? AND lower(segment) = lower(?)",
+                             (new_seg, stamp, market["id"], old_seg))
+            conn.execute("UPDATE markets SET brief = ?, segments = ?, detail = ?, updated_at = ? WHERE id = ?",
+                         (brief, json.dumps(segments), json.dumps(detail), stamp, market["id"]))
+            if rescore_targets:
+                keep_keys = {c["key"] for c in (new_criteria or [])}
+                for row in conn.execute("SELECT * FROM targets WHERE market_id = ?", (market["id"],)).fetchall():
+                    t = _unpack_target(dict(row))
+                    td = dict(t["detail"])
+                    checked = dict(td.get("criteria") or {})
+                    pruned = {k: v for k, v in checked.items() if k in keep_keys}
+                    if pruned:
+                        td["criteria"] = pruned
+                    else:
+                        td.pop("criteria", None)
+                    new_fit = t["fit"]
+                    if not td.get("fit_set") and new_criteria and pruned:
+                        shown = len([c for c in new_criteria if pruned.get(c["key"])])
+                        new_fit = max(1, int(5 * shown / len(new_criteria) + 0.5))
+                    conn.execute("UPDATE targets SET fit = ?, detail = ?, updated_at = ? WHERE id = ?",
+                                 (new_fit, json.dumps(td), stamp, t["id"]))
+        self._refresh(market["id"])
+        return {"ok": True, "id": market["id"], "name": market["name"]}
+
+    def edit_target(self, target_ref: str, body: dict) -> dict:
+        """Edit a company or candidate on a map and rescore automatically unless fit is pinned."""
+        target = self.target(target_ref)
+        if target is None:
+            return {"ok": False, "error": "That company is no longer on the map."}
+        market = self._market(target["market_id"])
+        if market is None:
+            return {"ok": False, "error": "That map is no longer on the desk."}
+        body = body if isinstance(body, dict) else {}
+        sets: dict = {}
+        detail = dict(target.get("detail") or {})
+        current = market["detail"].get("criteria") or []
+        known = {c["key"]: c["key"] for c in current}
+        known.update({_key(c["label"]): c["key"] for c in current})
+        known.update({c["label"].lower(): c["key"] for c in current})
+        if "company" in body:
+            co = _clean(body.get("company"), 120)
+            if co:
+                sets["company"] = co
+        if "domain" in body:
+            raw_dom = _clean(body.get("domain"), 160)
+            sets["domain"] = sources.domain_of(raw_dom) if raw_dom else ""
+        if "segment" in body:
+            seg = _clean(body.get("segment"), 80)
+            seg_names = {s["name"].lower(): s["name"] for s in (market.get("segments") or [])}
+            seg = seg_names.get(seg.lower(), seg)
+            sets["segment"] = seg
+            if str(detail.get("also") or "").lower() == seg.lower():
+                detail.pop("also", None)
+        for col, lim in (("size", 120), ("location", 120), ("why", 400), ("signal", 400), ("source", 400)):
+            if col in body:
+                sets[col] = _clean(body.get(col), lim)
+        next_sig = sets.get("signal", target["signal"])
+        if not next_sig:
+            detail.pop("signal_date", None)
+        elif "signal_date" in body:
+            sday = signal_day(body.get("signal_date"))
+            if sday:
+                detail["signal_date"] = sday
+            elif str(body.get("signal_date") or "").strip() == "":
+                detail.pop("signal_date", None)
+        elif "signal" in sets and sets["signal"] != target["signal"]:
+            detail.pop("signal_date", None)
+        if "uses" in body:
+            u = _clean(body.get("uses"), 90)
+            if not u or u.lower().strip(" .") in _NOT_KNOWN:
+                detail.pop("uses", None)
+            else:
+                detail["uses"] = u
+        if "buyer" in body and isinstance(body["buyer"], dict):
+            raw_b = body["buyer"]
+            bname = _clean(raw_b.get("name"), 80)
+            btitle = _clean(raw_b.get("title"), 100)
+            blink = _clean(raw_b.get("linkedin"), 200)
+            bemail = _clean(raw_b.get("email"), 120)
+            people = list(detail.get("people") or [])
+            if bname:
+                first_old = people[0] if people else {}
+                new_buyer = {k: v for k, v in (
+                    ("name", bname),
+                    ("title", btitle),
+                    ("linkedin", blink or first_old.get("linkedin", "")),
+                    ("email", bemail or first_old.get("email", "")),
+                    ("why", first_old.get("why", "")),
+                ) if v}
+                people = [new_buyer] + [p for p in people[1:] if p.get("name", "").lower() != bname.lower()]
+                detail["people"] = people[:MAX_PEOPLE]
+            else:
+                people = people[1:]
+                if people:
+                    detail["people"] = people
+                else:
+                    detail.pop("people", None)
+        req_payload = body.get("requirements") if "requirements" in body else body.get("criteria")
+        req_changed = False
+        if isinstance(req_payload, dict):
+            checked = dict(detail.get("criteria") or {})
+            for label, val in req_payload.items():
+                lbl = _clean(label, 80)
+                key = known.get(lbl) or known.get(lbl.lower()) or known.get(_key(lbl))
+                if key is None:
+                    continue
+                req_changed = True
+                if val is None:
+                    checked.pop(key, None)
+                elif val is True:
+                    checked[key] = True
+                elif val is False or val == "":
+                    checked[key] = ""
+                else:
+                    ev = _clean(val, 240)
+                    checked[key] = ev if ev else True
+            if checked:
+                detail["criteria"] = checked
+            else:
+                detail.pop("criteria", None)
+        elif isinstance(req_payload, list):
+            checked = dict(detail.get("criteria") or {})
+            for item in req_payload:
+                if not isinstance(item, dict):
+                    continue
+                lbl = _clean(item.get("label") or item.get("name"), 80)
+                key = known.get(lbl) or known.get(lbl.lower()) or known.get(_key(lbl))
+                if key is None:
+                    continue
+                req_changed = True
+                if item.get("unchecked"):
+                    checked.pop(key, None)
+                elif not item.get("shown"):
+                    checked[key] = ""
+                else:
+                    ev = _clean(item.get("evidence"), 240)
+                    checked[key] = ev if ev else True
+            if checked:
+                detail["criteria"] = checked
+            else:
+                detail.pop("criteria", None)
+
+        def _auto_fit() -> int:
+            if current and detail.get("criteria"):
+                shown = len([c for c in current if detail.get("criteria", {}).get(c["key"])])
+                return max(1, int(5 * shown / len(current) + 0.5))
+            return int(target["fit"] or 3)
+
+        fit_mode = str(body.get("fit_mode") or "").strip().lower()
+        fit_val = body.get("fit")
+        if fit_mode == "auto" or (isinstance(fit_val, str) and fit_val.strip().lower() == "auto"):
+            detail.pop("fit_set", None)
+            sets["fit"] = _auto_fit()
+        elif "fit" in body and not isinstance(fit_val, bool) and (isinstance(fit_val, (int, float)) or (isinstance(fit_val, str) and fit_val.strip().isdigit())):
+            sets["fit"] = _whole(fit_val, target["fit"], 1, 5)
+            detail["fit_set"] = True
+        elif req_changed and not detail.get("fit_set") and current:
+            sets["fit"] = _auto_fit()
+
+        sets["detail"] = json.dumps(detail)
+        stamp = st.now()
+        with self.store._conn() as conn:
+            conn.execute("UPDATE targets SET %s, updated_at = ? WHERE id = ?" % ", ".join("%s = ?" % k for k in sets),
+                         list(sets.values()) + [stamp, target["id"]])
+            conn.execute("UPDATE markets SET updated_at = ? WHERE id = ?", (stamp, market["id"]))
+        self._refresh(market["id"])
+        updated_fit = sets.get("fit", target["fit"])
+        return {"ok": True, "id": target["id"], "company": sets.get("company", target["company"]),
+                "fit": updated_fit, "fit_set": bool(detail.get("fit_set"))}
+
     def remove(self, ref: Any, archived: bool = False) -> dict:
         """Delete a map and every company on it. Records already made from it stay in the pipeline. This is not on the
         ledger and cannot be taken back, so only a person at the page does it: no tool action leads here. With
@@ -1454,6 +1702,8 @@ def _view(row: dict, criteria: Optional[list] = None, segment: str = "") -> dict
     out["uses"], out["also"] = detail.get("uses", ""), detail.get("also", "")
     if row["signal"] and detail.get("signal_date"):
         out["signal_date"] = detail["signal_date"]
+    if detail.get("fit_set"):
+        out["fit_set"] = True
     if row["deal_id"]:
         out["deal"] = row["deal_id"]
         if detail.get("deal_pipeline"):          # added as a lead in the lead pipeline, not in the map's own

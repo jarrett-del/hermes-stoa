@@ -170,6 +170,10 @@ button:focus-visible, #sm-find:focus-visible, .stoa-mapco:focus-visible, summary
    What makes the desk look like itself, and so this page: the stoa drawn in dots, figures set in dots the way a sign
    board spells them, the one ramp of colour as a dotted rule, flat squared boxes, and mono for anything counted. */
 .pg { --stoa-h1: #2150cc; --stoa-h2: #2c86d9; --stoa-h3: #30b4c4; --stoa-h4: #48c78c; --stoa-h5: #f2b24c; --stoa-h6: #f4967e; --stoa-h7: #f3a9c0; --stoa-page: var(--background);
+  --stoa-accent: var(--ui-accent); --stoa-on-accent: var(--dt-midground-foreground, #ffffff);
+  --stoa-accent-text: color-mix(in oklab, var(--ui-accent) 82%, var(--ui-text-primary));
+  --stoa-accent-soft: color-mix(in srgb, var(--ui-accent) 11%, transparent);
+  --stoa-card-bg: var(--ui-bg-elevated, var(--background));
   --stoa-bar: linear-gradient(90deg, var(--stoa-h1), var(--stoa-h2) 46%, var(--ui-text-primary)); --stoa-dots: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px); }
 .pg-card { border-radius: 2px; background: none; box-shadow: none; }
 .stoa-rule, .pg-s::before { content: ""; display: block; height: 2px; background: var(--stoa-bar); -webkit-mask-image: var(--stoa-dots); mask-image: var(--stoa-dots); }
@@ -203,13 +207,113 @@ button:focus-visible, #sm-find:focus-visible, .stoa-mapco:focus-visible, summary
   .pg .sd-strat-col, .pg .sd-strat-col:first-child, .pg .sd-strat-col:last-child { padding: 22px 0; border-left: 0; border-top: 1px dotted var(--ui-stroke-primary); } .pg .sd-strat-col:first-child { border-top: 0; }
   .pg-calls > .pg-call:nth-child(2) { border-top-style: dotted; border-top-color: var(--ui-stroke-primary); } .pg-call { grid-template-columns: 46px minmax(0, 1fr); padding: 20px 0; } }
 
+.pg { --dial-sh: .065; --dial-face-lo: color-mix(in oklab, var(--dial-ink) 3.2%, var(--stoa-page)); }
+.pg .sd-dial-rim { stroke: color-mix(in oklab, var(--dial-ink) 16%, transparent); filter: drop-shadow(0 2px 10px rgb(0 0 0 / var(--dial-sh))); }
+.pg-well { position: relative; --dial-grid: color-mix(in oklab, var(--dial-ink) 4%, transparent); background-color: var(--dial-well);
+  background-image: linear-gradient(var(--dial-grid) 1px, transparent 1px), linear-gradient(90deg, var(--dial-grid) 1px, transparent 1px); background-size: 32px 32px; background-position: -1px -1px; }
+.pg-thesis { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0 0 10px; padding: 8px 12px;
+  border: 1px solid var(--ui-stroke-secondary); border-radius: 2px; background: var(--ui-bg-elevated); }
+.pg-thesis[data-weighed="1"] { border-color: var(--ui-accent); }
+.pg-thesis-left { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; }
+.pg-thesis-lbl { font: 600 10.5px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ui-text-tertiary); margin-right: 4px; }
+.pg-thesis-pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; max-width: 100%; padding: 0 7px 0 9px;
+  border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: var(--background); color: var(--ui-text-primary); font: 500 12px/1 var(--font-sans); cursor: pointer; }
+.pg-thesis-pill:hover { background: var(--ui-control-hover-background); }
+.pg-thesis-pname { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-thesis-pw { font: 600 10px/1.2 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; padding: 2px 5px; border-radius: 2px; color: var(--ui-text-tertiary); background: color-mix(in srgb, var(--ui-base) 5%, transparent); }
+.pg-thesis-pill[data-w="3"] { border-color: var(--ui-accent); background: var(--stoa-accent-soft); }
+.pg-thesis-pill[data-w="3"] .pg-thesis-pw { background: var(--ui-accent); color: var(--dt-midground-foreground, #fff); }
+.pg-thesis-pill[data-w="0"] { opacity: .55; border-style: dashed; } .pg-thesis-pill[data-w="0"] .pg-thesis-pname { text-decoration: line-through; }
+.pg-thesis-right { display: flex; align-items: center; gap: 8px; flex: none; }
+.pg-thesis-link { height: 26px; padding: 0 8px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: none; color: var(--ui-text-secondary); font: 500 11px var(--font-mono); text-transform: uppercase; letter-spacing: .06em; cursor: pointer; }
+.pg-thesis-link:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.pg-delta { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 2px; font: 600 10.5px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; margin-left: 4px; }
+.pg-delta[data-dir="up"] { background: color-mix(in oklab, var(--dial-good) 15%, transparent); color: var(--dial-good); }
+.pg-delta[data-dir="down"] { background: color-mix(in oklab, var(--dial-amber) 16%, transparent); color: var(--dial-amber); }
+.pg-land { padding: 16px; min-height: 460px; max-height: 680px; overflow: auto; }
+.pg-land-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 12px; align-items: start; }
+.pg-land-card { display: flex; flex-direction: column; min-width: 0; padding: 13px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: var(--dial-face); }
+.pg-land-card[data-greenfield="1"] { border-style: dashed; }
+.pg-land-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.pg-land-idx { display: block; font: 600 10px/1.2 var(--font-mono); letter-spacing: .08em; color: var(--ui-text-tertiary); margin-bottom: 2px; }
+.pg-land-title { font: 600 11.5px/1.3 var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-primary); }
+.pg-land-count { font: 500 11px var(--font-mono); color: var(--ui-text-tertiary); margin-left: 5px; }
+.pg-land-hright { display: flex; align-items: center; gap: 6px; flex: none; font: 600 11px var(--font-mono); color: var(--ui-text-secondary); }
+.pg-land-now { padding: 1px 5px; border-radius: 2px; background: color-mix(in oklab, var(--dial-good) 14%, transparent); color: var(--dial-good); font: 600 10px/1.4 var(--font-mono); }
+.pg-land-desc { margin: 5px 0 0; font-size: 12px; line-height: 1.45; color: var(--ui-text-tertiary); }
+.pg-land-bar { height: 2px; width: 100%; background: color-mix(in oklab, var(--dial-ink) 10%, transparent); margin: 9px 0; overflow: hidden; }
+.pg-land-bar i { display: block; height: 100%; background: var(--dial-okay); } .pg-land-bar[data-tone="good"] i { background: var(--dial-good); } .pg-land-bar[data-tone="weak"] i { background: var(--dial-weak); }
+.pg-land-list { display: flex; flex-direction: column; gap: 4px; }
+.pg-land-tile { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 1px solid color-mix(in oklab, var(--dial-ink) 9%, transparent); border-radius: 2px; background: var(--dial-face-hi); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pg-land-tile:hover { border-color: color-mix(in oklab, var(--dial-ink) 26%, transparent); background: var(--ui-row-hover-background); }
+.pg-land-tile[data-sel="1"] { border-color: var(--dial-ink); background: var(--dial-zone); }
+.pg-land-tile[data-dim="1"] { opacity: .2; } .pg-land-tile[data-dim="1"][data-sel="1"] { opacity: .8; }
+.pg-land-main { min-width: 0; } .pg-land-name { display: flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--ui-text-primary); }
+.pg-land-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-land-sub { margin-top: 1px; font-size: 11px; color: var(--ui-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-land-score { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
+.pg-land-score b { font: 600 12px/1 var(--font-mono); color: var(--ui-text-primary); } .pg-land-score .stoa-fit { font-size: 6.5px; letter-spacing: 1px; line-height: 1; }
+.pg-land-grow { align-self: flex-start; margin-top: 6px; padding: 2px 6px; border: 0; background: transparent; color: var(--ui-text-secondary); font: 500 11px var(--font-mono); cursor: pointer; }
+.pg-proof { padding: 14px; min-height: 460px; max-height: 680px; overflow: auto; }
+.pg-proof-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font: 12px var(--font-mono); color: var(--ui-text-secondary); }
+.pg-proof-scroll { overflow-x: auto; border: 1px solid color-mix(in oklab, var(--dial-ink) 12%, transparent); border-radius: 2px; background: var(--dial-face); }
+.pg-proof-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.pg-proof-table th, .pg-proof-table td { padding: 7px 10px; border-bottom: 1px solid color-mix(in oklab, var(--dial-ink) 8%, transparent); text-align: left; vertical-align: middle; }
+.pg-proof-table thead th { background: var(--dial-face-hi); border-bottom: 1px solid color-mix(in oklab, var(--dial-ink) 12%, transparent); font: 600 10.5px/1.3 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ui-text-secondary); vertical-align: bottom; }
+.pg-proof-table tbody tr { cursor: pointer; } .pg-proof-table tbody tr:hover td { background: var(--ui-row-hover-background); }
+.pg-proof-table tbody tr[data-sel="1"] td { background: var(--dial-zone); } .pg-proof-table tbody tr[data-sel="1"] td:first-child { box-shadow: inset 2.5px 0 0 var(--dial-good); }
+.pg-proof-table tbody tr[data-dim="1"] { opacity: .22; } .pg-proof-table tbody tr[data-dim="1"][data-sel="1"] { opacity: .82; }
+.pg-proof-sticky { position: sticky; left: 0; z-index: 2; background: var(--dial-face); box-shadow: inset -1px 0 0 color-mix(in oklab, var(--dial-ink) 10%, transparent); min-width: 180px; max-width: 240px; }
+.pg-proof-table thead th.pg-proof-sticky { z-index: 3; background: var(--dial-face-hi); }
+.pg-proof-co { display: flex; align-items: center; gap: 7px; } .pg-proof-rank { width: 16px; font: 600 10.5px var(--font-mono); color: var(--ui-text-tertiary); flex: none; }
+.pg-proof-coname { font-weight: 600; color: var(--ui-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-proof-cosub { font-size: 11px; color: var(--ui-text-tertiary); margin-left: 39px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-proof-thbtn { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 92px; padding: 3px 4px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-transform: none; letter-spacing: 0; cursor: pointer; }
+.pg-proof-thbtn[data-on="1"] { background: var(--dial-zone); } .pg-proof-thlbl { font: 600 11px/1.25 var(--font-sans); color: var(--ui-text-primary); }
+.pg-proof-thstat { display: flex; align-items: center; gap: 5px; font: 10px var(--font-mono); color: var(--ui-text-tertiary); }
+.pg-proof-thstat u { flex: 1; display: block; height: 3px; background: color-mix(in oklab, var(--dial-ink) 10%, transparent); } .pg-proof-thstat u i { display: block; height: 100%; background: var(--dial-good); }
+.pg-proof-td { text-align: center !important; padding: 5px 8px !important; }
+.pg-proof-mark { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+.pg-proof-mark:hover { background: color-mix(in oklab, var(--dial-ink) 8%, transparent); }
+.pg-proof-group td { padding: 6px 10px; background: var(--dial-well) !important; font: 600 10.5px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ui-text-secondary); cursor: default; }
+.pg-proof-pop { position: sticky; bottom: 0; z-index: 6; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: var(--ui-bg-elevated); box-shadow: 0 8px 22px rgb(0 0 0 / .14); }
+.pg-proof-pop b { font-size: 13px; color: var(--ui-text-primary); } .pg-proof-popreq { font: 600 11px var(--font-mono); color: var(--dial-good); margin: 2px 0 4px; }
+.pg-proof-popquote { font-size: 12.5px; line-height: 1.48; color: var(--ui-text-secondary); }
+.pg-matrix { padding: 14px 12px 12px; overflow: hidden; user-select: none; }
+.pg-matrix-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.pg-matrix-face { fill: var(--dial-face); stroke: color-mix(in oklab, var(--dial-ink) 14%, transparent); stroke-width: 1; }
+.pg-matrix-zone { fill: var(--dial-zone); } .pg-matrix-gridline { stroke: color-mix(in oklab, var(--dial-ink) 5%, transparent); stroke-width: 1; }
+.pg-matrix-mid { stroke: color-mix(in oklab, var(--dial-ink) 14%, transparent); stroke-width: 1; stroke-dasharray: 4 4; }
+.pg-matrix-qlbl { font: 600 10px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; fill: var(--ui-text-tertiary); pointer-events: none; }
+.pg-matrix-qlbl[data-call="1"] { fill: var(--dial-good); }
+.pg-matrix-axis { font: 10.5px var(--font-mono); fill: var(--ui-text-tertiary); }
+.pg-matrix-lbl { font: 500 11px var(--font-sans); fill: var(--ui-text-secondary); pointer-events: none; paint-order: stroke; stroke: var(--dial-face); stroke-width: 4px; stroke-linejoin: round; opacity: 0; }
+.pg-matrix-lbl[data-on="1"] { opacity: 1; } .pg-matrix-lbl[data-top="1"] { fill: var(--ui-text-primary); font-weight: 600; stroke: var(--dial-zone); }
+.pg-matrix-lbl[data-sel="1"] { fill: var(--ui-text-primary); font-weight: 600; opacity: 1; }
+.pg-matrix[data-spot="1"] .sd-dial-co[data-lit="off"] { opacity: .24; } .pg-matrix[data-spot="1"] .pg-matrix-lbl[data-lit="off"] { opacity: .15; }
+.pg-shortbtn { height: 24px; padding: 0 8px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: var(--ui-bg-elevated); color: var(--ui-text-secondary); font: 500 11px var(--font-mono); letter-spacing: .04em; cursor: pointer; }
+.pg-shortbtn:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.pg-shortbtn[aria-pressed="true"] { border-color: var(--ui-text-primary); background: var(--ui-text-primary); color: var(--background); }
+.pg-call-foot, .pg-co-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.pg-shortbar { position: sticky; bottom: 14px; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 24px 0 0; padding: 12px 16px;
+  border: 1px solid var(--ui-text-primary); border-radius: 2px; background: var(--ui-bg-elevated); box-shadow: 0 12px 30px rgb(0 0 0 / .16); }
+.pg-shortbar[hidden] { display: none; }
+.pg-shortbar-head { font: 600 12px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ui-text-primary); white-space: nowrap; }
+.pg-shortbar-picks { display: flex; flex-wrap: wrap; gap: 5px; flex: 1 1 200px; min-width: 0; }
+.pg-shortchip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: var(--background); color: var(--ui-text-primary); font: 12px var(--font-sans); cursor: pointer; }
+.pg-shortchip:hover { border-color: var(--ui-text-primary); }
+#sm-shortnote { flex: 1 1 180px; min-width: 140px; height: 28px; padding: 0 9px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: var(--background); color: var(--ui-text-primary); font: 12.5px var(--font-sans); }
+.pg-shortbar-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+.pg-shortcopy { height: 28px; padding: 0 12px; border: 1px solid var(--ui-text-primary); border-radius: 2px; background: var(--ui-text-primary); color: var(--background); font: 600 11px var(--font-mono); letter-spacing: .06em; text-transform: uppercase; cursor: pointer; }
+.pg-shortclear { height: 28px; padding: 0 9px; border: 1px solid var(--ui-stroke-primary); border-radius: 2px; background: none; color: var(--ui-text-secondary); font: 500 11px var(--font-mono); text-transform: uppercase; cursor: pointer; }
+
 @media (min-width: 980px) { .pg-main { grid-template-columns: minmax(0, 1fr) 340px; } }
 @media (max-width: 860px) { .pg-wrap { padding: 0 18px; } .pg-nav nav { display: none; } .pg-hero { padding-top: 40px; } .pg-lede { font-size: 16.5px; } .pg-s { margin-top: 60px; } .pg-head h2 { font-size: 24px; }
   .pg .sd-strat { grid-template-columns: minmax(0, 1fr); } .pg-reading { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .pg-key, #sm-weights { grid-template-columns: minmax(0, 1fr); } .pg-calls > *, .pg-segs > *, .pg-two > * { flex-basis: 100%; } .pg-co { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .pg-call { grid-template-columns: 40px minmax(0, 1fr); padding: 20px 18px; } .pg-tune-in { padding-left: 20px; } .pg-weight { flex-wrap: wrap; } .pg-now, .pg-who { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .stoa-mapco, .stoa-mappop { transition: none; animation: none; } }
-@media print { @page { margin: 14mm; } html, body { background: #fff; } .pg-nav, .pg-bar, .pg-tune, .stoa-maphint, .pg-btn, #sm-how { display: none !important; } .pg-wrap { max-width: none; padding: 0; }
+@media print { @page { margin: 14mm; } html, body { background: #fff; } .pg-nav, .pg-bar, .pg-tune, .stoa-maphint, .pg-btn, #sm-how, #sm-thesis, #sm-shortlist, .pg-shortbtn { display: none !important; } .pg-wrap { max-width: none; padding: 0; }
   .pg-card, .pg .sd-strat-col { box-shadow: none; } .pg-s { margin-top: 36px; } .pg-hero { padding-top: 0; } #sm-side { height: auto !important; overflow: visible; }
   #sm-card, #sm-side, .pg-call, .pg-segcard, .pg-co, .pg-panel, .pg-key, .pg-stats { break-inside: avoid; } .pg-head, .pg-seghead, .pg-reading > span { break-after: avoid; } .pg-head { break-inside: avoid; }
   .pg-open { border: 0; } #sm-side .stoa-sub:last-child { display: none; } .pg-main { gap: 12px; } }
@@ -231,13 +335,18 @@ def _between(text: str, start: str, end: str, what: str) -> str:
 # Hermes's default theme, light and dark, in the names the Stoa page reads (Hermes's own mixes, apps/desktop/src/styles.css).
 COLOURS = """
 :root { color-scheme: light; --ui-base: #1b1c20; --ui-accent: #0053fd; --background: #ffffff; --ui-bg-elevated: #ffffff;
+  --dt-midground-foreground: #ffffff;
   --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --ui-text-primary: color-mix(in srgb, var(--ui-base) 94%, transparent); --ui-text-secondary: color-mix(in srgb, var(--ui-base) 74%, transparent);
   --ui-text-tertiary: color-mix(in srgb, var(--ui-base) 58%, transparent); --ui-text-quaternary: color-mix(in srgb, var(--ui-base) 40%, transparent);
   --ui-stroke-primary: color-mix(in srgb, var(--ui-base) 14%, transparent); --ui-stroke-secondary: color-mix(in srgb, var(--ui-base) 9%, transparent);
   --ui-stroke-tertiary: color-mix(in srgb, var(--ui-base) 6%, transparent); --ui-row-hover-background: color-mix(in srgb, var(--ui-base) 4%, transparent);
-  --ui-control-hover-background: color-mix(in srgb, var(--ui-base) 6%, transparent); }
+  --ui-control-hover-background: color-mix(in srgb, var(--ui-base) 6%, transparent);
+  --stoa-accent: var(--ui-accent); --stoa-on-accent: var(--dt-midground-foreground, #ffffff);
+  --stoa-accent-text: color-mix(in oklab, var(--ui-accent) 82%, var(--ui-text-primary));
+  --stoa-accent-soft: color-mix(in srgb, var(--ui-accent) 11%, transparent);
+  --stoa-card-bg: var(--ui-bg-elevated, var(--background)); }
 @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --ui-base: #e8e6de; --ui-accent: #4a84fe; --background: #0a0b0d; --ui-bg-elevated: #121317;
   --ui-text-tertiary: color-mix(in srgb, var(--ui-base) 54%, transparent); --ui-text-quaternary: color-mix(in srgb, var(--ui-base) 36%, transparent);
   --ui-stroke-primary: color-mix(in srgb, var(--ui-base) 16%, transparent); --ui-stroke-secondary: color-mix(in srgb, var(--ui-base) 10%, transparent);
@@ -467,7 +576,10 @@ def _data(summary: dict, share: bool, say: dict) -> str:
                 if c.get("status") == "tracked":
                     row["status"] = "tracked"
             rows.append(row)
-        segments.append({"name": seg["segment"], "companies": rows})
+        seg_row = {"name": seg["segment"], "companies": rows}
+        if seg.get("description"):
+            seg_row["description"] = seg["description"]
+        segments.append(seg_row)
     data = {"name": summary["market"]["name"], "today": dt.date.today().isoformat(), "requirements": summary["market"]["requirements"], "segments": segments,
             "say": {key: say[key] for key in ("bands", "band_why", "now", "has_reason", "in_pipe_one", "ask_for", "uses_fact", "use_facet", "nobody", "nobody_why", "how_seg", "how_held", "kind", "things")
                     if not (share and key in ("in_pipe_one", "ask_for"))}}        # the copy to send on has no word for what it leaves out
@@ -519,14 +631,22 @@ def _dial(summary: dict, share: bool, say: dict) -> str:
                       "" if share else key('data-kind="in"', say["solid"]), key('data-kind="sig"', say["ring"])])
     weights = ('<details class="pg-tune pg-card" id="sm-what"><summary>Adjust what matters<small>Change how much each requirement counts, and the map re-scores itself.</small></summary>'
                '<div class="pg-tune-in"><p id="sm-weighnote"></p><div id="sm-weights"></div></div></details>' if summary["market"]["requirements"] else "")
+    views = "".join('<button type="button" data-view="%s" aria-pressed="%s">%s</button>' % (k, "true" if k == "dial" else "false", lbl)
+                    for k, lbl in (("dial", "Dial"), ("landscape", "Landscape"), ("proof", "Proof"), ("matrix", "Fit × Signal")))
     return "".join([
-        '<div id="sm-live" hidden><div class="pg-bar"><span class="pg-seg" role="group" aria-label="How the dial is sliced">',
-        '<button data-lens="seg">%s</button><button data-lens="held">%s</button></span>' % (("Pools", "Employer") if say["kind"] == "people" else ("Pools", "Works with") if say["kind"] == "roles" else ("Segments", "Held by")),
-        '<span class="pg-quick">%s</span>' % "".join('<button data-quick="%s">%s <i></i></button>' % item for item in quick),
+        '<div id="sm-live" hidden><div class="pg-bar">',
+        '<span class="pg-seg" id="sm-views" role="group" aria-label="Map view">%s</span>' % views,
+        '<span class="pg-seg" id="sm-lenses" role="group" aria-label="How the dial is sliced">',
+        '<button type="button" data-lens="seg">%s</button><button type="button" data-lens="held">%s</button></span>' % (("Pools", "Employer") if say["kind"] == "people" else ("Pools", "Works with") if say["kind"] == "roles" else ("Segments", "Held by")),
+        '<span class="pg-quick">%s</span>' % "".join('<button type="button" data-quick="%s">%s <i></i></button>' % item for item in quick),
         '<input id="sm-find" type="search" placeholder="Find a %s" aria-label="Find a %s" autocomplete="off"></div>' % (say["things"][0], say["things"][0]),
+        '<div id="sm-thesis" class="pg-thesis" hidden></div>',
         '<p id="sm-how"></p><div class="pg-main"><div id="sm-card" class="pg-card">',
         '<div id="sm-map" class="stoa-map sd-dial"><svg id="sm-svg" class="stoa-mapsvg" role="group" aria-label="Market map: %s"></svg>' % esc(summary["market"]["name"], quote=True),
         '<div id="sm-over" class="stoa-mapover"></div><div id="sm-tip" class="stoa-maptip" hidden></div></div>',
+        '<div id="sm-land" class="pg-well pg-land" hidden></div>',
+        '<div id="sm-proof" class="pg-well pg-proof" hidden></div>',
+        '<div id="sm-matrix" class="pg-well pg-matrix" hidden></div>',
         '<div class="pg-legend"><div class="sd-dial-legend">%s</div></div></div>' % legend,
         '<aside id="sm-side" class="pg-card" aria-live="polite"></aside></div>%s</div>' % weights,
         '<noscript><p class="stoa-sub">The map is drawn by a script, which this browser is not running. Everything on it is in the lists below.</p></noscript>'])
@@ -540,9 +660,11 @@ def _calls(summary: dict, share: bool, say: dict) -> str:
         return '<div class="pg-calls" id="sm-calls" data-auto="1"></div>'
     return '<div class="pg-calls" id="sm-calls">%s</div>' % "".join(
         '<article class="pg-call"><span class="pg-call-n">%s</span><div><div class="stoa-eyebrow">%s</div>'
-        '<h3><button type="button" class="pg-open" data-act="open" data-id="%s" title="Show it on the map">%s</button></h3><p>%s</p>%s</div></article>'
+        '<h3><button type="button" class="pg-open" data-act="open" data-id="%s" title="Show it on the map">%s</button></h3><p>%s</p>'
+        '<div class="pg-call-foot">%s<button type="button" class="pg-shortbtn" data-act="short" data-id="%s" aria-pressed="false" title="Add to your shortlist">☆ Shortlist</button></div></div></article>'
         % (_dots("%02d" % (i + 1)), esc(c.get("segment", "")), esc(str(c.get("id", "")), quote=True), esc(c["company"]), esc(c.get("why", "")),
-           '<span class="pg-mono">%s · %s</span>' % (esc(say["ask_for"]), esc(_lead(people.get(c.get("id"))))) if not share and _lead(people.get(c.get("id"))) else "") for i, c in enumerate(calls))
+           '<span class="pg-mono">%s · %s</span>' % (esc(say["ask_for"]), esc(_lead(people.get(c.get("id"))))) if not share and _lead(people.get(c.get("id"))) else "<span></span>",
+           esc(str(c.get("id", "")), quote=True)) for i, c in enumerate(calls))
 
 
 def _company(c: dict, order: dict, share: bool, say: dict) -> str:
@@ -580,10 +702,13 @@ def _company(c: dict, order: dict, share: bool, say: dict) -> str:
     if not share and c.get("people"):
         who = '<div class="pg-who"><span>People</span><div>%s</div></div>' % "<br>".join(
             "%s%s" % (esc(p.get("name", "")), " <i>· %s</i>" % esc(p["title"]) if p.get("title") else "") for p in _people(c["people"])[:4])
+    cid = esc(str(c.get("id", "")), quote=True)
     return ('<article class="pg-co"><div class="pg-co-a"><h4><button type="button" class="pg-open" data-act="open" data-id="%s" title="Show it on the map">%s</button></h4>'
-            '<div class="pg-co-fit">%s<span class="pg-bandtag" data-band-of="%s"></span></div><div class="pg-co-meta">%s</div></div>'
+            '<div class="pg-co-fit">%s<span class="pg-bandtag" data-band-of="%s"></span>'
+            '<button type="button" class="pg-shortbtn" data-act="short" data-id="%s" aria-pressed="false" title="Add to your shortlist">☆ Shortlist</button></div>'
+            '<div class="pg-co-meta">%s</div></div>'
             '<div class="pg-co-b">%s%s%s%s</div></article>'
-            % (esc(str(c.get("id", "")), quote=True), esc(c["company"]), _squares(c["fit"]), esc(str(c.get("id", "")), quote=True), "<br>".join(meta),
+            % (cid, esc(c["company"]), _squares(c["fit"]), cid, cid, "<br>".join(meta),
                "<p>%s</p>" % esc(c["why"]) if c.get("why") else "", now, who, marks))
 
 
@@ -657,6 +782,7 @@ def render(summary: dict, terms: dict, share: bool = False) -> str:
                        % (i, esc(seg["segment"]), seg["count"], say["things"][0] if seg["count"] == 1 else say["things"][1], "".join(_company(c, order, share, say) for c in seg["companies"])))
         out.append("</section>")
 
+    out.append('<div id="sm-shortlist" class="pg-shortbar" hidden></div>')
     if segments:        # at the foot of the page, because it also fills in what comes after the map: who to call first, and each company's band
         out.append('<script type="application/json" id="sm-data">%s</script><script>%s</script>' % (_data(summary, share, say), script().replace("</script", "<\\/script")))
     if cells:           # the stoa at the head of the page, painted by the plugin's own code
