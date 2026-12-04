@@ -1199,11 +1199,19 @@ class Store:
             return conn.execute("SELECT 1 FROM activities WHERE deal_id = ? AND ref = ? LIMIT 1",
                                 (deal_id, ref)).fetchone() is not None
 
-    def activities(self, deal_id: str = "", limit: int = 10, since: str = "") -> list:
+    def activities(self, deal_id: str = "", limit: int = 10, since: str = "", deals: Optional[list] = None, kinds: Optional[tuple] = None) -> list:
+        """The log, newest first: all of it, one record's (``deal_id``), several records' (``deals``), or only some
+        kinds of line (``kinds``)."""
         where, params = [], []
         if deal_id:
             where.append("deal_id = ?")
             params.append(deal_id)
+        if deals is not None:
+            where.append("deal_id IN (%s)" % ", ".join("?" for _ in deals) if deals else "0")
+            params.extend(deals)
+        if kinds:
+            where.append("kind IN (%s)" % ", ".join("?" for _ in kinds))
+            params.extend(kinds)
         if since:
             where.append("at >= ?")
             params.append(since)
@@ -1857,7 +1865,6 @@ class Store:
         return next(p for p in self.grp_people(group) if p["id"] == person["id"])
 
     def grp_person_remove(self, group: Any, person_id: Any, *, actor: str = "") -> bool:
-        key = group_key(group)
         person = next((p for p in self.grp_people(group) if str(p["id"]) == str(person_id)), None)
         if person is None:
             return False

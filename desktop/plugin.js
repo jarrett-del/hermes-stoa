@@ -69,7 +69,19 @@ const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
-const $callDrafts = new Map() // dealId -> persisted in-progress call scratchpad & wrap-up state
+// A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept in the
+// browser's storage as it is typed, so reloading the page or restarting the app does not lose it.
+const $callDrafts = (() => {
+  const KEY = 'stoa.callDrafts'
+  let kept = new Map()
+  try { kept = new Map(Object.entries(JSON.parse(localStorage.getItem(KEY) || '{}'))) } catch { /* nothing kept, or storage is off */ }
+  const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept))) } catch { /* storage is off or full: the draft lasts while the page is open */ } }
+  return {
+    get: id => kept.get(id),
+    set: (id, draft) => { kept.set(id, draft); keep() },
+    delete: id => { kept.delete(id); keep() },
+  }
+})()
 const $savedViews = atom([]) // custom 1-click Board/Velocity views pinned in the sidebar
 const $boardPicked = atom([]) // multi-selected deal IDs on Pipeline -> Board
 const $ribbonMode = atom('value') // Live Pipeline Ribbon sizing metric: value | count | weighted
@@ -2461,6 +2473,9 @@ function MapStrategy({ market, list, facet, setFacet, shape, pipe }) {
   const [segDraft, setSegDraft] = useState([])
   const [winDraft, setWinDraft] = useState({ implications: [], reading: '' })
   const [reqDraft, setReqDraft] = useState([])
+  // What each part of the map was when its editor opened. It is sent with the save, and the desk refuses a save over
+  // a part that has changed since (the agent may be defining the map while someone edits it).
+  const opened = useRef({})
   useEffect(() => { setEditCol('') }, [market.id])
 
   const lit = (kind, value) => Boolean(facet) && facet.kind === kind && facet.value === value
@@ -2507,14 +2522,17 @@ function MapStrategy({ market, list, facet, setFacet, shape, pipe }) {
   }
 
   const openSegEdit = () => {
+    opened.current = { segments: (market.defined_segments || []).map(s => s.name) }
     setSegDraft(segDefs.length ? segDefs.map(s => ({ from: s.name, name: s.name, description: s.description || '' })) : [{ from: '', name: '', description: '' }])
     setEditCol('segs')
   }
   const openWinEdit = () => {
+    opened.current = { implications: (market.implications || []).slice(), reading: String(market.reading || '') }
     setWinDraft({ implications: implications.length ? implications.slice() : [''], reading: String(market.reading || '') })
     setEditCol('win')
   }
   const openReqEdit = () => {
+    opened.current = { requirements: (market.requirements || []).slice() }
     setReqDraft(reqLabels.length ? reqLabels.map(lbl => ({ from: lbl, label: lbl })) : [{ from: '', label: '' }])
     setEditCol('reqs')
   }
@@ -2547,7 +2565,7 @@ function MapStrategy({ market, list, facet, setFacet, shape, pipe }) {
           onClick: () => setSegDraft(cur => cur.concat([{ from: '', name: '', description: '' }])) }, shape === 'roles' ? '+ Add pool' : '+ Add segment'),
         h('div', { className: 'stoa-btns', style: { marginTop: 6 } },
           h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'primary', disabled: saving || !segDraft.some(s => s.name.trim()),
-            onClick: () => saveEdit({ segments: segDraft.filter(s => s.name.trim()).map(s => ({ from: s.from, name: s.name.trim(), description: s.description.trim() })) }, shape === 'roles' ? 'Pools saved.' : 'Segments saved.') }, saving ? 'Saving…' : 'Save'),
+            onClick: () => saveEdit({ segments: segDraft.filter(s => s.name.trim()).map(s => ({ from: s.from, name: s.name.trim(), description: s.description.trim() })), was: opened.current }, shape === 'roles' ? 'Pools saved.' : 'Segments saved.') }, saving ? 'Saving…' : 'Save'),
           h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setEditCol('') }, 'Cancel')))
         : segments.map(segment => h('div', { key: segment.name, className: 'sd-strat-row sd-strat-seg' }, h('span', null, segment.name, segment.about ? h('small', null, segment.about) : null),
           segment.now ? h('em', null, say.now(segment.now)) : h('em', null), h('b', { title: segment.count + ' ' + (segment.count === 1 ? say.thing : say.things) }, segment.count), segment.count ? squares(segment.fit) : null))),
@@ -2571,7 +2589,7 @@ function MapStrategy({ market, list, facet, setFacet, shape, pipe }) {
             onChange: ev => setWinDraft(cur => ({ ...cur, reading: ev.target.value })) })),
         h('div', { className: 'stoa-btns', style: { marginTop: 4 } },
           h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'primary', disabled: saving,
-            onClick: () => saveEdit({ implications: winDraft.implications.map(x => x.trim()).filter(Boolean), reading: winDraft.reading.trim() }, 'How to win saved.') }, saving ? 'Saving…' : 'Save'),
+            onClick: () => saveEdit({ implications: winDraft.implications.map(x => x.trim()).filter(Boolean), reading: winDraft.reading.trim(), was: opened.current }, 'How to win saved.') }, saving ? 'Saving…' : 'Save'),
           h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setEditCol('') }, 'Cancel')))
         : (implications.length ? h('ol', null, implications.map((text, index) => h('li', { key: index }, text)))
           : reading ? h('p', { className: 'sd-strat-lead', title: reading }, reading)
@@ -2604,7 +2622,7 @@ function MapStrategy({ market, list, facet, setFacet, shape, pipe }) {
         h('p', { className: 'sd-strat-shared' }, 'Renaming keeps existing checks. Targets with automatic fit re-score immediately.'),
         h('div', { className: 'stoa-btns', style: { marginTop: 4 } },
           h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'primary', disabled: saving,
-            onClick: () => saveEdit({ requirements: reqDraft.filter(r => r.label.trim()).map(r => ({ from: r.from, label: r.label.trim() })) }, 'Requirements saved & map rescored.') }, saving ? 'Saving…' : 'Save & rescore'),
+            onClick: () => saveEdit({ requirements: reqDraft.filter(r => r.label.trim()).map(r => ({ from: r.from, label: r.label.trim() })), was: opened.current }, 'Requirements saved & map rescored.') }, saving ? 'Saving…' : 'Save & rescore'),
           h('button', { type: 'button', className: 'stoa-btn', 'data-kind': 'quiet', onClick: () => setEditCol('') }, 'Cancel')))
         : (rates.length ? [h('p', { key: 'p', className: 'sd-strat-lead' }, say.needsLead),
           rates.map(rate => h('button', { type: 'button', key: rate.label, className: 'sd-strat-row sd-strat-rate', 'aria-pressed': lit('req', rate.label),
@@ -7509,6 +7527,7 @@ function TriageView({ state, inspectId, setOpenId, openCall, onExit, setTab }) {
       const k = String(event.key || '').toLowerCase()
       if (k === 'j' || event.key === 'ArrowRight') { event.preventDefault(); skip(1); return }
       if (k === 'k' || event.key === 'ArrowLeft') { event.preventDefault(); skip(-1); return }
+      if (event.repeat) return        // a held key moves along the list, but acts once: holding "a" must not approve one item after another
       if (k === 'z' && $last.get()) { event.preventDefault(); doUndo(); return }
       if (!current) return
       if (k === 'o' && current.deal) { event.preventDefault(); setOpenId(current.deal.id); return }
@@ -9226,7 +9245,11 @@ function Cash({ state, openId, setOpenId, openClient }) {
     months.push({ id, label: d.toLocaleDateString(undefined, { month: 'short' }), fullLabel: d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), committed: 0, weighted: 0, total: 0, items: [] })
   }
   const mMap = new Map(months.map(m => [m.id, m]))
+  // Base is the desk's own odds for each stage. The other two are what-ifs, not something the desk worked out: every
+  // stage's odds cut by 30%, or raised by 15%. The box says so while one of them is on.
   const mult = scenario === 'conservative' ? 0.7 : scenario === 'upside' ? 1.15 : 1.0
+  const whatIf = scenario === 'conservative' ? 'What if every stage closed 30% less often than your odds say. Invoices are counted in full.'
+    : scenario === 'upside' ? 'What if every stage closed 15% more often than your odds say. Invoices are counted in full.' : ''
   const oddsMap = new Map(((forecast && forecast.odds) || []).map(item => [item.stage, (item.odds || 0) / 100]))
   const stageIdxMap = new Map((pb.stages || []).map((s, idx) => [s.id, idx]))
   if (records && !hideFees) {
@@ -9404,7 +9427,7 @@ function Cash({ state, openId, setOpenId, openClient }) {
           h('div', { style: { display: 'flex', gap: 14, flexWrap: 'wrap' } },
             h('span', null, h('span', { className: 'stoa-fcswatch' }), 'Committed & invoiced'),
             h('span', null, h('span', { className: 'stoa-fcswatch', 'data-k': 'wtd' }), 'Weighted pipeline')),
-          h('span', { className: 'stoa-sub' }, selMonthObj ? 'Inspecting ' + selMonthObj.fullLabel : 'Press any month bar to inspect deals & invoices')),
+          h('span', { className: 'stoa-sub' }, whatIf || (selMonthObj ? 'Inspecting ' + selMonthObj.fullLabel : 'Press any month bar to inspect deals & invoices'))),
         h('div', { className: 'stoa-fcwrap' },
           h('svg', { className: 'stoa-fcsv', viewBox: '0 0 ' + svgW + ' ' + svgH, role: 'img', 'aria-label': '4-month stacked cash forecast' },
             Array.from({ length: scale.ticks + 1 }, (_, t) => {
@@ -9793,6 +9816,8 @@ function CallMode({ deal, pb, sessionId, onExit }) {
   const pipe = useContext(InPipe)
   const saved = $callDrafts.get(deal.id) || null
   const [startedAt] = useState(() => (saved && saved.startedAt) || Date.now())
+  // This call's own name. The desk logs what was said on a call once, however many times Finish is pressed.
+  const [callId] = useState(() => (saved && saved.callId) || 'call:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8))
   const [pausedSec, setPausedSec] = useState(() => (saved && saved.pausedSec !== undefined ? saved.pausedSec : null))
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [briefOpen, setBriefOpen] = useState(true)
@@ -9818,8 +9843,8 @@ function CallMode({ deal, pb, sessionId, onExit }) {
   }, [pausedSec])
 
   useEffect(() => {
-    $callDrafts.set(deal.id, { startedAt, pausedSec, kind, notes, markPrevDone, nextStep, nextDue, nextStage, addPersonOpen, person })
-  }, [deal.id, startedAt, pausedSec, kind, notes, markPrevDone, nextStep, nextDue, nextStage, addPersonOpen, person])
+    $callDrafts.set(deal.id, { callId, startedAt, pausedSec, kind, notes, markPrevDone, nextStep, nextDue, nextStage, addPersonOpen, person })
+  }, [deal.id, callId, startedAt, pausedSec, kind, notes, markPrevDone, nextStep, nextDue, nextStage, addPersonOpen, person])
 
   const elapsedSec = pausedSec !== null ? pausedSec : Math.max(0, Math.floor((nowTick - startedAt) / 1000))
   const toggleTimer = () => {
@@ -9857,41 +9882,23 @@ function CallMode({ deal, pb, sessionId, onExit }) {
     if (!canFinish || saving) return
     setSaving(true)
     try {
-      if (person.name.trim()) {
-        await rest('/deal/' + encodeURIComponent(deal.id) + '/person', {
-          method: 'POST',
-          body: { verb: 'add', name: person.name.trim(), role: person.role.trim(), title: person.title.trim(), email: person.email.trim() },
-          ...inPipe(pipe)
-        })
-      }
-      if (notes.trim()) {
-        await rest('/deal/' + encodeURIComponent(deal.id) + '/act', {
-          method: 'POST',
-          body: { verb: 'log', kind, text: notes.trim(), ...(sessionId ? { session_id: sessionId } : {}) },
-          ...inPipe(pipe)
-        })
-      }
+      // One save for the whole wrap-up: the desk writes all of it or none of it, so a Finish that fails part-way
+      // leaves nothing behind, and pressing it again cannot log the call twice.
       const trimmedNext = nextStep.trim()
-      if (markPrevDone && deal.next_step) {
-        await rest('/deal/' + encodeURIComponent(deal.id) + '/act', {
-          method: 'POST',
-          body: { verb: 'done', next_step: trimmedNext, next_due: trimmedNext ? nextDue : '' },
-          ...inPipe(pipe)
-        })
-      } else if (trimmedNext && (trimmedNext !== (deal.next_step || '') || nextDue !== (deal.next_due || ''))) {
-        await rest('/deal/' + encodeURIComponent(deal.id) + '/act', {
-          method: 'POST',
-          body: { verb: 'update', next_step: trimmedNext, next_due: nextDue },
-          ...inPipe(pipe)
-        })
-      }
-      if (deal.status === 'open' && nextStage && nextStage !== deal.stage) {
-        await rest('/deal/' + encodeURIComponent(deal.id) + '/act', {
-          method: 'POST',
-          body: { verb: 'move', stage: nextStage },
-          ...inPipe(pipe)
-        })
-      }
+      await rest('/deal/' + encodeURIComponent(deal.id) + '/call', {
+        method: 'POST',
+        body: {
+          call: callId,
+          kind,
+          text: notes.trim(),
+          ...(person.name.trim() ? { person: { name: person.name.trim(), role: person.role.trim(), title: person.title.trim(), email: person.email.trim() } } : {}),
+          ...(markPrevDone && deal.next_step ? { done: deal.next_step } : {}),
+          next_step: trimmedNext,
+          next_due: trimmedNext ? nextDue : '',
+          ...(deal.status === 'open' && nextStage && nextStage !== deal.stage ? { stage: nextStage } : {}),
+        },
+        ...inPipe(pipe)
+      })
       $callDrafts.delete(deal.id)
       refresh()
       await queryClient.refetchQueries({ queryKey: ['stoa', 'deal', deal.id] })
@@ -10570,9 +10577,14 @@ function PersonInspector({ personKey, state, dbData, openRecord, openAccount, st
   const [copied, setCopied] = useState(false)
   const [form, setForm] = useState(null)
   useEffect(() => { setEditing(false); setForm(null); setCopied(false) }, [personKey])
-  if (!dbData) return h('div', { className: 'stoa-sub' }, 'Loading…')
-  const peopleRows = dbData.people || []
+  const peopleRows = (dbData && dbData.people) || []
   const row = peopleRows.find(item => item.key === personKey) || peopleRows.find(item => sameName(item.name, personKey))
+  // What was logged on the records this person is on, read from the log itself. The page's own feed is only the
+  // desk's latest lines, so on a busy desk it had nothing for someone last spoken to a month ago.
+  const onRecords = row ? (row.records || []).map(r => r.id).sort().join(',') : ''
+  const theirs = useQuery({ queryKey: ['stoa', 'activity', 'of', onRecords], queryFn: () => rest('/activity?limit=8&deals=' + encodeURIComponent(onRecords)),
+    enabled: Boolean(onRecords), staleTime: 1500 })
+  if (!dbData) return h('div', { className: 'stoa-sub' }, 'Loading…')
   if (!row) return h('div', { className: 'stoa-box stoa-sub' }, 'That person is not on the desk any more.')
   const pb = state.playbook, how = row.edit || {}
   const recDeal = how.record ? ((dbData.deals || []).find(d => d.id === how.record) || null) : null
@@ -10581,7 +10593,7 @@ function PersonInspector({ personKey, state, dbData, openRecord, openAccount, st
     .map(r => (state.deals || []).find(d => d.id === r.id) || { id: r.id, name: r.name, status: r.state || 'open', stage_label: cap(r.state || 'open') })
   const primaryDeal = linkedDeals.find(d => d.status === 'open') || linkedDeals[0] || null
   const linkedIds = new Set((row.records || []).map(r => r.id))
-  const touches = (state.activity || []).filter(entry => entry.deal && linkedIds.has(entry.deal)).slice(0, 8)
+  const touches = theirs.data ? theirs.data.activity : (state.activity || []).filter(entry => entry.deal && linkedIds.has(entry.deal)).slice(0, 8)
   const savePatch = async patch => {
     if (busy) return false
     setBusy(true)
@@ -10751,23 +10763,26 @@ function prefillBulkPrompt(nounPlural, rows) {
   }, 20)
 }
 
+/** What a change to several records left alone, in a sentence: `result.skipped` is `[{name, why}]`. */
+const leftAsTheyWere = result => {
+  const skipped = (result && result.skipped) || []
+  return skipped.length ? '  ' + plural(skipped.length, 'was', 'were') + ' left as ' + (skipped.length === 1 ? 'it was' : 'they were') + ' (' + skipped[0].name + ': ' + skipped[0].why + (skipped.length > 1 ? ', and ' + (skipped.length - 1) + ' more' : '') + ').' : ''
+}
+
 async function batchSnoozeDeals(ids, days) {
-  let count = 0
+  let count = 0, failed = 0, why = null
   for (const id of ids) {
     try {
       await rest('/deal/' + encodeURIComponent(id) + '/act', { method: 'POST', body: { verb: 'snooze', days } })
       count++
-    } catch {}
+    } catch (error) { failed++; why = why || error }
   }
   refresh()
-  if (count) {
-    host.notify({
-      kind: 'success',
-      message: days > 0
-        ? count + ' snoozed for ' + plural(days, 'day', 'days') + '.'
-        : count + ' woken up.'
-    })
-  }
+  // Say what happened to all of them. One that could not be changed is said, not passed over.
+  const did = days > 0 ? count + ' snoozed for ' + plural(days, 'day', 'days') + '.' : count + ' woken up.'
+  if (failed && !count) host.notifyError(why, days > 0 ? 'Stoa could not snooze ' + (failed === 1 ? 'that' : 'those') : 'Stoa could not wake ' + (failed === 1 ? 'that' : 'those'))
+  else if (failed) host.notify({ kind: 'warning', message: did + '  ' + failed + ' could not be changed' + (why && why.message ? ' (' + why.message + ')' : '') + '.' })
+  else if (count) host.notify({ kind: 'success', message: did })
   return count
 }
 
@@ -10887,7 +10902,7 @@ function BoardBulkBar({ deals, state, clear }) {
       if (!result.ok) { host.notify({ kind: 'info', message: result.error }); return }
       refresh()
       setDoing(null)
-      host.notify({ kind: 'success', message: done(result.changed) })
+      host.notify({ kind: (result.skipped || []).length ? 'warning' : 'success', message: done(result.changed) + leftAsTheyWere(result) })
     }).catch(error => { setBusy(false); host.notifyError(error, 'Stoa could not make that change') })
   }
   const go = () => {
@@ -11090,6 +11105,8 @@ function VelocityView({ state, openRecord }) {
     return { deal, st, days, quietDays, target, isStalled, odds, val, weighted: Math.round(val * odds) }
   })
   const stalledDeals = pointsRaw.filter(pt => pt.isStalled).sort((a, b) => (b.val - a.val) || (b.days - a.days))
+  // The line on the chart is the playbook's own number: after how many days with nothing logged a record counts as
+  // quiet (the middle of its stages). Nobody set a target pace, so it is not called one.
   const staleList = stages.map(s => Number(s.stale_days) || 0).filter(v => v > 0).sort((a, b) => a - b)
   const targetPaceDays = staleList.length ? staleList[Math.floor(staleList.length / 2)] : 7
   const avgDays = pointsRaw.length ? Math.round(pointsRaw.reduce((sum, pt) => sum + pt.days, 0) / pointsRaw.length) : 0
@@ -11214,7 +11231,7 @@ function VelocityView({ state, openRecord }) {
       h('div', { className: 'stoa-vel-legend' },
         h('span', { className: 'stoa-vel-key' }, h('i', { className: 'stoa-vel-dot', 'data-k': 'early' }), 'Early · on pace'),
         h('span', { className: 'stoa-vel-key' }, h('i', { className: 'stoa-vel-dot', 'data-k': 'late' }), 'Late stage · on pace'),
-        h('span', { className: 'stoa-vel-key' }, h('i', { className: 'stoa-vel-dot', 'data-k': 'stalled' }), 'Past target / quiet'),
+        h('span', { className: 'stoa-vel-key' }, h('i', { className: 'stoa-vel-dot', 'data-k': 'stalled' }), 'Quiet, or in its stage longer than that'),
         h('span', { className: 'stoa-sub' }, '· Avg ' + avgDays + 'd in stage')),
       h('button', { type: 'button', className: 'stoa-toggle', 'data-on': stalledOnly ? '1' : '0', 'aria-pressed': stalledOnly,
         onClick: () => setStalledOnly(v => !v) }, 'Stalled zone (' + stalledDeals.length + ')')),
@@ -11230,7 +11247,7 @@ function VelocityView({ state, openRecord }) {
       h('rect', { className: 'stoa-vel-zone', 'data-on': stalledOnly ? '1' : '0', x: paceX.toFixed(1), y: padT, width: stalledZoneW.toFixed(1), height: plotH, rx: 4,
         onClick: () => setStalledOnly(v => !v) }),
       h('line', { className: 'stoa-vel-paceline', x1: paceX.toFixed(1), y1: padT, x2: paceX.toFixed(1), y2: padT + plotH }),
-      h('text', { className: 'stoa-vel-axis', x: (paceFlip ? paceX + 6 : paceX - 6).toFixed(1), y: padT - 8, textAnchor: paceFlip ? 'start' : 'end' }, 'Target pace · ' + targetPaceDays + 'd'),
+      h('text', { className: 'stoa-vel-axis', x: (paceFlip ? paceX + 6 : paceX - 6).toFixed(1), y: padT - 8, textAnchor: paceFlip ? 'start' : 'end' }, 'Quiet after · ' + targetPaceDays + 'd'),
       h('text', { className: 'stoa-vel-zonelbl', x: svgW - padR - 8, y: padT + 15, textAnchor: 'end' }, 'Stalled zone'),
       h('text', { className: 'stoa-vel-axis', x: (padL + plotW / 2).toFixed(1), y: svgH - 2, textAnchor: 'middle' }, 'Days in current stage'),
       bubbles.map(b => h('g', { key: b.deal.id, className: 'stoa-vel-node', 'data-dim': b.isDimmed ? '1' : '0', tabIndex: 0, role: 'button',
@@ -11249,7 +11266,7 @@ function VelocityView({ state, openRecord }) {
       tip ? h('div', { className: 'stoa-svglayer-tip', role: 'status', style: { left: tip.left, top: tip.top } },
         h('b', null, tip.b.deal.name + ' · ' + tip.b.st.label),
         byValue && tip.b.val ? h('span', null, money(tip.b.val, pb.currency) + ' · Weighted ' + money(tip.b.weighted, pb.currency)) : null,
-        h('span', null, tip.b.days + 'd in stage (target ' + tip.b.target + 'd)' + (tip.b.quietDays ? ' · Quiet ' + tip.b.quietDays + 'd' : '')),
+        h('span', null, tip.b.days + 'd in stage (quiet after ' + tip.b.target + 'd)' + (tip.b.quietDays ? ' · Quiet ' + tip.b.quietDays + 'd' : '')),
         h('em', null, 'Click to open')) : null),
     h('div', { className: 'stoa-vel-risk' },
       h('div', { className: 'stoa-sechead', style: { padding: '0 0 6px' } },
@@ -11263,7 +11280,7 @@ function VelocityView({ state, openRecord }) {
         h('div', { className: 'stoa-vel-racts' },
           h(Btn, { kind: 'quiet', onClick: () => openRecord(pt.deal.id) }, 'Open'),
           h(Btn, { kind: 'go', onClick: () => act(pt.deal.id, { verb: 'draft' }) }, 'Draft nudge'))))
-        : h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'Every active ' + pb.terms.deal + ' is moving within target stage pace.')))
+        : h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'No active ' + pb.terms.deal + ' is quiet or has sat in its stage past the quiet-after days your playbook sets.')))
 }
 
 function Company({ company, sessionId }) {
@@ -11324,10 +11341,11 @@ function mapCompanies(market, weights, seenAt) {
       }
       const buyer = (c.people || [])[0] || null
       // Timing: how fresh the reason to call is. A dated one fades over about two months; one with no date sits just above
-      // the middle; no reason at all sits at the bottom.
+      // the middle; no reason at all is 0. `spread` is only where such a dot is drawn along the bottom of the chart, so
+      // that they do not all sit on one spot: it is never shown as a number and never counted in the rank.
       const days = c.signal && c.signal_date ? Math.max(0, Math.round((Date.now() - new Date(c.signal_date + 'T12:00:00').getTime()) / 86400000)) : null
-      const timing = !c.signal ? 6 + hashOf(c.id) % 14 : days === null || isNaN(days) ? 58 : Math.max(30, Math.min(100, Math.round(100 - days * 0.9)))
-      out.push({ ...c, segment: c.segment || segment.name, score, weighed, buyer, reason: Boolean(c.signal), days: isNaN(days) ? null : days, timing,
+      const timing = !c.signal ? 0 : days === null || isNaN(days) ? 58 : Math.max(30, Math.min(100, Math.round(100 - days * 0.9)))
+      out.push({ ...c, segment: c.segment || segment.name, score, weighed, buyer, reason: Boolean(c.signal), days: isNaN(days) ? null : days, timing, spread: 6 + hashOf(c.id) % 14,
         fresh: c.status === 'new' && isFresh(c), band: bandOf(c.headcount), uses: c.uses || '', rank: Math.round(score * 0.65 + timing * 0.35) + (buyer ? 2 : 0) })
     }
   }
@@ -11509,7 +11527,7 @@ function MapMatrix({ market, list, sizeBy, sel, shown, onPick, onLasso, onClear,
   const sorted = list.slice().sort((a, b) => b.rank - a.rank)
   const rawNodes = sorted.map(c => ({
     c, r: sizeFor(c),
-    cx: sx(c.score || 0), cy: sy(c.timing || 0),
+    cx: sx(c.score || 0), cy: sy(c.reason ? c.timing : c.spread),
     top: (c.score || 0) >= 75 && Boolean(c.reason)
   }))
   // Gentle collision separation keeping marks near true Fit × Signal coordinates
@@ -11624,7 +11642,7 @@ function MapMatrix({ market, list, sizeBy, sel, shown, onPick, onLasso, onClear,
         'data-lit': litState,
         style: { transform: 'translate(' + n.cx.toFixed(1) + 'px,' + n.cy.toFixed(1) + 'px)' },
         tabIndex: 0, role: 'button', 'aria-pressed': picked,
-        'aria-label': c.company + ', fit ' + c.score + ', signal ' + c.timing + (c.status === 'tracked' ? ', in pipeline' : ''),
+        'aria-label': c.company + ', fit ' + c.score + (c.reason ? ', signal ' + c.timing : ', no signal') + (c.status === 'tracked' ? ', in pipeline' : ''),
         onClick: event => { event.stopPropagation(); onPick(c.id, event.shiftKey || event.metaKey || event.ctrlKey) },
         onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onPick(c.id, event.shiftKey) } },
         onPointerEnter: event => { if (event.pointerType !== 'touch') setHover(c.id) },
@@ -12924,49 +12942,31 @@ function ReportsInsights({ state, data }) {
   const byId = new Map(cards.map(c => [c.id, c]))
   const winCard = byId.get('winrate'), timeCard = byId.get('time'), stagesCard = byId.get('stages'), hermesCard = byId.get('hermes')
 
-  // Deterministic 6-week series from real state.deals timestamps
-  const cash = state.cash
-  const oddsMap = new Map((((cash && cash.forecast && cash.forecast.odds) || [])).map(item => [item.stage, (item.odds || 0) / 100]))
-  const stageIdxMap = new Map((pb.stages || []).map((s, idx) => [s.id, idx]))
+  // Six weeks of what closed, from the day each record was won or lost. What the open pipeline was worth in a past
+  // week is not drawn: it cannot be read off where records stand today, and a rebuilt line would be a guess.
   const nowMs = Date.now(), weekMs = 7 * 864e5
-  const pipeTrend = [], wonTrend = [], weeklyWin = [], weightedTrend = []
+  const wonTrend = [], weeklyWin = []
   for (let w = 5; w >= 0; w--) {
     const endMs = nowMs - w * weekMs
     const startMs = endMs - weekMs
-    const openHere = [], weightedHere = []
     let wonSum = 0, closedWon = 0, closedLost = 0
     for (const d of deals) {
-      const cMs = Date.parse(d.created_at || '') || 0
       const sMs = Date.parse(d.stage_at || d.updated_at || '') || 0
-      const val = hideFees ? 1 : (d.value || 0)
-      if (cMs <= endMs && (d.status === 'open' || sMs > endMs)) {
-        openHere.push(d.status === 'open' ? d : { ...d, status: 'open' })
-        if (!hideFees && d.status === 'open') {
-          const stIdx = stageIdxMap.has(d.stage) ? stageIdxMap.get(d.stage) : (d.position || 0)
-          const odds = oddsMap.has(d.stage) ? oddsMap.get(d.stage) : ((stIdx + 1) / ((pb.stages || []).length + 1))
-          weightedHere.push({ ...d, value: Math.round((d.value || 0) * odds) })
-        }
-      }
-      const inWeek = (w === 5 ? sMs >= startMs : sMs > startMs) && sMs <= endMs
-      if (inWeek) {
-        if (d.status === 'won') { wonSum += val; closedWon += 1 }
-        else if (d.status === 'lost') { closedLost += 1 }
-      }
+      if (!((w === 5 ? sMs >= startMs : sMs > startMs) && sMs <= endMs)) continue
+      if (d.status === 'won') { wonSum += hideFees ? 1 : (d.value || 0); closedWon += 1 }
+      else if (d.status === 'lost') { closedLost += 1 }
     }
-    pipeTrend.push(hideFees ? openHere.length : inPlay(openHere, state))
     wonTrend.push(wonSum)
     if (closedWon + closedLost > 0) weeklyWin.push(Math.round((100 * closedWon) / (closedWon + closedLost)))
-    if (!hideFees) weightedTrend.push(inPlay(weightedHere, state))
   }
-  if (!hideFees && totals.open_value !== undefined) pipeTrend[pipeTrend.length - 1] = totals.open_value
-  else if (hideFees) pipeTrend[pipeTrend.length - 1] = totals.open || 0
+  const cash = state.cash
 
   const winMonths = (winCard && winCard.months) || []
   const winSeries = (winCard && winCard.figure)
     ? (winMonths.length >= 2
         ? winMonths.slice(-6).map(m => { const tot = (m.won || 0) + (m.lost || 0); return tot ? Math.round((100 * m.won) / tot) : 0 })
         : (weeklyWin.length >= 2 ? weeklyWin : null))
-    : (!hideFees && deals.some(d => d.status === 'open') ? weightedTrend : null)
+    : null
 
   const timeRows = (timeCard && timeCard.rows) || []
   const avgStageDays = (() => {
@@ -12996,7 +12996,6 @@ function ReportsInsights({ state, data }) {
     .slice(0, 3)
   const lead = (stagesCard && stagesCard.says && stagesCard.says[0])
     || (totals.open ? 'Pipeline holds ' + plural(totals.open, 'open ' + pb.terms.deal, 'open ' + pb.terms.deals) + (!hideFees && totals.open_value ? ' totaling ' + money(totals.open_value, pb.currency) : '') + '.' : 'Desk overview ready.')
-  const pipePctDelta = pipeTrend[0] > 0 ? Math.round(((pipeTrend[pipeTrend.length - 1] - pipeTrend[0]) / pipeTrend[0]) * 100) : 0
 
   // 14-day rhythm
   const rhythm = (Array.isArray(data.rhythm) && data.rhythm.length) ? data.rhythm : buildFallbackRhythm(state.activity)
@@ -13023,8 +13022,7 @@ function ReportsInsights({ state, data }) {
         h('div', { className: 'stoa-repstat-lbl' }, !hideFees ? 'Active Pipeline' : 'Open ' + cap(pb.terms.deals)),
         h('div', { className: 'stoa-repstat-val' }, !hideFees ? moneyOrZero(totals.open_value, pb.currency) : String(totals.open || 0)),
         h('div', { className: 'stoa-repstat-foot' },
-          h('span', { className: 'stoa-repstat-sub', 'data-tone': pipePctDelta >= 0 ? 'good' : '' }, (pipePctDelta >= 0 ? '+' : '') + pipePctDelta + '% · 6 wk'),
-          h(SparklineSvg, { points: pipeTrend, color: 'var(--stoa-accent)', invertGood: false }))),
+          h('span', { className: 'stoa-repstat-sub' }, plural(totals.open || 0, 'open ' + pb.terms.deal, 'open ' + pb.terms.deals)))),
       h('div', { className: 'stoa-repstat' },
         h('div', { className: 'stoa-repstat-lbl' }, !hideFees && cash ? 'Collected (Month)' : cap(pb.won.label)),
         h('div', { className: 'stoa-repstat-val' }, !hideFees && cash ? moneyOrZero(cash.strip.collected_month.value, pb.currency) : (!hideFees ? moneyOrZero(totals.won_value, pb.currency) : String(totals.won || 0))),
@@ -13466,10 +13464,7 @@ function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exp
   const [busy, setBusy] = useState(false)
   const n = picked.length
   const targets = thing === 'accounts' ? picked.flatMap(row => row.targets || []) : []
-  const said = result => {
-    const skipped = result.skipped || []
-    return skipped.length ? '  ' + plural(skipped.length, 'was', 'were') + ' left as ' + (skipped.length === 1 ? 'it was' : 'they were') + ' (' + skipped[0].name + ': ' + skipped[0].why + (skipped.length > 1 ? ', and ' + (skipped.length - 1) + ' more' : '') + ').' : ''
-  }
+  const said = leftAsTheyWere
   const apply = (body, done) => {
     setBusy(true)
     rest('/database/change', { method: 'POST', body: { ids: picked.map(row => row.id), ...body } }).then(result => {
@@ -13891,7 +13886,17 @@ const ACT_FILTERS = [
 /** The Log tab: chronological activity grouped by date, with kind filters, quick deal jump, and undo/restore. */
 function ActivityLog({ state, openRecord }) {
   const [kindFilter, setKindFilter] = useState('all')
+  const [upTo, setUpTo] = useState(100)
+  const pipe = useContext(InPipe)
   const entries = state.activity || []
+  // The page's own feed is only the desk's latest lines. The log is read for itself, so a filter shows every line of
+  // its kind and older lines can be asked for. It is read again when something new is logged.
+  const newest = entries.length ? entries[0].id : 0
+  const query = useQuery({ queryKey: ['stoa', 'activity', 'log', pipe || '', kindFilter, upTo, newest],
+    queryFn: () => rest('/activity?limit=' + upTo + (kindFilter === 'all' ? '' : '&kind=' + kindFilter), inPipe(pipe)), staleTime: 1500 })
+  const lastRead = useRef(null)
+  if (query.data) lastRead.current = { kind: kindFilter, ...query.data }
+  const read = query.data || (lastRead.current && lastRead.current.kind === kindFilter ? lastRead.current : null)
   const dealIds = useMemo(() => new Set((state.deals || []).map(item => item.id)), [state.deals])
   const matchesKind = entry => {
     const k = String(entry.kind || '').toLowerCase()
@@ -13900,7 +13905,7 @@ function ActivityLog({ state, openRecord }) {
     if (kindFilter === 'updates') return k === 'updated' || k === 'person' || k === 'invoice' || k === 'undo' || k === 'removed'
     return true
   }
-  const filtered = entries.filter(matchesKind)
+  const filtered = read ? read.activity : entries.filter(matchesKind)
   const groups = []
   let curDay = null
   for (const entry of filtered) {
@@ -13921,7 +13926,7 @@ function ActivityLog({ state, openRecord }) {
         ACT_FILTERS.map(item => h('button', { type: 'button', key: item[0], className: 'stoa-actpill',
           'data-on': kindFilter === item[0] ? '1' : '0', 'aria-pressed': kindFilter === item[0],
           onClick: () => setKindFilter(item[0]) }, item[1]))),
-      h('span', { className: 'stoa-num' }, filtered.length === entries.length ? entries.length + ' entries' : filtered.length + ' of ' + entries.length)),
+      h('span', { className: 'stoa-num' }, read && read.more ? 'latest ' + filtered.length : plural(filtered.length, 'entry', 'entries'))),
     filtered.length ? groups.map(group => h('div', { key: group.label },
       h('div', { className: 'stoa-actday' },
         h('span', { className: 'stoa-eyebrow' }, group.label),
@@ -13939,7 +13944,9 @@ function ActivityLog({ state, openRecord }) {
           entry.can_undo ? h(Btn, { kind: 'quiet', title: 'This is the last change on ' + entry.name + ': put it back as it was', onClick: () => undo(entry.deal, entry.op) },
             h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(Icon, { name: 'back', size: 13 }), 'Undo')) : null,
           entry.can_restore ? h(Btn, { kind: 'quiet', title: entry.name + ' was taken off the desk, not destroyed', onClick: () => putBack(entry.deal) }, 'Put back') : null)))))
-      : h('p', { className: 'stoa-sub' }, 'No log entries match this filter.'))
+      : h('p', { className: 'stoa-sub' }, read ? 'Nothing of this kind has been logged yet.' : 'Reading the log…'),
+    read && read.more ? h('div', { style: { marginTop: 10 } },
+      h(Btn, { kind: 'quiet', disabled: query.isFetching, onClick: () => setUpTo(upTo + 200) }, query.isFetching ? 'Reading…' : 'Show earlier')) : null)
 }
 
 const RAIL_PATHS = {

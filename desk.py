@@ -8,7 +8,6 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import hashlib
-import io
 import json
 import logging
 import contextvars
@@ -108,6 +107,15 @@ KEYS = (
      "check": "Asks for the id of one meeting. Free."},
 )
 LOG_KINDS = ("note", "call", "email", "meeting", "task")
+
+
+class _Stopped(Exception):
+    """One step of an action made of several was refused. Raised inside the action so that the steps before it are
+    taken back; it carries what the refused step answered."""
+
+    def __init__(self, result: dict):
+        super().__init__(str(result.get("error") or ""))
+        self.result = result
 HANDOFF_FRESH = 90  # seconds a "Drafting..." line is believed without news (a restart loses the watcher that clears it)
 DESKTOP_FRESH = 90  # seconds since the Desktop app or Webapp half last checked in for it to count as open
 TOUR_MARKER = "tour.json"       # in the data folder while sample data is on show; it names the example and its file
@@ -1683,6 +1691,52 @@ class Desk:
                                    "Everything else was saved." % self.playbook().terms["deal"])
         return out
 
+    def wrap_up(self, ref: Any, said: dict, actor: str = "") -> dict:
+        """The end of a call or a meeting, saved as one action: someone met on it (``person``), what was said
+        (``text``, a ``kind``), the step that is now done (``done``, in its own words), the next one (``next_step``,
+        ``next_due``) and the ``stage``. All of it is written or none of it is, and one undo takes all of it back.
+
+        Sent twice, it is saved once: ``call`` names the call, and what was said on a call already on the record's
+        log is not logged again; a step is only marked done while it is still the record's next step."""
+        deal, error = self._resolve(ref)
+        if error:
+            return error
+        said, playbook, actor = said or {}, self.playbook(), actor or self.actor()
+        on = {"deal": deal["id"]}
+        person = said.get("person") if isinstance(said.get("person"), dict) else {}
+        text, call = str(said.get("text") or "").strip(), str(said.get("call") or "").strip()[:200]
+        next_step = str(said.get("next_step") or "").strip()
+        follow = {"next_step": next_step, "next_due": str(said.get("next_due") or "") if next_step else ""}
+        finished = str(said.get("done") or "").strip()
+        stage = playbook.resolve_stage(str(said.get("stage") or "")) if said.get("stage") else ""
+        steps: list = []
+        if text and not (call and self.store.logged(deal["id"], call)):
+            steps.append(lambda: self.deal(dict(on, action="log", kind=said.get("kind") or "call", text=text, ref=call), actor=actor))
+        if str(person.get("name") or "").strip():
+            steps.append(lambda: self.contact(dict({key: person.get(key) for key in ("name", "role", "title", "email") if person.get(key)},
+                                                   action="add", **on), actor=actor))
+        if finished and finished == deal["next_step"].strip():
+            steps.append(lambda: self.deal(dict(on, action="done", **follow), actor=actor))
+        elif next_step and (next_step != deal["next_step"].strip() or (follow["next_due"] and follow["next_due"] != deal["next_due"])):
+            steps.append(lambda: self.deal(dict(on, action="update", **follow), actor=actor))
+        if said.get("stage") and not stage:
+            return {"ok": False, "error": "unknown stage '%s'. Nothing was saved." % str(said["stage"])[:40]}
+        if stage and deal["status"] == "open" and stage != deal["stage"]:
+            steps.append(lambda: self.deal(dict(on, action="move", stage=stage), actor=actor))
+        try:
+            with self.store.operation():
+                for step in steps:
+                    result = step()
+                    if not result.get("ok"):
+                        raise _Stopped(result)             # leaving the operation this way takes back the steps before it
+        except _Stopped as stopped:
+            why = str(stopped.result.get("error") or "It could not be saved").replace(" Nothing was changed.", "").rstrip(".")
+            return dict(stopped.result, ok=False, error="%s. Nothing from this call was saved." % why)
+        fresh = self.store.get(deal["id"])
+        if steps:
+            self._changed(fresh)
+        return {"ok": True, "action": "wrap_up", "saved": len(steps), "deal": self.view(fresh, playbook, activities=3)}
+
     def undo(self, ref: Any, op: str = "", actor: str = "") -> dict:
         """Take back the last action on a record (and the one before it, if asked again), or the action
         ``op``. Nothing is taken back when a value it set has been changed again since: the answer says
@@ -2724,7 +2778,7 @@ class Desk:
     def clients(self) -> list:
         """Every client the desk works for: the companies its searches are for, and any company with billing terms.
         For the page's list of clients and the agent's overview."""
-        playbook, touches = self.playbook(), self.store.touches()
+        touches = self.store.touches()
         groups = {row["key"]: row for row in self.store.grps()}
         deals = self.store.list(status="all")
         out: dict = {}
@@ -4143,7 +4197,6 @@ class Desk:
 
     def export(self, args: dict) -> dict:
         action = str(args.get("action") or "export").lower()
-        playbook = self.playbook()
         scope, label, error = self.export_scope(args.get("group"))
         if error and action in ("export", "table"):
             return dict(error, error=error["error"] + ". Nothing was written.")

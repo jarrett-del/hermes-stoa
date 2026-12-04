@@ -74,8 +74,9 @@ function companies(weightsMap) {
     const buyer = (c.people || [])[0] || null;                 // what the rank counts, as the Stoa page does
     const lead = (c.people || []).find(p => !p.gone) || null;      // who to ask for: someone still there
     const days = c.signal && c.signal_date ? Math.max(0, Math.round((now - new Date(c.signal_date + 'T12:00:00').getTime()) / 86400000)) : null;
-    const timing = !c.signal ? 6 + hashOf(c.id) % 14 : days === null || isNaN(days) ? 58 : clamp(Math.round(100 - days * 0.9), 30, 100);
-    out.push(Object.assign({}, c, { segment: c.segment || segment.name, score, weighed, buyer, lead, reason: Boolean(c.signal), days: isNaN(days) ? null : days, timing, uses: c.uses || '',
+    // No reason to call is 0. `spread` is only where such a dot is drawn, so they do not all sit on one spot: never shown, never ranked.
+    const timing = !c.signal ? 0 : days === null || isNaN(days) ? 58 : clamp(Math.round(100 - days * 0.9), 30, 100);
+    out.push(Object.assign({}, c, { segment: c.segment || segment.name, score, weighed, buyer, lead, reason: Boolean(c.signal), days: isNaN(days) ? null : days, timing, spread: 6 + hashOf(c.id) % 14, uses: c.uses || '',
       rank: Math.round(score * 0.65 + timing * 0.35) + (buyer ? 2 : 0) }));
   }));
   return out;
@@ -269,7 +270,7 @@ function drawMatrix() {
 
   const placed = LIST.map(c => {
     const h = hashOf(c.id), ang = (h % 360) * Math.PI / 180, rad = ((h >> 8) % 9) - 2;
-    const x = clamp(px(c.timing) + Math.cos(ang) * rad, ml + 14, W - mr - 14);
+    const x = clamp(px(c.reason ? c.timing : c.spread) + Math.cos(ang) * rad, ml + 14, W - mr - 14);
     const y = clamp(py(c.score) + Math.sin(ang) * rad, mt + 14, H - mb - 14);
     const band = bandOf(c.rank), r = band === 1 ? 8.5 : band === 2 ? 7 : 5.8;
     return { c, id: c.id, x, y, r, band };
@@ -343,7 +344,7 @@ function pointMatrix(id) {
   msvg.querySelectorAll('.pg-matrix-lbl').forEach(el => { const same = n && el.dataset.id === n.id; el.dataset.lit = !n ? '' : same ? 'hot' : 'off'; if (same) el.dataset.on = '1'; });
   if (!n) { mtip.hidden = true; return; }
   const c = n.c;
-  mtip.innerHTML = '<b>' + esc(c.company) + '</b>' + squares(c.score) + '<span class="stoa-sub">  fit ' + c.score + ' · signal ' + c.timing + '</span>' +
+  mtip.innerHTML = '<b>' + esc(c.company) + '</b>' + squares(c.score) + '<span class="stoa-sub">  fit ' + c.score + (c.reason ? ' · signal ' + c.timing : ' · no signal') + '</span>' +
     '<div class="sd-dial-tipband" data-band="' + n.band + '">' + BANDS[n.band - 1] + '</div>' +
     (c.signal ? '<div><span class="stoa-chip">' + esc(c.signal) + '</span></div>' : '');
   const w = matBox.clientWidth || 600, left = n.x + 260 > w ? n.x - 252 : n.x + 18;

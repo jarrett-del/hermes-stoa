@@ -221,6 +221,48 @@ def hello() -> dict:
     return {"ok": True, "playbook": d.playbook().name}
 
 
+# The kinds of line each of the Log tab's filters shows.
+LOG_FILTERS = {"stages": ("stage", "created", "restored"), "notes": ("call", "meeting", "email", "note"),
+               "updates": ("updated", "person", "invoice", "undo", "removed")}
+
+
+def _log_lines(d, rows: list, names: dict) -> list:
+    """Lines of the desk's log as the page shows them, newest first. One Undo is offered per action, on its first
+    line, and only while it is still the last thing done to its record; a record taken off the desk gets one offer
+    to put it back."""
+    last = d.store.undoables()      # per record, the last action that still stands
+    offered = set()                 # one Undo per action, on its first line
+    gone: dict = {}                 # records taken off the desk that still have lines in the log: their names, and one offer each to put them back
+    activity = []
+    for a in rows:
+        can = bool(a.get("op")) and not a.get("undone") and last.get(a["deal_id"]) == a.get("op") and a["deal_id"] in names
+        if a["deal_id"] not in names and a["deal_id"] not in gone:
+            gone[a["deal_id"]] = {"name": (d.store.get(a["deal_id"], archived=True) or {}).get("name", ""), "offered": False}
+        off = gone.get(a["deal_id"])
+        activity.append({"id": a["id"], "deal": a["deal_id"], "name": names.get(a["deal_id"]) or (off or {}).get("name") or a["deal_id"],
+                         "at": a["at"], "kind": a["kind"], "text": a["text"], "by": a["actor"], "op": a.get("op") or "",
+                         "undone": bool(a.get("undone")), "can_undo": can and a["op"] not in offered,
+                         "can_restore": bool(off and off["name"] and not off["offered"])})
+        if can:
+            offered.add(a["op"])
+        if off:
+            off["offered"] = True
+    return activity
+
+
+@router.get("/activity")
+def activity(deals: str = "", kind: str = "", limit: int = 100) -> dict:
+    """The desk's log, read for itself and not cut from the page's short feed: every line of one kind (``kind``:
+    stages, notes or updates) for the Log tab, or the lines of a few records (``deals``, their ids with commas between)
+    for the touchpoints of someone who is on them. ``more`` says there are older lines than these."""
+    d = desk()
+    limit = max(1, min(int(limit or 100), 1000))
+    wanted = [part for part in (piece.strip() for piece in str(deals or "").split(",")) if part][:50]
+    rows = d.store.activities(limit=limit + 1, deals=wanted if deals else None, kinds=LOG_FILTERS.get(str(kind or "").lower()))
+    names = {deal["id"]: deal["name"] for deal in d.store.list(status="all")}
+    return {"activity": _log_lines(d, rows[:limit], names), "more": len(rows) > limit}
+
+
 @router.get("/state")
 def state() -> dict:
     d = desk()
@@ -257,23 +299,7 @@ def state() -> dict:
             "room": d.markets.room(market["id"]),
             "counts": {"mapped": summary["numbers"]["companies"], "tracked": summary["numbers"]["in_pipeline"],
                        "dismissed": summary["numbers"]["dismissed"]}})
-    last = d.store.undoables()      # per record, the last action that still stands
-    offered = set()                 # one Undo per action, on its first line
-    gone: dict = {}                 # records taken off the desk that still have lines in the log: their names, and one offer each to put them back
-    activity = []
-    for a in d.store.activities(limit=40):
-        can = bool(a.get("op")) and not a.get("undone") and last.get(a["deal_id"]) == a.get("op") and a["deal_id"] in names
-        if a["deal_id"] not in names and a["deal_id"] not in gone:
-            gone[a["deal_id"]] = {"name": (d.store.get(a["deal_id"], archived=True) or {}).get("name", ""), "offered": False}
-        off = gone.get(a["deal_id"])
-        activity.append({"id": a["id"], "deal": a["deal_id"], "name": names.get(a["deal_id"]) or (off or {}).get("name") or a["deal_id"],
-                         "at": a["at"], "kind": a["kind"], "text": a["text"], "by": a["actor"], "op": a.get("op") or "",
-                         "undone": bool(a.get("undone")), "can_undo": can and a["op"] not in offered,
-                         "can_restore": bool(off and off["name"] and not off["offered"])})
-        if can:
-            offered.add(a["op"])
-        if off:
-            off["offered"] = True
+    activity = _log_lines(d, d.store.activities(limit=40), names)
     open_deals = [x for x in deals if x["status"] == "open"]
     tour = d.tour()
     here, pipes = d.current(), []
@@ -441,6 +467,22 @@ def person(deal_id: str, body: dict = Body(...)) -> dict:
     return {"ok": True, "exists": bool(result.get("exists")), "people": result["people"][1:], "last": _last(d, deal_id)}
 
 
+@router.post("/deal/{deal_id}/call")
+def call(deal_id: str, body: dict = Body(...)) -> dict:
+    """The end of a call or a meeting, saved as one action: someone met on it, what was said, the step now done, the
+    next one and the stage. All of it is written or none of it is, so pressing Finish again after something went wrong
+    cannot log the call twice, and one Undo takes all of it back."""
+    d = desk()
+    if d.store.get(deal_id) is None:
+        raise HTTPException(404, "no such record")
+    allowed = ("person", "kind", "text", "call", "done", "next_step", "next_due", "stage")
+    result = d.wrap_up(deal_id, {k: body[k] for k in allowed if k in (body or {})}, actor=_actor(d))
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error") or "could not save")
+    d.announce()
+    return {"ok": True, "saved": result["saved"], "last": _last(d, deal_id)}
+
+
 @router.post("/deal/{deal_id}/invoice")
 def invoice(deal_id: str, body: dict = Body(...)) -> dict:
     """add | send | pay | void | update | remove an invoice on a record: the same path as the agent's tool."""
@@ -483,7 +525,9 @@ def group(body: dict = Body(...)) -> dict:
         raise HTTPException(400, "say which one")
     changes = {key: body[key] for key in ("client", "status", "value", "note", "fields") if key in body}
     if body.get("domain") is not None and body.get("company"):      # an account that is a company: its email domain is kept on the company
-        d.company(str(body["company"]), domain=str(body["domain"]))
+        known = d.company(str(body["company"]), domain=str(body["domain"]))
+        if not known.get("ok"):         # a new account: no record names the company yet, so it was not found. Its domain is kept all the same.
+            d.store.org_put(str(body["company"]), domain=str(body["domain"]), actor=_actor(d))
         if not changes and not body.get("to"):
             d.announce()
     if body.get("to"):
@@ -1162,7 +1206,7 @@ def market_rename(market_id: str, body: dict = Body(...)) -> dict:
 def market_edit(market_id: str, body: dict = Body(default=None)) -> dict:
     """Edit a map's segments, reading, implications, or requirements."""
     d = desk()
-    result = d.markets.edit_market(market_id, body if isinstance(body, dict) else {})
+    result = d.markets.edit_market(market_id, body if isinstance(body, dict) else {}, actor=_actor(d))
     d.announce()
     return result
 

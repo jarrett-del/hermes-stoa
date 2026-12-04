@@ -32,6 +32,7 @@ def _load_package():
 stoa = _load_package()
 import fixture  # noqa: E402  (tests/fixture.py: the small desk most tests start from)
 from stoa import cards, demo, schemas, sources  # noqa: E402
+from stoa import market as market_module  # noqa: E402
 from stoa.desk import Desk  # noqa: E402
 from stoa.playbook import Library, Playbook, PlaybookError, validate  # noqa: E402
 from stoa.slackdesk import ACTIONS, SlackDesk  # noqa: E402
@@ -202,6 +203,53 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(got["deal"]["activity"][0]["text"], "Updated next_step, next_due")
         self.assertIn("Good call.", [a["text"] for a in got["deal"]["activity"]])
         self.assertIn("Next: Send JD", got["card"])
+
+    def wrapped(self, deal, **more):
+        said = dict({"person": {"name": "Priya Nair", "role": "Hiring manager"}, "kind": "call", "text": "Wants to move fast.", "call": "call:1",
+                     "done": "Send JD", "next_step": "Book the panel", "next_due": "2031-03-04", "stage": "Screened"}, **more)
+        return self.desk.wrap_up(deal["id"], said, actor="Jo")
+
+    def test_the_end_of_a_call_is_saved_as_one_action_and_taken_back_as_one(self):
+        deal = self.add(next_step="Send JD")
+        done = self.wrapped(deal)
+        self.assertTrue(done["ok"], done)
+        self.assertEqual(done["saved"], 4)                             # the person, what was said, the step and the stage
+        now = self.desk.store.get(deal["id"])
+        self.assertEqual((now["stage"], now["next_step"], now["next_due"]), ("screened", "Book the panel", "2031-03-04"))
+        self.assertIn("Priya Nair", [person["name"] for person in self.desk.people(now)])
+        said = [entry["text"] for entry in self.desk.store.activities(deal["id"], limit=50)]
+        self.assertIn("Wants to move fast.", said)
+        self.assertIn("Done: Send JD", said)
+        undone = self.desk.undo(deal["id"])                            # one undo, named for what was said, takes all of it back
+        self.assertTrue(undone["ok"] and "Wants to move fast." in undone["undid"], undone)
+        back = self.desk.store.get(deal["id"])
+        self.assertEqual((back["stage"], back["next_step"]), (deal["stage"], "Send JD"))
+        self.assertNotIn("Priya Nair", [person["name"] for person in self.desk.people(back)])
+
+    def test_a_call_that_cannot_all_be_saved_saves_none_of_it(self):
+        deal = self.add(next_step="Send JD")
+        before = len(self.desk.store.activities(deal["id"], limit=50))
+        stopped = self.wrapped(deal, next_due="when the cows come home")       # the third step of four is refused
+        self.assertFalse(stopped["ok"])
+        self.assertIn("Nothing from this call was saved.", stopped["error"])
+        still = self.desk.store.get(deal["id"])
+        self.assertEqual((still["stage"], still["next_step"]), (deal["stage"], "Send JD"))
+        self.assertNotIn("Priya Nair", [person["name"] for person in self.desk.people(still)])
+        self.assertEqual(len(self.desk.store.activities(deal["id"], limit=50)), before)
+        self.assertTrue(self.wrapped(deal)["ok"])                      # and pressing Finish again logs the call once
+        said = [entry["text"] for entry in self.desk.store.activities(deal["id"], limit=50)]
+        self.assertEqual(said.count("Wants to move fast."), 1)
+        self.assertFalse(self.wrapped(deal, stage="nonsense")["ok"])
+
+    def test_the_end_of_a_call_sent_twice_is_saved_once(self):
+        deal = self.add(next_step="Send JD")
+        self.assertEqual(self.wrapped(deal)["saved"], 4)
+        count = len(self.desk.store.activities(deal["id"], limit=50))
+        again = self.wrapped(deal)                                     # the answer to the first was lost on the way back
+        self.assertTrue(again["ok"])
+        self.assertEqual(len(self.desk.store.activities(deal["id"], limit=50)), count)
+        self.assertEqual(self.desk.store.get(deal["id"])["next_step"], "Book the panel")       # not marked done by the repeat
+        self.assertEqual(self.desk.wrap_up(deal["id"], {"text": "A second call.", "kind": "meeting", "call": "call:2"})["saved"], 1)
 
     def test_channel_allowlist(self):
         self.assertTrue(self.desk.allowed({"platform": "slack", "chat_id": "C1"}))
@@ -1004,6 +1052,72 @@ class MarketTests(unittest.TestCase):
         shown = self.market({"action": "show"})
         self.assertEqual([(c["company"], c["why"]) for c in shown["first_calls"]], [("H1", "Knows us")])
         self.assertEqual((shown["market"]["reading"], shown["market"]["implications"]), ("Thin market.", ["Go wide"]))
+
+    def fintech(self, segments=3):
+        self.desk.markets.define({"name": "Fintech Compliance", "brief": "Compliance teams in US fintech.",
+                                  "segments": [{"name": "Segment %d" % n} for n in range(1, segments + 1)],
+                                  "requirements": ["Own compliance team", "Sponsor bank"]})
+        self.desk.markets.add({"market": "Fintech Compliance", "companies": [
+            {"company": "Meridian Pay", "segment": "Segment 1", "requirements": {"Own compliance team": "3 analysts", "Sponsor bank": "Column"}}]})
+        return self.desk.markets
+
+    def evidence(self):
+        shown = self.desk.markets.show({"market": "Fintech Compliance"})
+        company = next(c for seg in shown["segments"] for c in seg["companies"] if c["company"] == "Meridian Pay")
+        return {req["label"]: req.get("evidence") or req.get("shown") for req in company["requirements"]}, company["fit"]
+
+    def test_editing_a_map_never_cuts_it_to_fit(self):
+        maps = self.fintech(segments=15)                # the agent may define more segments than the editor offers
+        names = lambda: [seg["name"] for seg in maps._market("Fintech Compliance")["segments"]]     # noqa: E731
+        self.assertEqual(len(names()), 15)
+        self.assertTrue(maps.edit_market("Fintech Compliance", {"reading": "A new reading."})["ok"])
+        self.assertEqual(len(names()), 15)              # another part edited: the segments are as they were
+        same = [{"from": name, "name": name} for name in names()]
+        self.assertTrue(maps.edit_market("Fintech Compliance", {"segments": same})["ok"])
+        self.assertEqual(len(names()), 15)              # all fifteen sent back: all fifteen kept (it was once cut to twelve)
+        more = maps.edit_market("Fintech Compliance", {"segments": same + [{"name": "One too many"}]})
+        self.assertFalse(more["ok"])
+        self.assertIn("Nothing was saved", more["error"])
+        for nothing in ([], [{"name": "  "}]):          # an empty list once wiped every definition
+            self.assertFalse(maps.edit_market("Fintech Compliance", {"segments": nothing})["ok"])
+        self.assertEqual(len(names()), 15)
+        nine = maps.edit_market("Fintech Compliance", {"requirements": ["Requirement %d" % n for n in range(9)]})
+        self.assertFalse(nine["ok"])
+        self.assertEqual(maps.show({"market": "Fintech Compliance"})["market"]["requirements"], ["Own compliance team", "Sponsor bank"])
+
+    def test_evidence_for_a_requirement_taken_off_a_map_is_put_aside_and_comes_back(self):
+        maps = self.fintech()
+        self.assertEqual(self.evidence(), ({"Own compliance team": "3 analysts", "Sponsor bank": "Column"}, 5))
+        # Renamed with nothing to say what it was called before: once, that deleted its evidence on every company.
+        self.assertTrue(maps.edit_market("Fintech Compliance", {"requirements": ["Dedicated risk team", "Sponsor bank"]})["ok"])
+        self.assertEqual(self.evidence()[0]["Sponsor bank"], "Column")
+        self.assertFalse(self.evidence()[0].get("Dedicated risk team"))        # a new requirement: nothing is checked against it yet
+        self.assertTrue(maps.edit_market("Fintech Compliance", {"requirements": ["Own compliance team", "Sponsor bank"]})["ok"])
+        self.assertEqual(self.evidence(), ({"Own compliance team": "3 analysts", "Sponsor bank": "Column"}, 5))      # put back: its evidence is still there
+
+    def test_an_edit_does_not_write_over_what_changed_while_the_editor_was_open(self):
+        maps = self.fintech()
+        opened = {"segments": ["Segment 1", "Segment 2", "Segment 3"], "requirements": ["Own compliance team", "Sponsor bank"]}
+        self.desk.markets.define({"name": "Fintech Compliance", "segments": [{"name": "Segment 1"}, {"name": "Segment 2"}, {"name": "Segment 3"}, {"name": "Crypto ramps"}]})
+        stale = maps.edit_market("Fintech Compliance", {"segments": [{"name": "Segment 1"}], "was": opened})
+        self.assertFalse(stale["ok"])
+        self.assertIn("changed while you were editing", stale["error"])
+        self.assertIn("Crypto ramps", [seg["name"] for seg in maps._market("Fintech Compliance")["segments"]])
+        # A part nobody touched since is saved, and the edit is on the ledger with what it replaced.
+        self.assertTrue(maps.edit_market("Fintech Compliance", {"requirements": ["Sponsor bank"], "was": opened}, actor="Jo")["ok"])
+        with self.desk.store._conn() as conn:
+            line = dict(conn.execute("SELECT * FROM ledger WHERE entity = 'market' ORDER BY seq DESC LIMIT 1").fetchone())
+        self.assertEqual((line["actor"], line["summary"]), ("Jo", "Edited the map Fintech Compliance: requirements"))
+        self.assertEqual([c["label"] for c in json.loads(line["before"])["criteria"]], ["Own compliance team", "Sponsor bank"])
+
+    def test_a_map_edit_that_fails_part_way_keeps_nothing(self):
+        maps = self.fintech()
+        with mock.patch.object(market_module, "_unpack_target", side_effect=RuntimeError("the disk")):
+            with self.assertRaises(RuntimeError):       # it fails while the companies are being re-scored
+                maps.edit_market("Fintech Compliance", {"segments": [{"from": "Segment 1", "name": "Renamed"}], "requirements": ["Sponsor bank"]})
+        still = maps._market("Fintech Compliance")
+        self.assertEqual([seg["name"] for seg in still["segments"]][0], "Segment 1")       # the rename was once kept
+        self.assertEqual(self.evidence()[0], {"Own compliance team": "3 analysts", "Sponsor bank": "Column"})
 
     def test_edit_market_and_edit_target_rescore(self):
         self.desk.markets.define({
@@ -5113,6 +5227,31 @@ console.log(JSON.stringify(out))"""
         self.api.person(marcus, {"verb": "add", "name": "Lena Ortiz", "email": "lena@kestrel.example"})
         self.assertEqual((self.api.deal(dana)["people"][0]["also_on"], self.api.deal(marcus)["people"][0]["id"]), (1, people[0]["id"]))
         self.assertEqual((self.api.setup()["data"]["archived"], self.api.setup()["data"]["ledger"] > 5), (0, True))
+
+    def test_the_log_is_read_for_itself_and_not_cut_from_the_last_forty_lines(self):
+        # The page's own feed is the desk's last 40 lines. The Log tab's filters and a person's touchpoints once
+        # looked only in those, so on a busy desk a call from last month was "not logged".
+        dana, marcus = self.desk.store.find("Dana Whitfield")["id"], self.desk.store.find("Marcus Oyelaran")["id"]
+        self.api.act(dana, {"verb": "log", "kind": "call", "text": "The first call with Dana."})
+        for n in range(45):
+            self.api.act(marcus, {"verb": "update", "next_step": "Step %d" % n})
+        self.assertNotIn("The first call with Dana.", [line["text"] for line in self.api.state()["activity"]])
+        notes = self.api.activity(kind="notes")
+        self.assertIn("The first call with Dana.", [line["text"] for line in notes["activity"]])
+        self.assertTrue(all(line["kind"] in ("call", "meeting", "email", "note") for line in notes["activity"]))
+        hers = self.api.activity(deals=dana, limit=8)
+        self.assertIn("The first call with Dana.", [line["text"] for line in hers["activity"]])
+        self.assertEqual({line["deal"] for line in hers["activity"]}, {dana})
+        page = self.api.activity(limit=10)
+        self.assertEqual((len(page["activity"]), page["more"]), (10, True))
+        self.assertEqual(self.api.activity(deals="no-such-record")["activity"], [])
+
+    def test_a_new_account_keeps_the_email_domain_typed_with_it(self):
+        # No record names the company yet, so it cannot be looked up by its records; the domain was once dropped
+        # here while the page said the account was open.
+        made = self.api.group({"name": "Halden Group", "new": True, "company": "Halden Group", "domain": "Halden.example"})
+        self.assertTrue(made["created"])
+        self.assertEqual(self.desk.store.org_get("Halden Group")["domain"], "halden.example")
 
     def test_the_page_keeps_a_group_and_its_people_and_decides_several_proposals(self):
         api, search = self.api, "Staff Backend · Northwind"

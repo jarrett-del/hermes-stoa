@@ -26,6 +26,13 @@ FIELDS = ("domain", "segment", "size", "location", "why", "signal", "source")
 ACCOUNT_WORDS = ("account", "client", "company", "customer", "buyer")
 SIZE_BANDS = ((50, "1–49"), (200, "50–199"), (1000, "200–999"), (10 ** 12, "1,000+"))
 MAX_PEOPLE, MAX_CRITERIA, MAX_FIRST_CALLS, MAX_SEGMENTS = 6, 8, 7, 12
+
+
+class _NotSaved(Exception):
+    """An edit that is refused as a whole. Raised inside the write, so that nothing of it is kept; what it says is
+    what the person is told."""
+
+
 # Words in a job title that say how senior someone is or where they sit, not what they do.
 TITLE_NOISE = frozenset("""manager managing head director senior junior vice president chief officer lead leader principal associate assistant
     executive global regional national north south east west america american americas europe emea apac latam international interim
@@ -1205,107 +1212,156 @@ class Markets:
         self._refresh(market["id"])
         return {"ok": True, "id": market["id"], "name": name}
 
-    def edit_market(self, ref: Any, body: dict) -> dict:
-        """Edit a map's segments, reading, implications, or requirements, and re-score auto-fit targets."""
-        market = self._market(ref)
-        if market is None:
+    def edit_market(self, ref: Any, body: dict, actor: str = "") -> dict:
+        """Edit a map's brief, segments, reading, implications or requirements, and re-score the targets whose fit is
+        worked out from the requirements.
+
+        It is one write: saved whole or not at all, and kept on the ledger with what it replaced. Nothing is cut to
+        fit: more segments or requirements than a map holds is refused, and so is a list with nothing in it. With
+        ``was`` (each part as the editor showed it when it opened), a part that has changed since is refused too, so
+        an edit never writes over what the agent defined in the meantime. Evidence checked against a requirement
+        that is taken off the map is put aside on each target, not deleted, and comes back when the requirement does."""
+        found = self._market(ref)
+        if found is None:
             return {"ok": False, "error": "That map is no longer on the desk."}
         body = body if isinstance(body, dict) else {}
-        brief = market.get("brief") or ""
-        if "brief" in body:
-            new_brief = _clean(body.get("brief"), 1200)
-            if new_brief or not brief:
-                brief = new_brief
-        segments = list(market.get("segments") or [])
-        renames = []
-        if "segments" in body and isinstance(body["segments"], list):
-            next_segs, seen_seg = [], set()
-            for raw in body["segments"][:MAX_SEGMENTS]:
-                if isinstance(raw, str):
-                    raw = {"name": raw}
-                if not isinstance(raw, dict):
-                    continue
-                sname = _clean(raw.get("name"), 80)
-                if not sname or sname.lower() in seen_seg:
-                    continue
-                seen_seg.add(sname.lower())
-                sdesc = _clean(raw.get("description"), 240)
-                old_name = _clean(raw.get("from"), 80)
-                if old_name and old_name.lower() != sname.lower():
-                    renames.append((old_name, sname))
-                next_segs.append({"name": sname, "description": sdesc})
-            segments = next_segs
-        detail = dict(market.get("detail") or {})
-        if "implications" in body and isinstance(body["implications"], list):
-            imps = [_clean(x, 320) for x in body["implications"] if _clean(x, 320)][:5]
-            if imps:
-                detail["implications"] = imps
-            else:
-                detail.pop("implications", None)
-        if "reading" in body:
-            read_text = "\n".join(" ".join(line.split()) for line in str(body.get("reading") or "").splitlines() if line.strip())[:1600]
-            if read_text:
-                detail["reading"] = read_text
-            else:
-                detail.pop("reading", None)
-        rescore_targets = False
-        new_criteria = None
-        if "requirements" in body and isinstance(body["requirements"], list):
-            old_list = list(detail.get("criteria") or [])
-            old_by_key = {c["key"]: c["key"] for c in old_list}
-            old_by_label = {c["label"].lower(): c["key"] for c in old_list}
-            next_crit, seen_keys = [], set()
-            for raw in body["requirements"][:MAX_CRITERIA]:
-                if isinstance(raw, str):
-                    raw = {"label": raw}
-                if not isinstance(raw, dict):
-                    continue
-                label = _clean(raw.get("label") or raw.get("name"), 80)
-                if not label:
-                    continue
-                from_label = _clean(raw.get("from"), 80)
-                cand_key = _clean(raw.get("key"), 80)
-                key = ((old_by_key.get(cand_key) if cand_key else None)
-                       or (old_by_label.get(from_label.lower()) if from_label else None)
-                       or old_by_label.get(label.lower())
-                       or _key(label))
-                if not key:
-                    continue
-                base, suffix = key, 2
-                while key in seen_keys:
-                    key = "%s_%d" % (base[:76], suffix)
-                    suffix += 1
-                seen_keys.add(key)
-                next_crit.append({"key": key, "label": label})
-            detail["criteria"] = next_crit
-            new_criteria = next_crit
-            rescore_targets = True
+        was = body.get("was") if isinstance(body.get("was"), dict) else {}
+        lines = lambda text: "\n".join(" ".join(line.split()) for line in str(text or "").splitlines() if line.strip())[:1600]      # noqa: E731
+        fold = lambda items: [" ".join(str(item or "").split()).lower() for item in (items or [])]                                    # noqa: E731
         stamp = st.now()
-        with self.store._conn() as conn:
-            for old_seg, new_seg in renames:
-                conn.execute("UPDATE targets SET segment = ?, updated_at = ? WHERE market_id = ? AND lower(segment) = lower(?)",
-                             (new_seg, stamp, market["id"], old_seg))
-            conn.execute("UPDATE markets SET brief = ?, segments = ?, detail = ?, updated_at = ? WHERE id = ?",
-                         (brief, json.dumps(segments), json.dumps(detail), stamp, market["id"]))
-            if rescore_targets:
-                keep_keys = {c["key"] for c in (new_criteria or [])}
-                for row in conn.execute("SELECT * FROM targets WHERE market_id = ?", (market["id"],)).fetchall():
-                    t = _unpack_target(dict(row))
-                    td = dict(t["detail"])
-                    checked = dict(td.get("criteria") or {})
-                    pruned = {k: v for k, v in checked.items() if k in keep_keys}
-                    if pruned:
-                        td["criteria"] = pruned
+        try:
+            with self.store._conn(write=True) as conn:
+                row = conn.execute("SELECT * FROM markets WHERE id = ?", (found["id"],)).fetchone()
+                if row is None:
+                    raise _NotSaved("That map is no longer on the desk.")
+                market = _unpack(dict(row))                     # as it stands now, read inside the write
+                detail = dict(market.get("detail") or {})
+                segments = list(market.get("segments") or [])
+                criteria = list(detail.get("criteria") or [])
+                before = {"brief": market.get("brief") or "", "segments": segments, "criteria": criteria,
+                          "reading": detail.get("reading") or "", "implications": list(detail.get("implications") or [])}
+
+                # What the editor showed when it opened, against what is there now.
+                now_is = {"segments": fold(seg.get("name") for seg in segments), "requirements": fold(c["label"] for c in criteria),
+                          "reading": [lines(before["reading"])], "implications": fold(before["implications"])}
+                for part in ("segments", "requirements", "reading", "implications"):
+                    if part not in body or part not in was:
+                        continue
+                    seen = [lines(was[part])] if part == "reading" else fold(was[part] if isinstance(was[part], list) else [])
+                    if seen != now_is[part]:
+                        raise _NotSaved("The %s on this map changed while you were editing. Nothing was saved: close the editor and open it "
+                                        "again to see how it stands now." % part)
+
+                brief = before["brief"]
+                if "brief" in body:
+                    new_brief = _clean(body.get("brief"), 1200)
+                    if new_brief or not brief:
+                        brief = new_brief
+                renames = []
+                if "segments" in body and isinstance(body["segments"], list):
+                    next_segs, seen_seg = [], set()
+                    for raw in body["segments"]:
+                        if isinstance(raw, str):
+                            raw = {"name": raw}
+                        if not isinstance(raw, dict):
+                            continue
+                        sname = _clean(raw.get("name"), 80)
+                        if not sname or sname.lower() in seen_seg:
+                            continue
+                        seen_seg.add(sname.lower())
+                        old_name = _clean(raw.get("from"), 80)
+                        if old_name and old_name.lower() != sname.lower():
+                            renames.append((old_name, sname))
+                        next_segs.append({"name": sname, "description": _clean(raw.get("description"), 240)})
+                    most = max(MAX_SEGMENTS, len(segments))             # a map that already has more keeps them
+                    if len(next_segs) > most:
+                        raise _NotSaved("A map holds up to %d segments and %d were sent. Nothing was saved." % (most, len(next_segs)))
+                    if not next_segs and segments:
+                        raise _NotSaved("A map keeps at least one segment. Nothing was saved.")
+                    segments = next_segs
+                if "implications" in body and isinstance(body["implications"], list):
+                    imps = [_clean(x, 320) for x in body["implications"] if _clean(x, 320)][:5]
+                    if imps:
+                        detail["implications"] = imps
                     else:
-                        td.pop("criteria", None)
-                    new_fit = t["fit"]
-                    if not td.get("fit_set") and new_criteria and pruned:
-                        shown = len([c for c in new_criteria if pruned.get(c["key"])])
-                        new_fit = max(1, int(5 * shown / len(new_criteria) + 0.5))
-                    conn.execute("UPDATE targets SET fit = ?, detail = ?, updated_at = ? WHERE id = ?",
-                                 (new_fit, json.dumps(td), stamp, t["id"]))
-        self._refresh(market["id"])
-        return {"ok": True, "id": market["id"], "name": market["name"]}
+                        detail.pop("implications", None)
+                if "reading" in body:
+                    read_text = lines(body.get("reading"))
+                    if read_text:
+                        detail["reading"] = read_text
+                    else:
+                        detail.pop("reading", None)
+                new_criteria = None
+                if "requirements" in body and isinstance(body["requirements"], list):
+                    old_by_key = {c["key"]: c["key"] for c in criteria}
+                    old_by_label = {c["label"].lower(): c["key"] for c in criteria}
+                    next_crit, seen_keys = [], set()
+                    for raw in body["requirements"]:
+                        if isinstance(raw, str):
+                            raw = {"label": raw}
+                        if not isinstance(raw, dict):
+                            continue
+                        label = _clean(raw.get("label") or raw.get("name"), 80)
+                        if not label:
+                            continue
+                        from_label = _clean(raw.get("from"), 80)
+                        cand_key = _clean(raw.get("key"), 80)
+                        key = ((old_by_key.get(cand_key) if cand_key else None)
+                               or (old_by_label.get(from_label.lower()) if from_label else None)
+                               or old_by_label.get(label.lower())
+                               or _key(label))
+                        if not key:
+                            continue
+                        base, suffix = key, 2
+                        while key in seen_keys:
+                            key = "%s_%d" % (base[:76], suffix)
+                            suffix += 1
+                        seen_keys.add(key)
+                        next_crit.append({"key": key, "label": label})
+                    if len(next_crit) > MAX_CRITERIA:
+                        raise _NotSaved("A map holds up to %d requirements and %d were sent. Nothing was saved." % (MAX_CRITERIA, len(next_crit)))
+                    detail["criteria"] = new_criteria = next_crit
+
+                for old_seg, new_seg in renames:
+                    conn.execute("UPDATE targets SET segment = ?, updated_at = ? WHERE market_id = ? AND lower(segment) = lower(?)",
+                                 (new_seg, stamp, market["id"], old_seg))
+                conn.execute("UPDATE markets SET brief = ?, segments = ?, detail = ?, updated_at = ? WHERE id = ?",
+                             (brief, json.dumps(segments), json.dumps(detail), stamp, market["id"]))
+                if new_criteria is not None:
+                    keep_keys = {c["key"] for c in new_criteria}
+                    for target_row in conn.execute("SELECT * FROM targets WHERE market_id = ?", (market["id"],)).fetchall():
+                        t = _unpack_target(dict(target_row))
+                        td = dict(t["detail"])
+                        checked, aside = dict(td.get("criteria") or {}), dict(td.get("criteria_kept") or {})
+                        aside.update({k: v for k, v in checked.items() if k not in keep_keys})      # off the map: put aside, not deleted
+                        current = {k: v for k, v in checked.items() if k in keep_keys}
+                        for key in keep_keys:
+                            if key not in current and key in aside:                                  # on the map again: brought back
+                                current[key] = aside.pop(key)
+                        for name, kept in (("criteria", current), ("criteria_kept", aside)):
+                            if kept:
+                                td[name] = kept
+                            else:
+                                td.pop(name, None)
+                        new_fit = t["fit"]
+                        if not td.get("fit_set") and new_criteria and current:
+                            shown = len([c for c in new_criteria if current.get(c["key"])])
+                            new_fit = max(1, int(5 * shown / len(new_criteria) + 0.5))
+                        if td != t["detail"] or new_fit != t["fit"]:
+                            conn.execute("UPDATE targets SET fit = ?, detail = ?, updated_at = ? WHERE id = ?",
+                                         (new_fit, json.dumps(td), stamp, t["id"]))
+                after = {"brief": brief, "segments": segments, "criteria": list(detail.get("criteria") or []),
+                         "reading": detail.get("reading") or "", "implications": list(detail.get("implications") or [])}
+                changed = [key for key in after if after[key] != before[key]]
+                if changed:
+                    said = {"criteria": "requirements"}
+                    self.store._entry(conn, self.store._op(), "market", market["id"], "", "update", {key: before[key] for key in changed},
+                                      {key: after[key] for key in changed}, actor,
+                                      "Edited the map %s: %s" % (market["name"], ", ".join(said.get(key, key) for key in changed)), at=stamp)
+        except _NotSaved as stopped:
+            return {"ok": False, "error": str(stopped)}
+        self._refresh(found["id"])
+        return {"ok": True, "id": found["id"], "name": found["name"]}
 
     def edit_target(self, target_ref: str, body: dict) -> dict:
         """Edit a company or candidate on a map and rescore automatically unless fit is pinned."""
