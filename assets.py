@@ -66,6 +66,9 @@ class JsonFile:
 ASSET_BYTES = 250_000_000
 KINDS = {"deck": "Pitch deck", "one-pager": "One-pager", "case-study": "Case study", "pricing": "Pricing", "demo": "Demo", "other": "Other"}
 
+MOST_LINKS = 40
+
+
 class Refused(Exception):
     """A request that cannot be done, in words for whoever asked."""
 
@@ -117,8 +120,10 @@ class Assets:
         name = " ".join(str(label or "").split())[:80] or re.sub(r"^https?://(www\.)?", "", address).split("/")[0]
         with self._lock:
             links = [link for link in self._kept("links") if link["label"].casefold() != name.casefold()]
+            if len(links) >= MOST_LINKS:        # the newest was once dropped without a word
+                raise Refused("The desk keeps %d links, and it has that many. Take one off to add another." % MOST_LINKS)
             links.append({"id": "l" + uuid.uuid4().hex[:8], "label": name, "url": address})
-            self.file.set("links", links[:40])
+            self.file.set("links", links)
         return self.view()
 
     def _asset(self, entry: dict) -> dict:

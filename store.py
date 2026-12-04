@@ -7,6 +7,7 @@ clicks and the CLI all run on different threads and processes.
 """
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 import os
@@ -297,7 +298,12 @@ def today() -> str:
 
 
 def parse_ts(value: str) -> Optional[dt.datetime]:
+    """A kept time ("2026-12-04T09:30:00Z") as a moment. Read by its places, which is what the format is: the desk
+    asks this three times for every record it shows, and the general way of reading a date was a fifth of that."""
     try:
+        if len(value) == 20 and value[4] == value[7] == "-" and value[10] == "T" and value[13] == value[16] == ":" and value[19] == "Z":
+            return dt.datetime(int(value[0:4]), int(value[5:7]), int(value[8:10]), int(value[11:13]), int(value[14:16]), int(value[17:19]),
+                               tzinfo=dt.timezone.utc)
         return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
     except (TypeError, ValueError):
         return None
@@ -364,12 +370,16 @@ def spreadsheet_safe(cell: Any) -> Any:
     return cell
 
 
+MOST_CENTS = 10 ** 15       # ten trillion: more than any desk holds, and well inside what the file can
+
+
 def to_cents(value: Any) -> int:
     """An amount as whole cents. Money is kept in integers so that sums are exact."""
     try:
-        return int((Decimal(repr(_number(value))) * 100).to_integral_value(ROUND_HALF_UP))
+        cents = int((Decimal(repr(_number(value))) * 100).to_integral_value(ROUND_HALF_UP))
     except (InvalidOperation, ValueError, OverflowError):
         return 0
+    return max(-MOST_CENTS, min(MOST_CENTS, cents))        # past this the database cannot hold it (1e30, typed by a slip)
 
 
 def total(deals: Iterable[dict]) -> float:
@@ -645,6 +655,8 @@ class Store:
         def __enter__(self):
             self.store._lock.acquire()
             try:
+                if self.write and getattr(self.store._ops, "seen", None):
+                    self.store._ops.seen = {}           # something is about to be written: what was read before may no longer hold
                 existing = getattr(self.store._ops, "conn", None)
                 if existing is None:
                     self.conn = self.store._memory if self.store._memory is not None else self.store._open()
@@ -679,6 +691,8 @@ class Store:
 
         def __exit__(self, exc_type, exc, tb):
             try:
+                if self.write and getattr(self.store._ops, "seen", None):
+                    self.store._ops.seen = {}           # and what was read while it was being written is not kept either
                 try:
                     if self.tx == "sp":
                         if self.conn.in_transaction:
@@ -704,6 +718,8 @@ class Store:
             finally:
                 self.store._lock.release()
             return False
+
+    spreadsheet_safe = staticmethod(spreadsheet_safe)        # for whoever writes a CSV from this desk's rows and has only the desk in hand
 
     def _conn(self, write: bool = False) -> "Store._Session":
         return Store._Session(self, write=write)
@@ -935,8 +951,12 @@ class Store:
         base = slugify(name + ("-" + values["grp"] if values.get("grp") else ""))
         stamp, batch = now(), self._op()
         with self._conn(write=True) as conn:
+            # A record's id is its own for good, even after the record is destroyed: the ledger still holds what was done
+            # under it, and a new record given the same id inherited all of that (its first Undo refused for ever, another
+            # record's stage history counted as its own). So an id the ledger has ever seen is passed over too.
             deal_id, n = base, 1
-            while conn.execute("SELECT 1 FROM deals WHERE id = ?", (deal_id,)).fetchone():
+            while (conn.execute("SELECT 1 FROM deals WHERE id = ?", (deal_id,)).fetchone()
+                   or conn.execute("SELECT 1 FROM ledger WHERE deal_id = ? LIMIT 1", (deal_id,)).fetchone()):
                 n += 1
                 suffix = "-%d" % n
                 deal_id = base[:ID_MAX - len(suffix)] + suffix
@@ -1187,8 +1207,31 @@ class Store:
             where.append("(lower(name) LIKE ? OR lower(company) LIKE ? OR lower(grp) LIKE ? OR lower(next_step) LIKE ?)")
             params += ["%" + query.lower() + "%"] * 4
         sql = "SELECT * FROM deals" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY updated_at DESC"
+        seen = getattr(self._ops, "seen", None)             # inside ``reading``: the same question is read from the file once
+        key = (sql, tuple(params), self.no_fees)
+        own = lambda deal: dict(deal, fields=copy.deepcopy(deal["fields"]) if deal["fields"] else {})      # noqa: E731
+        if seen is not None and key in seen:
+            return [own(deal) for deal in seen[key]]
         with self._conn() as conn:
-            return [self._deal(r) for r in conn.execute(sql, params).fetchall()]
+            found = [self._deal(r) for r in conn.execute(sql, params).fetchall()]
+        if seen is None:
+            return found
+        seen[key] = found
+        return [own(deal) for deal in found]
+
+    @contextmanager
+    def reading(self):
+        """For one answer that lists the records many times over (the page's whole state lists them eight times):
+        inside, each such list is read from the file once, and everyone who asks is handed a copy of their own. It
+        lasts only as long as the answer is being made, on this thread, and anything written inside starts it afresh."""
+        if getattr(self._ops, "seen", None) is not None:        # already inside one
+            yield
+            return
+        self._ops.seen = {}
+        try:
+            yield
+        finally:
+            self._ops.seen = None
 
     def count(self) -> int:
         with self._conn() as conn:
@@ -1235,6 +1278,12 @@ class Store:
                + " ORDER BY at DESC, id DESC LIMIT ?")
         with self._conn() as conn:
             return [dict(r) for r in conn.execute(sql, params + [int(limit)]).fetchall()]
+
+    def activity_since(self, since: str) -> list:
+        """When and of what kind every line of the log since a moment was (``{at, kind}``), those taken back left out.
+        For counting a stretch of days: all of them, however busy it was."""
+        with self._conn() as conn:
+            return [dict(row) for row in conn.execute("SELECT at, kind FROM activities WHERE at >= ? AND undone = '' AND kind != 'undo'", (since,)).fetchall()]
 
     def last_touch(self, deal_id: str) -> str:
         """Latest thing a person or the agent did on the deal (bookkeeping rows don't count)."""
@@ -1412,8 +1461,11 @@ class Store:
                     conn.execute("UPDATE activities SET undone = ? WHERE id = ?", (stamp, entry["entity_id"]))
                     before, after = {"undone": ""}, {"undone": stamp}
                 elif kind == "contact" and what == "insert":
+                    # Nobody else has them: off they go too. "Else" is another record, or a group they are on the client's
+                    # side of (they were once taken off the desk while still listed there, and the group lost them).
                     if not conn.execute("SELECT 1 FROM deal_contacts WHERE contact_id = ? AND archived_at = '' AND deal_id != ?",
-                                        (entry["entity_id"], deal_id)).fetchone():        # nobody else has them: off they go too
+                                        (entry["entity_id"], deal_id)).fetchone() \
+                            and not conn.execute("SELECT 1 FROM grp_contacts WHERE contact_id = ? AND archived_at = ''", (entry["entity_id"],)).fetchone():
                         conn.execute("UPDATE contacts SET archived_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, entry["entity_id"]))
                         before, after = {"archived_at": ""}, {"archived_at": stamp}
                 elif kind == "invoice" and what in ("insert", "archive"):

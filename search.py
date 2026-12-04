@@ -297,10 +297,13 @@ class Search:
         self._notes(asked, store, by_id, named, hit)
 
     def _notes(self, asked: _Query, store, by_id: dict, named: set, hit) -> None:
-        longest = max(asked.said.casefold().split()[:MOST_WORDS], key=len)
+        # Compared with accents and capitals folded on both sides ("tomas" finds "Tomás", "zurich" finds "Zürich"): the
+        # database's own LIKE folds neither accents nor any capital outside A to Z.
+        longest = max(fold(asked.said).split()[:MOST_WORDS], key=len)
         like = "%" + longest.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with store._conn() as conn:
-            rows = conn.execute("SELECT deal_id, kind, text, at FROM activities WHERE undone = '' AND kind IN (%s) AND text LIKE ? ESCAPE '\\' "
+            conn.create_function("stoa_fold", 1, fold, deterministic=True)
+            rows = conn.execute("SELECT deal_id, kind, text, at FROM activities WHERE undone = '' AND kind IN (%s) AND stoa_fold(text) LIKE ? ESCAPE '\\' "
                                 "ORDER BY at DESC, id DESC LIMIT ?" % ", ".join("?" * len(NOTE_KINDS)), NOTE_KINDS + (like, NOTE_ROWS)).fetchall()
         told = set()
         for row in rows:

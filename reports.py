@@ -62,14 +62,18 @@ def window(period: Any, today: Optional[dt.date] = None) -> dict:
         start = today - dt.timedelta(days=days - 1)
         return {"id": period, "label": labels[period], "words": "the last %d days" % days, "from": _iso(start), "to": _iso(today),
                 "before": {"label": "the %d days before" % days, "from": _iso(start - dt.timedelta(days=days)), "to": _iso(start - dt.timedelta(days=1))}}
+    # A quarter or a year so far is set against the same stretch of the one before (five days in, against the first
+    # five days of last quarter). Set against the whole of it, every quarter began 90% down.
     if period == "quarter":
         start = dt.date(today.year, 3 * ((today.month - 1) // 3) + 1, 1)
         last = start - dt.timedelta(days=1)
+        before = dt.date(last.year, 3 * ((last.month - 1) // 3) + 1, 1)
         return {"id": period, "label": labels[period], "words": "this quarter", "from": _iso(start), "to": _iso(today),
-                "before": {"label": "last quarter", "from": _iso(dt.date(last.year, 3 * ((last.month - 1) // 3) + 1, 1)), "to": _iso(last)}}
+                "before": {"label": "the same days of last quarter", "from": _iso(before), "to": _iso(min(last, before + (today - start)))}}
     if period == "year":
-        return {"id": period, "label": labels[period], "words": "this year", "from": _iso(dt.date(today.year, 1, 1)), "to": _iso(today),
-                "before": {"label": "last year", "from": _iso(dt.date(today.year - 1, 1, 1)), "to": _iso(dt.date(today.year - 1, 12, 31))}}
+        start, before = dt.date(today.year, 1, 1), dt.date(today.year - 1, 1, 1)
+        return {"id": period, "label": labels[period], "words": "this year", "from": _iso(start), "to": _iso(today),
+                "before": {"label": "the same days of last year", "from": _iso(before), "to": _iso(min(dt.date(today.year - 1, 12, 31), before + (today - start)))}}
     return {"id": "all", "label": labels["all"], "words": "all time", "from": "", "to": _iso(today), "before": None}
 
 

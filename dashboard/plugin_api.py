@@ -266,6 +266,11 @@ def activity(deals: str = "", kind: str = "", limit: int = 100) -> dict:
 @router.get("/state")
 def state() -> dict:
     d = desk()
+    with d.store.reading():         # everything below lists the records again and again: once from the file is enough
+        return _state(d)
+
+
+def _state(d) -> dict:
     playbook = d.playbook()
     deals = d.store.list(status="all")
     names = {deal["id"]: deal["name"] for deal in deals}
@@ -774,10 +779,7 @@ def _reports_rhythm(d, days: int = 14) -> list:
                   "calls": 0, "emails": 0, "approvals": 0, "total": 0}
         buckets[key] = bucket
         ordered.append(bucket)
-    try:
-        rows = d.store.activities(limit=500, since=(start - timedelta(days=1)).isoformat())
-    except Exception:
-        rows = []
+    rows = d.store.activity_since((start - timedelta(days=1)).isoformat())     # every line: the latest 500 only left a busy fortnight's first days blank
     for row in rows:
         if row.get("undone"):
             continue

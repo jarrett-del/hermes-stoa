@@ -50,6 +50,7 @@ ALIASES = {
 # "record" is the id of the record a row is about, to settle a match; "deal" in a spreadsheet header means the name.
 CORE = ("name", "company", "grp", "email", "phone", "linkedin", "stage", "value", "owner", "next_step", "next_due", "source", "note", "record",
         "close_on")
+BATCH = 50              # the rows of a list written to the file in one go while it is applied
 READ_ONLY = ("updated", "status", "last_touch", "added", "created")     # columns the desk writes out and never reads back
 # Reading a header the way a person wrote it ("Client Name ", "Contact email", "Lead name"): the words around a
 # name say whose name it is. "client" is a company only where the playbook calls the company or the group that.
@@ -587,26 +588,40 @@ class Intake:
                 return key
         return ""
 
-    def _match(self, row: dict, deals: list) -> tuple:
-        """``(record, why, candidates)``: the record this row is about, or why there is none or several."""
+    @staticmethod
+    def _by(deals: list) -> dict:
+        """The desk's records, to be looked up by name, by email and by profile: ``{"name": {…}, "email": {…}, "link": {…}}``,
+        each from the value in small letters to the records that have it, in the order the desk lists them. A list of
+        2,500 rows set against 5,000 records was otherwise twelve million comparisons."""
+        by: dict = {"name": {}, "email": {}, "link": {}}
+        for deal in deals:
+            by["name"].setdefault(deal["name"].lower(), []).append(deal)
+            if deal["email"]:
+                by["email"].setdefault(deal["email"].lower(), []).append(deal)
+            if deal["linkedin"]:
+                by["link"].setdefault(_link(deal["linkedin"]), []).append(deal)
+        return by
+
+    def _match(self, row: dict, deals: list, by: Optional[dict] = None) -> tuple:
+        """``(record, why, candidates)``: the record this row is about, or why there is none or several. ``by`` is
+        ``_by(deals)``, made once by whoever matches many rows."""
         if row.get("record"):
             forced = self.store.get(str(row["record"]))
             if forced:
                 return forced, "", []
+        by = by if by is not None else self._by(deals)
         email, link = (row.get("email") or "").lower(), _link(row.get("linkedin", ""))
         name, company, grp = row["name"].lower(), (row.get("company") or "").lower(), (row.get("grp") or "").lower()
-
-        def same_name(deal):
-            return deal["name"].lower() == name and (not company or not deal["company"] or deal["company"].lower() == company)
+        named = [d for d in by["name"].get(name, []) if not company or not d["company"] or d["company"].lower() == company]
 
         if email:
-            pool = [d for d in deals if d["email"].lower() == email]
-            pool = pool or [d for d in deals if same_name(d) and not d["email"]]      # the same person, email not yet on file
+            pool = list(by["email"].get(email, []))
+            pool = pool or [d for d in named if not d["email"]]      # the same person, email not yet on file
         elif link:
-            pool = [d for d in deals if d["linkedin"] and _link(d["linkedin"]) == link]
-            pool = pool or [d for d in deals if same_name(d) and not d["linkedin"]]
+            pool = list(by["link"].get(link, []))
+            pool = pool or [d for d in named if not d["linkedin"]]
         else:
-            pool = [d for d in deals if same_name(d)]
+            pool = named
         if not pool:
             return None, "", []
         if grp:
@@ -692,6 +707,7 @@ class Intake:
 
     def plan(self, rows: list, playbook, origin: str = "list", mapping: Optional[dict] = None) -> tuple:
         deals = self.store.list(status="all")
+        by = self._by(deals)
         declined = self.store.declined() if origin == "proposal" else {}
         # what is already waiting for an answer: the same suggestion is not put in front of the person twice
         asked = {row["hash"] for intake in self.store.intake_list("open", limit=40) if (intake.get("origin") or "list") == "proposal"
@@ -723,7 +739,7 @@ class Intake:
                 entry.update(kind="same", why="same as row %d" % seen[key])
                 continue
             seen[key] = number
-            record, why, candidates = self._match(row, deals)
+            record, why, candidates = self._match(row, deals, by)
             if record is not None:
                 entry["deal"] = record["id"]
                 entry["changes"] = self._changes(record, row, playbook)
@@ -1003,10 +1019,20 @@ class Intake:
                 continue
         return out
 
-    def _write(self, row: dict, playbook, actor: str, label: str) -> Optional[dict]:
-        """Write one approved row. Everything it changes is one action, so it can be taken back as one."""
+    def _write(self, row: dict, playbook, actor: str, label: str, open_now: Optional[set] = None) -> Optional[dict]:
+        """Write one approved row. Everything it changes is one action, so it can be taken back as one. ``open_now``
+        (``_open_now``) is given by whoever writes many rows."""
         with self.store.operation():
-            return self._add(row, playbook, actor, label) if row["kind"] == "new" else self._update(row, playbook, actor, label)
+            deal = self._add(row, playbook, actor, label, open_now) if row["kind"] == "new" else self._update(row, playbook, actor, label)
+            if deal and open_now is not None:       # what is open now is kept true to what this row did: added, closed or opened again
+                (open_now.add if deal["status"] == "open" else open_now.discard)((deal["name"].lower(), deal["grp"].lower()))
+            return deal
+
+    def _open_now(self) -> set:
+        """Every open record on the desk as (name, group), in small letters: what a new row is checked against, so that
+        one added by someone else since the list was reviewed is not added again. Made once for a whole list and
+        kept up as each row is written. Searching the file for each row was two thirds of what a large list took."""
+        return {(deal["name"].lower(), deal["grp"].lower()) for deal in self.store.list(status="open")}
 
     def _remember(self, intake: dict, row: dict) -> None:
         """A proposal was turned down: do not make it again. (A row left out of a list someone sent is just left out.)"""
@@ -1041,43 +1067,55 @@ class Intake:
         playbook = self.desk.playbook()
         label = ("intake: " + intake["source"])[:60]
         added, updated, left, problems, records = 0, 0, 0, [], []
-        try:
-            for place, row in enumerate(intake["rows"]):
-                if place and place % 25 == 0:
-                    self.store.intake_progress(intake["id"], intake["rows"])        # kept as it goes, so little is lost to a crash
-                if row.get("done"):                 # decided by itself earlier
-                    continue
-                row["applied"] = False
-                gained = self._place(row, choices, keys) if choices else False
-                if row["kind"] == "same" and gained and row.get("deal"):
-                    row["kind"] = "update"          # already there, but a column just made a field gives it something new
-                if row["kind"] not in APPLICABLE:
-                    continue
-                if (wanted is not None and row["n"] not in wanted) or row["n"] in skipped:
-                    left += 1
-                    row["done"] = "declined"
-                    self._remember(intake, row)
-                    continue
-                try:
-                    deal = self._write(row, playbook, actor, label)
-                except Exception as exc:        # one row that cannot be written is reported; the rest still land
-                    problems.append("row %d (%s): %s" % (row["n"], row["name"], exc))
-                    row["done"] = "left"
-                    continue
-                if deal is None:
-                    left += 1
-                    row["done"] = "left"
-                    continue
-                row["applied"], row["deal"], row["done"] = True, deal["id"], "applied"
-                records.append(deal["id"])
-                added, updated = added + (row["kind"] == "new"), updated + (row["kind"] == "update")
-                self.desk._changed(deal)
-        except BaseException:
-            # Something other than one row's own trouble stopped it part-way (the disk, the program being quit). The list
-            # used to stay "being applied" for good, in no list anyone could see, with some rows written and none marked.
-            # It waits again, with the rows that were written marked as done.
-            self.store.intake_finish(intake["id"], "open", {}, intake["rows"])
-            raise
+        rows, open_now = intake["rows"], self._open_now()
+        # The rows are written a batch at a time, each batch one write to the file with what it finished marked in the
+        # same write: so what is marked done is exactly what was written, whenever the program stops. (A write for
+        # every row, each opening the file again, was a quarter of what a large list took.)
+        for start in range(0, len(rows), BATCH):
+            batch = rows[start:start + BATCH]
+            as_it_was = [(row.get("applied"), row.get("deal"), row.get("done"), row.get("kind")) for row in batch]
+            names_before = set(open_now)
+            try:
+                with self.store._conn(write=True):
+                    for row in batch:
+                        if row.get("done"):                 # decided by itself earlier
+                            continue
+                        row["applied"] = False
+                        gained = self._place(row, choices, keys) if choices else False
+                        if row["kind"] == "same" and gained and row.get("deal"):
+                            row["kind"] = "update"          # already there, but a column just made a field gives it something new
+                        if row["kind"] not in APPLICABLE:
+                            continue
+                        if (wanted is not None and row["n"] not in wanted) or row["n"] in skipped:
+                            left += 1
+                            row["done"] = "declined"
+                            self._remember(intake, row)
+                            continue
+                        try:
+                            deal = self._write(row, playbook, actor, label, open_now)
+                        except Exception as exc:        # one row that cannot be written is reported; the rest still land
+                            problems.append("row %d (%s): %s" % (row["n"], row["name"], exc))
+                            row["done"] = "left"
+                            continue
+                        if deal is None:
+                            left += 1
+                            row["done"] = "left"
+                            continue
+                        row["applied"], row["deal"], row["done"] = True, deal["id"], "applied"
+                        records.append(deal["id"])
+                        added, updated = added + (row["kind"] == "new"), updated + (row["kind"] == "update")
+                        self.desk._changed(deal)
+                    self.store.intake_progress(intake["id"], rows)
+            except BaseException:
+                # Something other than one row's own trouble stopped it part-way (the disk, the program being quit). This
+                # batch was not written, so its rows are put back as they were; the batches before it are written and
+                # marked. The list used to stay "being applied" for good, in no list anyone could see. It waits again.
+                for row, (applied, deal_id, done, kind) in zip(batch, as_it_was):
+                    row.update(applied=applied, deal=deal_id, done=done, kind=kind)
+                open_now.clear()
+                open_now.update(names_before)
+                self.store.intake_finish(intake["id"], "open", {}, rows)
+                raise
         self._close(intake, actor, problems)
         self.desk.announce()
         return {"ok": True, "applied": True, "id": intake["id"], "added": added, "updated": updated, "left_out": left,
@@ -1123,15 +1161,20 @@ class Intake:
         self.desk.announce()
         return out
 
-    def _add(self, row: dict, playbook, actor: str, label: str) -> Optional[dict]:
+    def _add(self, row: dict, playbook, actor: str, label: str, open_now: Optional[set] = None) -> Optional[dict]:
         values = row["row"]
         group = values.get("grp") or ""
         if self._group_is_company(playbook):      # an account or a client is a company: on a new record either fills the other
             group = group or values.get("company") or ""
             values = dict(values, company=values.get("company") or group)
-        for existing in self.store.list(status="open", query=row["name"]):     # added by someone else since the review
-            if existing["name"].lower() == row["name"].lower() and existing["grp"].lower() == group.lower():
+        mine = (row["name"].lower(), group.lower())
+        if open_now is not None:                  # a whole list: looked up
+            if mine in open_now:                  # added by someone else since the review (or by a row before this one)
                 return None
+        else:                                     # one row by itself: looked for
+            for existing in self.store.list(status="open", query=row["name"]):
+                if (existing["name"].lower(), existing["grp"].lower()) == mine:
+                    return None
         stage = row["stage"] or playbook.first_stage()
         closing = playbook.status_of(stage) != "open"
         deal = self.store.add(row["name"], playbook.first_stage() if closing else stage, actor=actor,

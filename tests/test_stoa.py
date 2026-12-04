@@ -52,6 +52,41 @@ class StoreTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(":memory:")
 
+    def test_one_answer_reads_the_records_from_the_file_once_and_hands_each_asker_their_own(self):
+        """The page's whole state lists the records eight times. Inside ``reading`` the file is read once for the same
+        question; what one asker changes reaches no other; and anything written is seen by the next to ask."""
+        a = self.store.add("Dana Whitfield", "sourced", grp="Staff Backend", fields={"tags": ["warm"]})
+        self.store.add("Lena Park", "sourced", grp="Staff Backend")
+        with mock.patch.object(self.store, "_deal", wraps=self.store._deal) as read:
+            with self.store.reading():
+                first, again = self.store.list(status="all"), self.store.list(status="all")
+                self.assertEqual(read.call_count, 2)                     # two records, read once
+                self.assertEqual(first, again)
+                first[0]["name"] = "Changed by one asker"
+                next(deal for deal in first if deal["id"] == a["id"])["fields"]["tags"].append("made up")
+                third = self.store.list(status="all")
+                self.assertEqual(sorted(deal["name"] for deal in third), ["Dana Whitfield", "Lena Park"])
+                self.assertEqual(next(deal for deal in third if deal["id"] == a["id"])["fields"], {"tags": ["warm"]})
+                self.assertEqual(len(self.store.list(status="open", grp="staff")), 2)      # another question is another reading
+                self.store.add("Omar Haddad", "sourced")                 # something is written
+                self.assertEqual(len(self.store.list(status="all")), 3)  # and the next to ask sees it
+                with self.store.reading():                               # one inside another is the same one
+                    self.assertEqual(len(self.store.list(status="all")), 3)
+                self.store.update(a["id"], next_step="Call back")
+                self.assertEqual(next(d for d in self.store.list(status="all") if d["id"] == a["id"])["next_step"], "Call back")
+            count = read.call_count
+            self.store.list(status="all")
+            self.store.list(status="all")
+            self.assertEqual(read.call_count, count + 6)                 # outside, every list reads the file, as before
+
+    def test_a_kept_time_is_read_the_same_the_quick_way_and_the_long_way(self):
+        utc = dt.timezone.utc
+        self.assertEqual(st.parse_ts("2026-12-04T09:30:07Z"), dt.datetime(2026, 12, 4, 9, 30, 7, tzinfo=utc))
+        self.assertEqual(st.parse_ts("2024-02-29T23:59:59Z"), dt.datetime(2024, 2, 29, 23, 59, 59, tzinfo=utc))
+        for wrong in ("", None, 5, "2026-12-04", "2026-13-04T09:30:07Z", "2026-02-30T09:30:07Z", "2026-12-04T24:30:07Z",
+                      "2026-12-04 09:30:07Z", "2026-12-04T09:30:07+", "abcd-ef-ghTij:kl:mnZ", "2026-12-04T09:30:07.5Z"):
+            self.assertIsNone(st.parse_ts(wrong), wrong)
+
     def test_add_get_and_unique_ids(self):
         a = self.store.add("Dana Whitfield", "sourced", grp="Staff Backend")
         b = self.store.add("Dana Whitfield", "sourced", grp="Staff Backend")
@@ -141,6 +176,31 @@ class PlaybookTests(unittest.TestCase):
             self.assertIn("dental", library.names())
             with self.assertRaises(PlaybookError):
                 library.save("name: [unclosed")
+
+    def test_the_folder_of_playbooks_is_looked_through_once_it_has_settled_and_again_when_it_changes(self):
+        """The desk asks which playbooks there are thousands of times while it adds up a large desk. A folder that has
+        been left alone is looked through once; a file saved into it is found at once, however soon after."""
+        import os
+        module = sys.modules["stoa.playbook"]
+        text = "name: %s\ntitle: %s\nstages:\n  - {id: lead, label: Lead}\n  - {id: trial, label: Trial order}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Library(Path(tmp))
+            library.save(text % ("dental", "Dental supply desk"))
+            self.assertIn("dental", library.names())
+            library.save(text % ("vets", "Vet supply desk"))             # straight after a listing: not hidden by what was kept
+            self.assertIn("vets", library.names())
+            self.assertNotIn(str(Path(tmp)), module._LISTED)            # a folder changed this second is not kept at all
+            long_ago = time.time() - 60
+            os.utime(tmp, (long_ago, long_ago))                         # a minute on, nothing has changed
+            with mock.patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as looked:
+                for _ in range(50):
+                    self.assertIn("vets", Library(Path(tmp)).names())
+                here = [call for call in looked.call_args_list if str(call.args[0]) == str(Path(tmp))]
+                self.assertEqual(len(here), 1)
+            library.save(text % ("farms", "Farm supply desk"))          # a new file changes the folder, and is found
+            self.assertEqual([name for name in library.names() if name in ("dental", "farms", "vets")], ["dental", "farms", "vets"])
+            (Path(tmp) / "vets.yaml").unlink()                          # and so is one taken out
+            self.assertNotIn("vets", library.names())
 
     def test_a_playbook_file_is_read_once_until_it_changes(self):
         """The desk asks for its playbook once for every group it adds up, so the file is parsed once and kept; a
@@ -268,6 +328,96 @@ class DeskTests(unittest.TestCase):
         self.assertFalse([cell for cell in cells if cell and (cell[0] in "=@" or (cell[0] == "+" and "SUM" in cell))])
         page = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")       # and the page's own three files go through one writer that does the same
         self.assertEqual((page.count("const esc = csvCell"), page.count("csvCell(dbText(value))"), page.count("row.map(csvCell)")), (1, 1, 1))
+
+    def test_a_note_is_found_whatever_its_accents_and_capitals(self):
+        deal = self.add(name="Tomas Ortega")
+        self.desk.deal({"action": "log", "deal": deal["id"], "kind": "note", "text": "Tomás met the École team in Zürich about the ROLLOUT."})
+        for asked in ("tomas met", "ecole", "zurich", "Zürich", "rollout", "ÉCOLE"):
+            found = self.desk.search.run(asked)["found"]
+            self.assertTrue([hit for hit in found if hit["kind"] == "note"], (asked, found))         # "tomas" once found nothing written as "Tomás"
+
+    def test_small_things_that_were_kept_wrong_or_dropped_without_a_word(self):
+        # A link past the fortieth: the newest was dropped, and nothing said so.
+        from stoa import assets
+        for n in range(40):
+            self.desk.assets.add_link("Link %d" % n, "https://example.com/%d" % n)
+        with self.assertRaises(assets.Refused) as full:
+            self.desk.assets.add_link("One more", "https://example.com/more")
+        self.assertIn("keeps 40 links", str(full.exception))
+        self.assertEqual(len(self.desk.assets.view()["links"]), 40)
+        self.desk.assets.add_link("Link 3", "https://example.com/changed")      # the same name again is a change, not a forty-first
+        # A motion's number has to be one that can be kept and sent to the page.
+        from stoa import motions
+        made = self.desk.motions.add({"name": "Conference booth", "kind": "event"})
+        for never in (float("inf"), "1e999", float("nan")):
+            with self.assertRaises(motions.Refused):
+                self.desk.motions.log(made["id"], "spend", never)
+        # An amount typed by a slip that no file could hold is kept as the largest that can be, not an error.
+        self.assertEqual(to_cents(1e30), st.MOST_CENTS)
+        self.assertEqual(self.add(name="A slip", value=1e30)["value"], st.MOST_CENTS / 100)
+        # Every line of a busy fortnight is counted, not the latest five hundred.
+        deal = self.add(name="Busy")
+        with self.desk.store._conn(write=True) as conn:
+            conn.executemany("INSERT INTO activities (deal_id, at, kind, actor, text) VALUES (?,?,?,?,?)",
+                             [(deal["id"], st.now(), "call", "t", "call %d" % n) for n in range(700)])
+        self.assertEqual(len([row for row in self.desk.store.activity_since("2000-01-01") if row["kind"] == "call"]), 700)
+
+    def test_a_desk_asked_for_by_many_at_once_opens_its_file_once(self):
+        fresh = Path(self.tmp.name) / "fresh"
+        fresh.mkdir()
+        desk = make_desk(str(fresh))
+        opened = []
+
+        class Counted(st.Store):
+            def __init__(self, path, *rest, **more):
+                opened.append(path)
+                time.sleep(0.02)                # long enough for the others to arrive while it is being opened
+                super().__init__(path, *rest, **more)
+
+        start, got, failed = threading.Barrier(20), [], []
+
+        def ask():
+            try:
+                start.wait()
+                got.append((desk.store, desk.motions, desk.handoffs))
+            except Exception as exc:            # pragma: no cover - the failure this test is about
+                failed.append(exc)
+
+        with mock.patch.object(st, "Store", Counted):
+            threads = [threading.Thread(target=ask) for _ in range(20)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual(failed, [])
+        self.assertEqual(len(got), 20)
+        self.assertEqual(len({id(store) for store, _, _ in got}), 1)               # twenty asked together: once, each got one of their own
+        self.assertEqual((len({id(m) for _, m, _ in got}), len({id(h) for _, _, h in got})), (1, 1))
+        self.assertEqual(len(opened), len(set(opened)))                             # and no file was opened twice
+
+    def test_taking_back_a_person_leaves_them_on_a_group_they_are_also_on(self):
+        deal = self.add()
+        self.desk.store.person_add(deal["id"], "Hiring Hank", email="hank@northwind.example", title="VP Eng")
+        self.desk.store.grp_person_add("Staff Backend", "Hiring Hank", email="hank@northwind.example", role="hiring manager")
+        self.assertEqual([person["name"] for person in self.desk.store.grp_people("Staff Backend")], ["Hiring Hank"])
+        self.assertTrue(self.desk.undo(deal["id"])["ok"])              # the person is taken back off the record
+        self.assertNotIn("Hiring Hank", [person["name"] for person in self.desk.people(self.desk.store.get(deal["id"])) if not person["primary"]])
+        self.assertEqual([person["name"] for person in self.desk.store.grp_people("Staff Backend")], ["Hiring Hank"])       # and is still on the search: the group once lost them
+
+    def test_a_record_added_after_one_of_the_same_name_was_destroyed_starts_clean(self):
+        store = self.desk.store
+        first = store.add("Acme", "sourced")
+        store.update(first["id"], next_step="call")
+        self.desk.deal({"action": "move", "deal": first["id"], "stage": "next"})
+        store.take_off(first["id"])
+        self.assertTrue(store.delete(first["id"]))                     # destroyed for good
+        second = store.add("Acme", "sourced")
+        self.assertNotEqual(second["id"], first["id"])                 # it was once given the same id, and with it the first one's history
+        self.assertEqual([change["stage"] for change in store.stage_changes() if change["deal_id"] == second["id"]], ["sourced"])
+        taken_back = self.desk.undo(second["id"])                      # its add can be taken back, as any new record's can
+        self.assertTrue(taken_back["ok"] and taken_back["removed"], taken_back)
+        third = store.add("Acme", "sourced")
+        self.assertEqual(len({first["id"], second["id"], third["id"]}), 3)
 
     def test_the_pipeline_as_it_stood_is_read_off_the_ledger(self):
         clock = {"at": "2031-01-01T09:00:00Z"}
@@ -1584,6 +1734,32 @@ class RecruitingBillingTests(unittest.TestCase):
     def add(self, name, group="", value=0):
         return self.desk.store.add(name, self.first, actor="tester", grp=group, value=value)
 
+    def test_every_group_is_added_up_the_way_one_is_and_the_playbook_is_not_asked_for_each(self):
+        """Listing the groups looks up how the pipeline counts once, not once for each group (which read the playbook
+        thousands of times on a large desk), and comes to the same amounts either way, contingent or not."""
+        for n in range(12):
+            for person in range(2):
+                self.add("Person %d-%d" % (n, person), "Search %d" % n, 20000 + n * 1000)
+        deals = self.desk.store.list(status="all")
+        add_up = self.desk.adder()
+        for rows in ([], deals, deals[:1], [d for d in deals if d["grp"] == "Search 3"], (d for d in deals if d["grp"] == "Search 4")):
+            rows = list(rows)
+            self.assertEqual(add_up(iter(rows)), self.desk.sum(rows))
+        self.assertEqual(add_up([d for d in deals if d["grp"] == "Search 3"]), 23000)      # one seat: the fee once, not twice
+        with mock.patch.object(self.desk, "playbook", wraps=self.desk.playbook) as asked:
+            groups = self.desk.groups()
+            few = asked.call_count
+        self.assertEqual({g["name"]: g["open_value"] for g in groups}, {"Search %d" % n: 20000 + n * 1000 for n in range(12)})
+        for n in range(12, 40):
+            self.add("Person %d" % n, "Search %d" % n, 1000)
+        with mock.patch.object(self.desk, "playbook", wraps=self.desk.playbook) as asked:
+            self.assertEqual(len(self.desk.groups()), 40)
+            self.assertEqual(asked.call_count, few)                     # more than three times the groups, asked no more often
+        plain = make_desk(tempfile.mkdtemp(dir=self.tmp.name), playbook="b2b-sales")
+        first = plain.playbook().first_stage()
+        rows = [plain.store.add("Deal %d" % n, first, grp="Acme", value=500.25) for n in range(3)]
+        self.assertEqual((plain.adder()(rows), plain.sum(rows)), (1500.75, 1500.75))
+
     def test_in_play_counts_a_search_once_for_each_seat_still_to_fill(self):
         self.assertEqual(self.desk.billing()["type"], "contingent")                       # what a recruiting pipeline is until told
         made = [self.add("A %d" % n, "VP Finance", 30000) for n in range(3)] + [self.add("B", "Head of Risk", 45000), self.add("C", "", 10000)]
@@ -2599,25 +2775,65 @@ class MoneyTests(unittest.TestCase):
 
     def test_a_list_stopped_part_way_through_waits_again_with_what_was_written_marked(self):
         desk = make_desk(self.tmp.name)
-        names = ["Person %02d" % n for n in range(1, 41)]
-        seen = desk.intake.propose({"rows": [{"name": name, "company": "Kestrel Labs"} for name in names], "source": "forty.csv"}, {})
+        names = ["Person %03d" % n for n in range(1, 121)]
+        seen = desk.intake.propose({"rows": [{"name": name, "company": "Kestrel Labs"} for name in names], "source": "many.csv"}, {})
         write, count = desk.intake._write, {"n": 0}
 
-        def stops_at_thirty(row, *rest):
+        def stops_at_the_eighty_first(row, *rest):
             count["n"] += 1
-            if count["n"] == 31:
+            if count["n"] == 81:
                 raise KeyboardInterrupt()                       # the app is quit while the list is being applied
             return write(row, *rest)
 
-        with mock.patch.object(desk.intake, "_write", side_effect=stops_at_thirty), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(desk.intake, "_write", side_effect=stops_at_the_eighty_first), self.assertRaises(KeyboardInterrupt):
             desk.intake.apply({"id": seen["id"]})
-        self.assertEqual(desk.store.count(), 30)
         again = desk.store.intake_get(seen["id"])
         self.assertEqual(again["status"], "open")              # it used to stay "applying" for good, in no list anyone could see
-        self.assertEqual(len([row for row in again["rows"] if row.get("done") == "applied"]), 30)
+        # Rows are written a batch at a time. The batch it stopped in was not written at all, and none of its rows is
+        # marked; the batch before it is written and marked. What is marked done is exactly what is on the desk.
+        marked = [row["name"] for row in again["rows"] if row.get("done") == "applied"]
+        self.assertEqual((len(marked), desk.store.count()), (50, 50))
+        self.assertEqual(sorted(marked), sorted(deal["name"] for deal in desk.store.list(status="all")))
         self.assertIn(seen["id"], [one["id"] for one in desk.intake.waiting()])
-        rest = desk.intake.apply({"id": seen["id"]})          # applied again: the ten that were left, and no one twice
-        self.assertEqual((rest["added"], desk.store.count()), (10, 40))
+        rest = desk.intake.apply({"id": seen["id"]})          # applied again: the seventy that were left, and no one twice
+        self.assertEqual((rest["added"], desk.store.count()), (70, 120))
+        self.assertEqual(len({deal["name"] for deal in desk.store.list(status="all")}), 120)
+
+    def test_a_row_that_fails_part_way_leaves_nothing_of_itself_and_the_rows_around_it_land(self):
+        """Rows are written fifty to one write of the file. One row's own trouble takes back only that row, whatever
+        it had got as far as writing; each row is still one action, taken back by itself."""
+        desk = make_desk(self.tmp.name)
+        rows = [{"name": "Person %02d" % n, "company": "Kestrel Labs", "note": "Met at the fair"} for n in range(1, 11)]
+        seen = desk.intake.propose({"rows": rows, "source": "ten.csv"}, {})
+        log = desk.store.log
+
+        def fails_for_the_fourth(deal_id, kind, text, **more):
+            if desk.store.get(deal_id)["name"] == "Person 04":
+                raise ValueError("the note could not be kept")          # after the record itself was written
+            return log(deal_id, kind, text, **more)
+
+        with mock.patch.object(desk.store, "log", side_effect=fails_for_the_fourth):
+            out = desk.intake.apply({"id": seen["id"]})
+        names = sorted(deal["name"] for deal in desk.store.list(status="all"))
+        self.assertEqual(names, ["Person %02d" % n for n in range(1, 11) if n != 4])        # nothing of the fourth, all of the rest
+        self.assertEqual(out["added"], 9)
+        self.assertIn("Person 04", " ".join(out.get("problems") or []))
+        kept = {row["name"]: row.get("done") for row in desk.store.intake_get(seen["id"])["rows"]}
+        self.assertEqual((kept["Person 04"], kept["Person 05"]), ("left", "applied"))
+        self.assertIn("Met at the fair", [line["text"] for line in desk.store.activities(desk.store.find("Person 05")["id"])])
+        undone = desk.store.undo(desk.store.find("Person 10")["id"])   # one row is taken back, and only it
+        self.assertTrue(undone.get("archived"), undone)
+        self.assertEqual(desk.store.count(), 8)
+
+    def test_a_list_names_someone_twice_or_someone_added_since_and_adds_them_once(self):
+        desk = make_desk(self.tmp.name)
+        seen = desk.intake.propose({"rows": [{"name": "Dana Whitfield", "company": "Kestrel Labs"}, {"name": "Lena Park", "company": "Kestrel Labs"}],
+                                    "source": "two.csv"}, {})
+        group = desk.store.intake_get(seen["id"])["rows"][0]["group"]
+        desk.store.add("dana whitfield", desk.playbook().first_stage(), grp=group, company="Kestrel Labs")     # by hand, after the review
+        out = desk.intake.apply({"id": seen["id"]})
+        self.assertEqual((out["added"], desk.store.count()), (1, 2))
+        self.assertEqual(sorted(deal["name"] for deal in desk.store.list(status="all")), ["Lena Park", "dana whitfield"])
 
     def test_a_list_left_behind_by_a_program_that_stopped_is_found_and_waits_again(self):
         desk = make_desk(self.tmp.name)
@@ -6318,6 +6534,31 @@ class GtmTabTests(unittest.TestCase):
         with self.desk.on(pipeline):
             return self.desk.store.list(status="all")
 
+    def test_a_hand_over_that_a_stopped_program_left_half_done_is_finished(self):
+        from stoa import handoff
+        hands = self.desk.handoffs
+        lead = self.lead("Lena Park", "Kestrel Freight")
+        # The program stopped right after it said "I am handing this one over": the claim is there, with no deal.
+        self.assertTrue(hands._claim("main", lead, self.deals))
+        self.call("gtm_deal", action="close", deal=lead, outcome="won", pipeline="Client lead desk")
+        self.assertEqual(self.records(self.deals), [])                 # a claim just taken may still be at work: left alone
+        refused = self.call("gtm_playbook", action="hand_over", pipeline="Client lead desk", deal=lead)
+        self.assertIn("is being handed over to Deals right now", refused["error"])     # not "already handed over": no deal has been opened yet
+        with mock.patch.object(handoff, "CLAIM_SECONDS", -1):          # and two minutes later nothing has come of it
+            self.assertEqual(hands.recover(), 1)                       # it used to stand for good, and the lead could never be handed over
+        self.assertEqual([deal["name"] for deal in self.records(self.deals)], ["Kestrel Freight"])
+        self.assertEqual(hands.handed("main", lead)["how"], "auto")
+        with mock.patch.object(handoff, "CLAIM_SECONDS", -1):
+            self.assertEqual(hands.recover(), 0)                       # done once: a finished hand-over is not a claim
+        self.assertEqual(len(self.records(self.deals)), 1)
+        # A lead that is no longer won when its claim is found is freed, and not handed over.
+        other = self.lead("Ola Brandt", "Tidewater")
+        self.assertTrue(hands._claim("main", other, self.deals))
+        with mock.patch.object(handoff, "CLAIM_SECONDS", -1):
+            self.assertEqual(hands.recover(), 0)
+        self.assertIsNone(hands.handed("main", other))
+        self.assertTrue(self.call("gtm_playbook", action="hand_over", pipeline="Client lead desk", deal=other)["ok"])       # by hand, which the claim used to refuse
+
     def test_a_lead_closed_as_won_is_handed_over_once_as_a_deal(self):
         lead = self.lead("Dana Whitfield", "Calder Bank", email="dana@calder.example")
         closed = self.call("gtm_deal", action="close", deal=lead, outcome="won", pipeline="Client lead desk")
@@ -6938,8 +7179,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((ninety["from"], ninety["to"]), ("2026-08-18", "2026-11-15"))
         self.assertEqual((ninety["before"]["from"], ninety["before"]["to"]), ("2026-05-20", "2026-08-17"))
         quarter = window("quarter", day)
-        self.assertEqual((quarter["from"], quarter["before"]["from"], quarter["before"]["to"]), ("2026-10-01", "2026-07-01", "2026-09-30"))
-        self.assertEqual(window("year", dt.date(2026, 1, 3))["before"], {"label": "last year", "from": "2025-01-01", "to": "2025-12-31"})
+        # Forty-six days into the quarter: against the first forty-six days of the last one, not all ninety-two of it.
+        self.assertEqual((quarter["from"], quarter["before"]["from"], quarter["before"]["to"]), ("2026-10-01", "2026-07-01", "2026-08-15"))
+        self.assertEqual(window("quarter", dt.date(2026, 12, 31))["before"]["to"], "2026-09-30")       # a whole quarter, against a whole quarter
+        self.assertEqual(window("year", dt.date(2026, 1, 3))["before"], {"label": "the same days of last year", "from": "2025-01-01", "to": "2025-01-03"})
+        self.assertEqual(window("year", dt.date(2028, 12, 31))["before"]["to"], "2027-12-31")          # a leap year's extra day does not run into the next
         self.assertIsNone(window("all", day)["before"])
         self.assertEqual(window("nonsense", day)["id"], "all")
         local = lambda text: dt.datetime.fromisoformat(text).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")      # noqa: E731  (a wall-clock time, as kept)

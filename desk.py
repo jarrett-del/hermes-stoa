@@ -197,6 +197,10 @@ class Desk:
         self._actor = actor or (lambda: "")
         self.http = http
         self._stores: dict = {}
+        # Held while a file is opened for the first time, or a part of the desk is made. Two requests arriving together
+        # on a desk just started each found "not open yet" and each opened it: two objects for one file, each with its
+        # own lock, and one of them could wait fifteen seconds and give up with "database is locked".
+        self._opening = threading.RLock()
         self._copied: dict = {}                 # per file, the day its daily copy was last seen to
         self._pipes_seen: tuple = (None, {})    # pipelines.json as last read: ((path, modified), what it said)
         self._pipes_lock = threading.Lock()
@@ -227,9 +231,13 @@ class Desk:
     # its own in the desk's folder, and is made the first time it is wanted, for the folder in hand then.
     def _part(self, name: str, make: Callable):
         key = (name, str(self.data_dir))
-        if key not in self._gtm_parts:
-            self._gtm_parts[key] = make(self)
-        return self._gtm_parts[key]
+        part = self._gtm_parts.get(key)
+        if part is None:
+            with self._opening:
+                part = self._gtm_parts.get(key)
+                if part is None:
+                    part = self._gtm_parts[key] = make(self)
+        return part
 
     @property
     def motions(self):
@@ -258,9 +266,13 @@ class Desk:
 
     def _store_at(self, name: str) -> st.Store:
         path = str(self.data_dir / name)
-        if path not in self._stores:
-            self._stores[path] = st.Store(path)
-        return self._stores[path]
+        store = self._stores.get(path)
+        if store is None:
+            with self._opening:                 # one at a time, and whoever waited finds it already open
+                store = self._stores.get(path)
+                if store is None:
+                    store = self._stores[path] = st.Store(path)
+        return store
 
     @property
     def store(self) -> st.Store:
@@ -275,8 +287,9 @@ class Desk:
         name, day = self.own_file(), st.today()
         store = self._store_at(name)
         store.no_fees = self._contract_now()        # contract work keeps and shows no fee, whichever way one comes in
-        if self._copied.get(name) != day:
-            self._copied[name] = day
+        with self._opening:                     # today's copy is made once, by whoever asks first
+            first_today, self._copied[name] = self._copied.get(name) != day, day
+        if first_today:
             try:
                 store.snapshot(self.data_dir / "backups")
             except Exception as exc:
@@ -679,6 +692,15 @@ class Desk:
             open_then = [deal for deal in deals if deal["status"] == "open"]
             out.append({"at": moment, "open": len(open_then), "value": 0.0 if self.store.no_fees else self.sum(open_then)})
         return out
+
+    def adder(self) -> Callable:
+        """``sum`` for adding up many lists in one go (every group, every client): how the pipeline in hand counts is
+        looked up once, not once for each list. On a desk of a few thousand records, looking it up each time (the
+        playbook, read again for every group) was most of what the page waited for."""
+        if self.billing_kind() == BILL_CONTINGENT:
+            seats = self.seats()
+            return lambda deals: st.once(list(deals), seats) if deals else 0.0
+        return lambda deals: st.total(deals)
 
     def stage_sums(self, deals: Any) -> dict:
         """What some records come to, a stage at a time, as an amount by stage id. On a contingent recruiting pipeline
@@ -2792,6 +2814,7 @@ class Desk:
     def clients(self) -> list:
         """Every client the desk works for: the companies its searches are for, and any company with billing terms.
         For the page's list of clients and the agent's overview."""
+        add_up = self.adder()            # how this pipeline counts, looked up once for all of them
         touches = self.store.touches()
         groups = {row["key"]: row for row in self.store.grps()}
         deals = self.store.list(status="all")
@@ -2823,7 +2846,7 @@ class Desk:
                 entry["won"] += 1
             entry["last_touch"] = max(entry["last_touch"], touches.get(deal["id"], ""))
         for owner, mine in opened.items():          # added up as the pipeline adds up: a recruiting search's fee once, not for every candidate
-            out[owner]["open_value"] = self.sum(mine)
+            out[owner]["open_value"] = add_up(mine)
         rows = []
         for entry in out.values():
             billing = self.client_billing(entry["name"])
@@ -2835,6 +2858,7 @@ class Desk:
     def client_view(self, name: Any) -> dict:
         """One client: what is known about it, the searches it has (and where each stands), the records in them, the people
         on its side, how it is billed, and what happened lately."""
+        add_up = self.adder()            # how this pipeline counts, looked up once for all of them
         display = self._client_name(name)
         key = st.org_key(display)
         if not key:
@@ -2853,7 +2877,7 @@ class Desk:
             open_here = [deal for deal in here if deal["status"] == "open"]
             searches.append({"name": names.get(row["key"], row["name"]), "status": row.get("status") or "open",
                              "status_label": self.GROUP_LABELS.get(row.get("status") or "open", "Open"),
-                             "open": len(open_here), "open_value": self.sum(open_here), "won": len([d for d in here if d["status"] == "won"]),
+                             "open": len(open_here), "open_value": add_up(open_here), "won": len([d for d in here if d["status"] == "won"]),
                              "facts": [{"label": field["label"], "value": (row.get("fields") or {}).get(field["key"], "")}
                                        for field in playbook.group_fields if (row.get("fields") or {}).get(field["key"])],
                              "last_touch": max([touches.get(d["id"], "") for d in here] or [""])})
@@ -2874,7 +2898,7 @@ class Desk:
         recent = [a for a in self.store.activities(limit=400) if a["deal_id"] in ids][:20]
         open_deals, won = [d for d in deals if d["status"] == "open"], [d for d in deals if d["status"] == "won"]
         return {"ok": True, "client": {"name": display, "key": key, "domain": org.get("domain") or "", "note": org.get("note") or ""},
-                "searches": searches, "open": len(open_deals), "open_value": self.sum(open_deals), "won": len(won), "won_value": self.sum(won),
+                "searches": searches, "open": len(open_deals), "open_value": add_up(open_deals), "won": len(won), "won_value": add_up(won),
                 "lost": len([d for d in deals if d["status"] == "lost"]),
                 "last_touch": max([touches.get(d["id"], "") for d in deals] or [""]),
                 "records": [self._brief(deal, playbook) for deal in sorted(deals, key=lambda d: (d["status"] != "open", -playbook.position(d["stage"]), d["name"].lower()))],
@@ -3368,6 +3392,7 @@ class Desk:
 
     def groups(self) -> list:
         """Every group, with who the client is, where it stands and what is in it."""
+        add_up = self.adder()            # how this pipeline counts, looked up once for all of them
         deals, touches = self.store.list(status="all"), self.store.touches()
         names, rows = self._group_names(deals), {row["key"]: row for row in self.store.grps()}
         inside: dict = {}
@@ -3390,8 +3415,8 @@ class Desk:
             status = row.get("status") or "open"
             out.append({"name": name, "key": key, "client": row.get("client") or "", "status": status, "status_label": self.GROUP_LABELS[status],
                         "value": row.get("value") or 0, "note": row.get("note") or "", "fields": row.get("fields") or {},
-                        "records": len(here), "open": len(open_here), "open_value": self.sum(open_here), "won": len(won),
-                        "won_value": self.sum(won), "lost": len([d for d in here if d["status"] == "lost"]), "people": people.get(key, 0),
+                        "records": len(here), "open": len(open_here), "open_value": add_up(open_here), "won": len(won),
+                        "won_value": add_up(won), "lost": len([d for d in here if d["status"] == "lost"]), "people": people.get(key, 0),
                         "last_touch": max([touches.get(d["id"], "") or d["updated_at"] for d in here] or [row.get("updated_at") or ""])})
         order = {"open": 0, "hold": 1, "done": 2, "closed": 3}
         out.sort(key=lambda group: (order[group["status"]], -group["open_value"], group["name"].lower()))

@@ -8,6 +8,7 @@ directory and win over a built-in of the same name.
 from __future__ import annotations
 
 import copy
+import time
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -348,6 +349,34 @@ def _parsed(path: Path, origin: str) -> Playbook:
     return copy.deepcopy(kept[1])
 
 
+_LISTED: dict = {}      # a folder of playbooks -> (when the folder last changed, the files in it)
+_SETTLED = 2 * 10 ** 9  # how long a folder has been left alone (in nanoseconds) before what was found in it is kept
+
+
+def _listed(folder: Path) -> list:
+    """The playbook files in a folder, looked for once for as long as the folder stays as it is: a file added, taken
+    out or renamed changes the folder, and then it is looked through again. (What a file says is ``_parsed``'s to
+    keep up with.) The desk asks which playbooks there are every time it asks for its own, thousands of times while
+    it adds up a large desk, and looking through the folder each time was most of what that took.
+
+    A folder changed in the last two seconds is looked through every time and nothing is kept: some disks mark the
+    time of a change only to the nearest few thousandths of a second (or the nearest second), and two changes that
+    close together would look like one."""
+    try:
+        seen = folder.stat().st_mtime_ns
+    except OSError:
+        return []
+    kept = _LISTED.get(str(folder))
+    if kept is not None and kept[0] == seen:
+        return kept[1]
+    found = sorted(folder.glob("*.yaml"))
+    if time.time_ns() - seen > _SETTLED:
+        _LISTED[str(folder)] = (seen, found)
+    else:
+        _LISTED.pop(str(folder), None)
+    return found
+
+
 class Library:
     """Built-in playbooks plus the ones saved under ``<plugin data>/playbooks``."""
 
@@ -357,8 +386,8 @@ class Library:
     def _files(self) -> dict:
         found = {}
         for origin, folder in (("builtin", BUILTIN_DIR), ("custom", self.user_dir)):
-            if folder and folder.is_dir():
-                for path in sorted(folder.glob("*.yaml")):
+            if folder:
+                for path in _listed(folder):
                     found[path.stem] = (origin, path)
         return found
 

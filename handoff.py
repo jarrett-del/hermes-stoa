@@ -55,6 +55,9 @@ def now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+CLAIM_SECONDS = 120     # a hand-over takes a moment; a claim older than this was left by a program that stopped
+
+
 class Handoffs:
     def __init__(self, desk):
         self.desk = desk
@@ -176,6 +179,8 @@ class Handoffs:
 
     # -- the view across them --------------------------------------------------------------------------------
     def overview(self) -> dict:
+        if not self.desk.tour():
+            self.recover()              # the Pipeline tab asks for this often: a lead left half handed over is finished soon after
         today = dt.date.today().isoformat()
         rows = self.listed()
         tour = self.desk.tour()
@@ -222,6 +227,36 @@ class Handoffs:
         rows = self._all("SELECT * FROM handoffs WHERE lead_pipeline = ? AND lead = ?", (lead_pipeline, lead_id))
         return rows[0] if rows else None
 
+    def _left_behind(self) -> list:
+        """Claims nobody finished: taken, and then the program stopped before the deal was opened (a crash, a quit).
+        Each is given up here, so the lead is free again. One used to stand for good, and the lead it named could
+        never be handed over, by Stoa or by hand: it was "already handed over" to a deal that was never made."""
+        cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=CLAIM_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        freed = []
+        for row in self._all("SELECT * FROM handoffs WHERE deal = '' AND at < ?", (cutoff,)):
+            with self._tx() as db:
+                gone = db.execute("DELETE FROM handoffs WHERE lead_pipeline = ? AND lead = ? AND deal = '' AND at = ?",
+                                  (row["lead_pipeline"], row["lead"], row["at"])).rowcount
+            if gone:                    # not taken up by someone else in the meantime
+                freed.append(row)
+        return freed
+
+    def recover(self) -> int:
+        """Finish what a hand-over that never finished began: its claim is given up, and if the lead is still won
+        it is handed over now, to the pipeline it was going to. Returns how many were."""
+        done = 0
+        for row in self._left_behind():
+            try:
+                with self.desk.on(row["lead_pipeline"]):
+                    lead = self.desk.store.get(row["lead"])
+                if lead and lead["status"] == "won" and self.hand_over(row["lead_pipeline"], row["lead"], to=row["deal_pipeline"], how="auto"):
+                    done += 1
+            except Refused as exc:
+                log.info("stoa: %s was not handed over after all: %s", row["lead"], exc)
+            except Exception:
+                log.exception("stoa: finishing the hand-over of %s failed", row["lead"])
+        return done
+
     def _claim(self, lead_pipeline: str, lead_id: str, target: str) -> bool:
         """Say that this lead is being handed over, before anything is written. Only one caller gets it."""
         with self._tx() as db:
@@ -237,6 +272,7 @@ class Handoffs:
 
     def after_won(self, lead_pipeline: str, lead_id: str) -> Optional[dict]:
         """A record was just closed as won. If it is a lead in a lead pipeline that hands over, hand it over now."""
+        self.recover()                  # anything a stopped program left half handed over is finished first
         if self.desk.tour() or self.handed(lead_pipeline or "main", lead_id):
             return None
         kinds = self.kinds()
@@ -268,9 +304,13 @@ class Handoffs:
             if lead is None:
                 raise Refused("No lead in %s matches '%s'." % (names[lead_pipeline], lead_ref))
             people = self.desk.store.people(lead["id"])
+        self._left_behind()             # a claim left by a program that stopped does not stand in the way
         done = self.handed(lead_pipeline, lead["id"])
         if done or not self._claim(lead_pipeline, lead["id"], target):
             done = done or self.handed(lead_pipeline, lead["id"]) or {}
+            if not done.get("deal"):        # claimed a moment ago and the deal not yet opened: someone is doing it now
+                raise Refused("%s is being handed over to %s right now. Look again in a moment."
+                              % (lead["name"], names.get(done.get("deal_pipeline", ""), "a deal pipeline")))
             raise Refused("%s was already handed over to %s." % (lead["name"], names.get(done.get("deal_pipeline", ""), "a deal pipeline")))
         try:
             return self._hand_over(lead_pipeline, lead, people, target, names, how, actor)

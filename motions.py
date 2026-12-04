@@ -436,6 +436,8 @@ class Motions:
             number = float(value)
         except (TypeError, ValueError):
             raise Refused("The value is a number.")
+        if number != number or number in (float("inf"), float("-inf")):      # not a number, or without end: it was kept, and the page could not be sent
+            raise Refused("The value is a number.")
         day = str(on or "").strip() or dt.date.today().isoformat()
         if not DATE.match(day):
             raise Refused("A date is written YYYY-MM-DD.")
