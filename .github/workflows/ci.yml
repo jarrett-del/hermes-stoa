@@ -48,5 +48,6 @@ jobs:
       - name: Every JavaScript file parses
         run: |
           node --check desktop/plugin.js
+          for f in desktop/src/*.js; do node --check "$f"; done
           node --check pagemap.js
           for f in dashboard/dist/*.js; do node --check "$f"; done

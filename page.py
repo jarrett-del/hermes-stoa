@@ -174,6 +174,8 @@ button:focus-visible, #sm-find:focus-visible, .stoa-mapco:focus-visible, summary
   --stoa-accent-text: color-mix(in oklab, var(--ui-accent) 82%, var(--ui-text-primary));
   --stoa-accent-soft: color-mix(in srgb, var(--ui-accent) 11%, transparent);
   --stoa-card-bg: var(--ui-bg-elevated, var(--background));
+  /* the page's corners, the same steps as the desk's (the map's styles are the desk's own, and name them) */
+  --stoa-r-hair: 2px; --stoa-r-xxs: 4px; --stoa-r-xs: 6px; --stoa-r-sm: 8px; --stoa-r-md: 10px; --stoa-r-lg: 12px; --stoa-r-xl: 16px; --stoa-r-2xl: 20px; --stoa-r-pill: 999px;
   --stoa-bar: linear-gradient(90deg, var(--stoa-h1), var(--stoa-h2) 46%, var(--ui-text-primary)); --stoa-dots: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px); }
 .pg-card { border-radius: 2px; background: none; box-shadow: none; }
 .stoa-rule, .pg-s::before { content: ""; display: block; height: 2px; background: var(--stoa-bar); -webkit-mask-image: var(--stoa-dots); mask-image: var(--stoa-dots); }
@@ -346,7 +348,8 @@ COLOURS = """
   --stoa-accent: var(--ui-accent); --stoa-on-accent: var(--dt-midground-foreground, #ffffff);
   --stoa-accent-text: color-mix(in oklab, var(--ui-accent) 82%, var(--ui-text-primary));
   --stoa-accent-soft: color-mix(in srgb, var(--ui-accent) 11%, transparent);
-  --stoa-card-bg: var(--ui-bg-elevated, var(--background)); }
+  --stoa-card-bg: var(--ui-bg-elevated, var(--background));
+  --stoa-r-hair: 2px; --stoa-r-xxs: 4px; --stoa-r-xs: 6px; --stoa-r-sm: 8px; --stoa-r-md: 10px; --stoa-r-lg: 12px; --stoa-r-xl: 16px; --stoa-r-2xl: 20px; --stoa-r-pill: 999px; }
 @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --ui-base: #e8e6de; --ui-accent: #4a84fe; --background: #0a0b0d; --ui-bg-elevated: #121317;
   --ui-text-tertiary: color-mix(in srgb, var(--ui-base) 54%, transparent); --ui-text-quaternary: color-mix(in srgb, var(--ui-base) 36%, transparent);
   --ui-stroke-primary: color-mix(in srgb, var(--ui-base) 16%, transparent); --ui-stroke-secondary: color-mix(in srgb, var(--ui-base) 10%, transparent);

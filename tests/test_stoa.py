@@ -1208,6 +1208,12 @@ class MarketTests(unittest.TestCase):
             self.assertIn(must, html)
         for never in ('id="sm-rings"', "/*DIAL-LAYOUT*/", "Hermes"):         # the old picture; the page's own seam; whose page it was made in
             self.assertNotIn(never, html)
+        # The map's styles are the desk's own, copied in. Every one of the desk's own settings they name (a corner, a
+        # colour of the dial) has to be set on this page too, or that style quietly does nothing here.
+        named = set(re.findall(r"var\((--(?:stoa|dial)-[a-z0-9-]+)", html))
+        self.assertTrue({"--stoa-r-pill", "--stoa-accent"} <= named, named)
+        for name in sorted(named):
+            self.assertIn(name + ":", html, "the page uses %s and never sets it" % name)
         # The page carries its own scripts and no other: the companies as data and the dial that draws them, and the
         # stoa at its head as cells and the code that paints them. Nothing a company's words say can become markup, in
         # the page or in that data, and nothing is fetched.
@@ -7157,6 +7163,30 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Pipeline by stage", api.reports_page()["html"])
         self.assertTrue(api.report_act(made["id"], {"verb": "remove"})["ok"])
         self.assertEqual(len(api.reports()["reports"]), 9)
+
+
+class PageSourceTests(unittest.TestCase):
+    """The page is written in the files in desktop/src and joined into desktop/plugin.js, which is what the app
+    loads and what is kept in the repository."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("stoa_page_build", ROOT / "desktop" / "build.py")
+        self.build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.build)
+
+    def test_the_page_is_what_its_source_files_join_to(self):
+        self.assertTrue((ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8") == self.build.bundle(),
+                        "desktop/plugin.js is not what desktop/src joins to. Edit the files in desktop/src, then run:  python3 desktop/build.py")
+
+    def test_the_files_are_joined_in_order_and_a_stylesheet_becomes_a_string(self):
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(self.build, "SRC", Path(scratch)):
+            (Path(scratch) / "00-first.js").write_text("const a = 1\n")
+            (Path(scratch) / "10-css-gtm.css").write_text(".stoa { color: red }\n")
+            (Path(scratch) / "20-last.js").write_text("\nconst b = a\n\n")
+            self.assertEqual(self.build.bundle(), "const a = 1\n\nconst CSS_GTM = `\n.stoa { color: red }\n`\n\nconst b = a\n")
+            (Path(scratch) / "10-css-gtm.css").write_text(".stoa::after { content: '\\2014' }\n")
+            with self.assertRaises(ValueError):                     # it would not mean the same inside a string
+                self.build.bundle()
 
 
 class HandedFilesTests(unittest.TestCase):

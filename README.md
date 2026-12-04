@@ -304,7 +304,8 @@ It runs no shell commands and no background processes. The detail follows.
   or a web-tab request arrives outside any chat turn; on a gateway serving several profiles the
   plugin then installs its own profile's scope around the read, the way Hermes does for its own
   background work (`set_secret_scope(build_profile_secret_scope(home))`), and removes it after.
-- **Desktop app and Webapp.** `desktop/plugin.js` is one file with no build step. It imports only
+- **Desktop app and Webapp.** `desktop/plugin.js` is the one file the app loads. It is made from the files in
+  `desktop/src` by `desktop/build.py` and kept in the repository, so installing needs no build step. It imports only
   the Hermes plugin SDK and React and calls the plugin's own backend (`/api/plugins/stoa/`). After a
   click that calls for writing it sends one line into the open chat through `host.composer.submit`,
   the same as typing it. The dock on the page keeps one conversation of its own, named **Stoa

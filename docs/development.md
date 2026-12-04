@@ -31,7 +31,8 @@ hermes plugins doctor . --ci
 | `cli.py` | `hermes stoa`: the desk from a terminal |
 | `demo.py` | The two worked examples behind the tour |
 | `dashboard/` | The web tab: `plugin_api.py` (routes, shared with the app half), `dist/index.js` and `dist/style.css` (hand-written, no build step) |
-| `desktop/plugin.js` | The Desktop app and Webapp half: the pane, the page, and the parts drawn in a conversation (a record, a map, a list to review, the day, a report) |
+| `desktop/src/`, `desktop/build.py` | The page's source: about thirty files (script and three stylesheets) that `python3 desktop/build.py` joins, in the order of their names, into `desktop/plugin.js`. Edit these, run the script, commit both; a test fails when `plugin.js` is not what they join to |
+| `desktop/plugin.js` | Made from `desktop/src`, and kept in the repository so installing needs no build step. The Desktop app and Webapp half: the pane, the page, and the parts drawn in a conversation (a record, a map, a list to review, the day, a report) |
 | `desktop/art.json` | The stoa in the page header (`head`) and on the welcome screen (`welcome`), as grids of cells, one cell a CSS pixel and one character (digits and consonants only, so the plugin scan cannot take a run of them for a key): how bright the stone is, and whether a dark theme and a light theme have a dot there. `plugin_api.py` hands it to the page at `/art`, and `paint` in `plugin.js` draws it on a canvas for the theme, in color or in one ink. It is made outside this repository by a small ray marcher and a stipple pass; `artgrid.py` there writes this file |
 
 ## The pictures in these docs
