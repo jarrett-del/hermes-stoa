@@ -2344,7 +2344,7 @@ function AssetPreview({ entry, openAsset, onRemove }) {
   const askAbout = () => {
     const ref = isUrl ? (it.label + ' (' + it.url + ')') : (it.label + (it.name ? ' (' + it.name + ')' : ''))
     $draft.set('Using ' + ref + ': ')
-    setTimeout(() => { const el = document.querySelector('.stoa-composer'); if (el) el.focus() }, 20)
+    setTimeout(() => { const el = document.querySelector('.stoa-composer textarea'); if (el) el.focus() }, 20)       // the box itself: its frame cannot take the cursor
   }
 
   return h('aside', { className: 'sd-asset-preview', 'data-preview': '1', 'aria-label': 'Asset preview' },
@@ -5464,11 +5464,13 @@ function RemoveRecord({ deal, after }) {
   useEffect(() => { if (!sure) return undefined; const timer = setTimeout(() => setSure(false), 6000); return () => clearTimeout(timer) }, [sure])
   const remove = async () => {
     setBusy(true)
+    // Leave the record first. The desk says "changed" the moment it is taken off, and a page still showing it then
+    // asks for it again and gets "not found" (it did, twice, each time something was deleted).
+    if (after) after()
     try {
       await rest('/deal/' + encodeURIComponent(deal.id) + '/remove', { method: 'POST', body: {}, ...inPipe(pipe) })
       refresh()
       host.notify({ kind: 'success', message: deal.name + ' was taken off the desk. Nothing on it was lost: put it back from the Log tab, or from Your data in Setup.' })
-      if (after) after()
     } catch (error) {
       host.notifyError(error, 'Stoa could not take that off the desk')
     }
@@ -10013,7 +10015,7 @@ function CallMode({ deal, pb, sessionId, onExit }) {
           h('kbd', { className: 'stoa-kbd' }, '⌘↵')))))
 }
 
-function RecordPage({ id, state: shown, sessionId, back, backLabel, openRecord, openGroup, openCompany, openClient, drawer }) {
+function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRecord, openGroup, openCompany, openClient, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'deal', id], queryFn: () => rest('/deal/' + encodeURIComponent(id)), staleTime: 1500 })
   const callModeId = useValue($callMode)
   const [busy, setBusy] = useState(false)
@@ -10103,7 +10105,7 @@ function RecordPage({ id, state: shown, sessionId, back, backLabel, openRecord, 
           'aria-label': 'Where the work stands', title: 'Where the work stands', onChange: event => run({ verb: 'update', delivery: event.target.value }) },
         deal.delivery_stages.map(stage => h('option', { key: stage.id, value: stage.id }, stage.label))) : null,
         !open ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => run({ verb: 'reopen' }) }, 'Reopen') : null,
-        h(RemoveRecord, { deal, after: back }))),
+        h(RemoveRecord, { deal, after: gone || back }))),
     !inCall && nextForm && active ? h('div', { className: 'stoa-box', style: { marginTop: 10 } }, h(NextStep, { deal, mode: nextForm === 'done' && deal.next_step ? 'done' : 'plan',
       lead: justWon ? pb.won.label + ', and now in ' + phase + '. What is the first ' + phase + ' step?' + (deal.next_step ? ' It replaces “' + deal.next_step + '”.' : '') : '',
       close: () => { setNextForm(''); setJustWon(false) } })) : null,
@@ -10755,7 +10757,7 @@ function prefillBulkPrompt(nounPlural, rows) {
   const line = 'For these ' + rows.length + ' ' + nounPlural + ' (' + names + extra + '): '
   $draft.set(line)
   setTimeout(() => {
-    const el = document.querySelector('.stoa-composer')
+    const el = document.querySelector('.stoa-composer textarea')       // the box itself: its frame cannot take the cursor
     if (el && typeof el.focus === 'function') {
       el.focus()
       if (typeof el.setSelectionRange === 'function') el.setSelectionRange(line.length, line.length)
@@ -14529,7 +14531,9 @@ function Page() {
   const before = stack.length > 1 ? stack[stack.length - 2] : null
   const backLabel = !before ? tabLabel : before.kind === 'record' ? ((state.deals.find(item => item.id === before.id) || {}).name || 'Back') : before.id
   const sheet = !top ? null
-    : top.kind === 'record' ? h(RecordPage, { key: 'r:' + top.id, id: top.id, state, back, backLabel, openRecord, openGroup, openCompany, openClient })
+    : top.kind === 'record' ? h(RecordPage, { key: 'r:' + top.id, id: top.id, state, back, backLabel, openRecord, openGroup, openCompany, openClient,
+        // taken off the desk from its own page: the panel beside the page may be showing the same record, and must let go of it too
+        gone: () => { if (inspectId === top.id) setInspectId(''); back() } })
       : top.kind === 'group' ? h(GroupPage, { key: 'g:' + top.id, name: top.id, state, back, backLabel, openRecord, openClient, onRenamed: renamed })
         : top.kind === 'client' ? h(ClientPage, { key: 'cl:' + top.id, name: top.id, state, back, backLabel, openRecord, openGroup })
           : h(CompanyPage, { key: 'c:' + top.id, name: top.id, state, back, backLabel, openRecord, openGroup })
