@@ -3177,28 +3177,31 @@ const CSS = `
   .stoa-split[data-side="1"] { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .stoa-split > .stoa-box { position: static; max-height: none; }
 }
-.stoa-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(182px, 1fr); gap: 10px; overflow-x: auto; padding-bottom: 10px; }
-.stoa-colhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 4px 8px; }
-.stoa-card { display: block; width: 100%; margin-bottom: 8px; padding: 11px 12px; border: 0; border-radius: var(--stoa-r-md); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+/* The board. Columns stand on the page itself, with no box of their own: a box round every column, and a card's own
+   edge inside that, took a quarter of each column's width away from its words. Every column is as tall as the
+   tallest, so a card can be dropped anywhere down a short one. The board keeps a little room round itself for the
+   ring a column wears while a card is held over it. */
+.stoa-board { display: flex; align-items: stretch; gap: 10px; overflow-x: auto; margin: -6px -6px 0; padding: 6px 6px 10px; }
+.stoa-colhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 2px 8px; }
+.stoa-stagename { min-width: 0; font-size: 12px; font-weight: 600; letter-spacing: -.005em; color: var(--ui-text-primary); }
+.stoa-card { display: block; width: 100%; margin-bottom: 8px; padding: 9px 11px 10px; border: 0; border-radius: var(--stoa-r-md); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .stoa-card { transition: box-shadow .18s var(--stoa-ease), transform .18s var(--stoa-ease), background .15s ease; }
 .stoa-card:hover { box-shadow: var(--sd-shadow-card-hover, 0 6px 18px rgba(0, 0, 0, .08), 0 0 0 1px var(--ui-stroke-primary)); transform: translateY(-1px); }
 .stoa-card[data-open="1"] { box-shadow: 0 0 0 1.5px var(--stoa-accent), var(--stoa-card-shadow); background: color-mix(in srgb, var(--stoa-accent) 4%, var(--stoa-card-bg)); }
-.stoa-cardfoot { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; margin-top: 6px; font-size: 12px; }
-.stoa-cardfoot em { flex: none; font-style: normal; font-size: 11px; color: var(--ui-text-tertiary); }
 .stoa-card h5 { display: flex; justify-content: space-between; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
-.stoa-card[data-tone="bad"] { box-shadow: inset 3px 0 0 var(--ui-red), var(--stoa-card-shadow); }
-.stoa-card[data-tone="warn"] { box-shadow: inset 3px 0 0 var(--ui-orange), var(--stoa-card-shadow); }
-.stoa-cardwho { margin-top: 2px; font-size: 12px; color: var(--ui-text-tertiary); }
+/* A card's last line: what it belongs to, small, and the one thing to know about how it stands. When that is something
+   to act on (overdue, due today, gone quiet, a draft waiting) the words sit in a faint tag of their colour, the same
+   colours the strip above the board counts them in. */
+.stoa-cardfoot { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 5px; font-size: 11px; color: var(--ui-text-tertiary); white-space: nowrap; }
+.stoa-cardstat { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stoa-cardstat[data-tone="bad"], .stoa-cardstat[data-tone="warn"], .stoa-cardstat[data-tone="good"] { margin: -1px -3px -1px 0; padding: 1px 7px; border-radius: var(--stoa-r-pill); font-weight: 600; }
+.stoa-cardstat[data-tone="bad"] { background: color-mix(in srgb, var(--ui-red) 11%, transparent); color: var(--ui-red-text, var(--ui-red)); }
+.stoa-cardstat[data-tone="warn"] { background: color-mix(in srgb, var(--ui-orange) 12%, transparent); color: var(--ui-orange-text, var(--ui-orange)); }
+.stoa-cardstat[data-tone="good"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-cardwho { min-width: 0; }
 .stoa-cardwho[data-none="1"] { color: var(--ui-text-quaternary); }
-.stoa-cardnext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 7px; font-size: 12px; line-height: 1.42; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
+.stoa-cardnext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 3px; font-size: 12px; line-height: 1.42; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
 .stoa-cardnext[data-none="1"] { color: var(--ui-text-quaternary); }
-.stoa-cardmeta { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-tertiary); }
-.stoa-cardmeta em { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; font-size: 11px; color: var(--ui-text-tertiary); }
-.stoa-cardfacts { display: flex; flex-wrap: wrap; gap: 3px 8px; min-width: 0; }
-.stoa-cardfact { font-family: var(--stoa-sans); font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ui-text-tertiary); white-space: nowrap; }
-.stoa-cardfact[data-tone="bad"] { color: var(--ui-red-text, var(--ui-red)); font-weight: 600; }
-.stoa-cardfact[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); font-weight: 600; }
-.stoa-cardfact[data-tone="good"] { color: var(--stoa-accent-text); font-weight: 600; }
 .stoa-boardwrap { position: relative; }
 .stoa-peek { position: absolute; z-index: var(--stoa-z-popover); padding: 14px 16px 12px; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r-lg); background: var(--sd-glass-strong, var(--stoa-page)); -webkit-backdrop-filter: saturate(180%) blur(22px); backdrop-filter: saturate(180%) blur(22px); box-shadow: var(--sd-shadow-sheet, 0 16px 42px rgba(0, 0, 0, .18)); font-size: 12px; pointer-events: none; animation: stoa-peekin .16s var(--stoa-ease) both; }
 @keyframes stoa-peekin { from { opacity: 0; transform: translateY(4px) scale(.985); } to { opacity: 1; transform: none; } }
@@ -3503,15 +3506,14 @@ const CSS = `
 @container (max-width: 720px) { .stoa-vhead { gap: 8px 10px; } .stoa-vhead-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; } .stoa-vhead-seg::-webkit-scrollbar { display: none; } .stoa-vhead-meta { display: none; } .stoa-tab[data-kbd]::after { display: none; } .stoa-hints[data-suggest="1"] { display: none; } .stoa-composer textarea { font-size: 13px; min-height: 30px; padding: 5px 4px; } }
 @container (max-width: 620px) { .stoa-vhead-right { flex-wrap: wrap; } .stoa-find { flex: 1 1 100%; } .stoa-findrow { grid-template-columns: 74px minmax(0, 1fr) 14px; } .stoa-findfoot span + span { display: none; } }
 /* Clean Apple Kanban columns */
-.stoa-col { min-width: 0; padding: 10px 9px 4px; border-radius: var(--stoa-r-lg); background: var(--ui-bg-card); border: 1px solid var(--ui-stroke-tertiary); transition: opacity .2s ease, background .15s ease, box-shadow .15s ease; }
+.stoa-col { flex: 1 0 var(--stoa-col-min, 175px); min-width: var(--stoa-col-min, 175px); border-radius: var(--stoa-r-lg); transition: opacity .2s ease, background .15s ease, box-shadow .15s ease; }
 .stoa-col[data-dim="1"] { opacity: .45; }
 .stoa-col[data-dim="1"]:hover { opacity: .82; }
-.stoa-col[data-spot="1"] .stoa-colhead .stoa-eyebrow { color: var(--ui-text-primary); }
-.stoa-col[data-over="1"] { background: var(--stoa-accent-soft); box-shadow: inset 0 0 0 1.5px var(--stoa-accent-line); }
-.stoa-weight { height: 3px; margin: 0 3px 9px; border-radius: var(--stoa-r-pill); background: var(--ui-stroke-secondary); overflow: hidden; -webkit-mask-image: none; mask-image: none; }
+.stoa-col[data-spot="1"] { box-shadow: 0 0 0 5px var(--stoa-accent-soft); background: var(--stoa-accent-soft); }
+.stoa-col[data-over="1"] { background: var(--stoa-accent-soft); box-shadow: 0 0 0 5px var(--stoa-accent-soft), 0 0 0 6.5px var(--stoa-accent-line); }
+.stoa-weight { height: 3px; margin: 0 1px 10px; border-radius: var(--stoa-r-pill); background: var(--ui-stroke-secondary); overflow: hidden; -webkit-mask-image: none; mask-image: none; }
 .stoa-weight i { display: block; height: 100%; border-radius: var(--stoa-r-pill); transition: width .4s var(--stoa-ease); }
 .stoa-weight[data-won="1"] i { background: var(--ui-green-bright, #34C759); }
-.stoa-col:has(.stoa-weight[data-won="1"]) .stoa-colhead .stoa-eyebrow { color: var(--ui-text-primary); }
 .stoa-card[draggable="true"] { cursor: grab; }
 .stoa-card[draggable="true"]:active { cursor: grabbing; }
 .stoa-split > .stoa-box { animation: stoa-slide .2s var(--stoa-ease) both; }
@@ -3678,7 +3680,6 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-box .stoa-nextform .stoa-btn { justify-self: start; }
 .stoa-pickdate { display: inline-flex; gap: 4px; align-items: center; }
 .stoa-pickdate .stoa-field { width: 138px; }
-.stoa-pace { margin: -3px 4px 10px; font-family: var(--stoa-sans); font-size: 11px; color: var(--ui-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Cash / Production */
 .stoa-cash { min-width: 0; }
 .stoa-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; }
@@ -4568,26 +4569,28 @@ button.stoa-replabel { cursor: pointer; } button.stoa-replabel:hover { color: va
 .stoa-fn-flow b { font-weight: 600; color: var(--ui-text-secondary); }
 .stoa-fn-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border: 0; border-radius: var(--stoa-r-pill); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font: 600 11px var(--stoa-sans); cursor: pointer; }
 .stoa-fn-chip:hover { background: color-mix(in srgb, var(--stoa-accent) 18%, transparent); }
-.stoa-col { min-width: 0; padding: 11px 10px 6px; border-radius: var(--stoa-r-lg); background: var(--sd-well, var(--ui-bg-card)); border: 1px solid var(--ui-stroke-tertiary); }
-.stoa-col[data-spot="1"] { border-color: var(--stoa-accent-line); box-shadow: 0 0 0 2px var(--stoa-accent-soft); }
 .stoa-card { position: relative; outline: none; }
 .stoa-card:focus-visible { outline: 2px solid var(--stoa-accent); outline-offset: 2px; }
-.stoa-cardhead { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
-.stoa-cardhead h5 { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -.012em; line-height: 1.32; }
-.stoa-cardamt { flex: none; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-text-primary); }
-.stoa-cardmoves { display: none; align-items: center; gap: 2px; flex: none; }
-.stoa-card:hover .stoa-cardmoves, .stoa-card:focus-within .stoa-cardmoves { display: inline-flex; }
+.stoa-cardhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.stoa-cardhead h5 { flex: 1; min-width: 0; display: block; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; letter-spacing: -.012em; line-height: 1.32; }
+.stoa-cardamt { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ui-text-tertiary); }
+/* The two arrows that move a card a stage back or on. They lie over the amount, at the card's top right, and are let
+   through only while the pointer or the keyboard is on the card: they take no room, so showing them moves nothing. */
+.stoa-cardmoves { position: absolute; top: 6px; right: 7px; display: inline-flex; align-items: center; gap: 2px; opacity: 0; pointer-events: none; }
+.stoa-card:hover .stoa-cardmoves, .stoa-card:focus-within .stoa-cardmoves { opacity: 1; pointer-events: auto; }
+.stoa-card[data-moves="1"]:hover .stoa-cardamt, .stoa-card[data-moves="1"]:focus-within .stoa-cardamt { visibility: hidden; }
 .stoa-cardmove { width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--stoa-r-xs); display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--ui-text-tertiary); font-size: 13px; line-height: 1; cursor: pointer; transition: background .14s ease, color .14s ease; }
 .stoa-cardmove:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
-.stoa-cardmeta-wt { display: none; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
-.stoa-card[data-haswt="1"]:hover .stoa-cardmeta-def { display: none; }
-.stoa-card[data-haswt="1"]:hover .stoa-cardmeta-wt { display: inline; }
-.stoa-cardright { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; min-width: 0; flex: 0 0 auto; }
-.stoa-velbar { height: 3px; margin-top: 8px; border-radius: var(--stoa-r-pill); background: var(--ui-stroke-tertiary); overflow: hidden; }
-.stoa-velbar > i { display: block; height: 100%; border-radius: var(--stoa-r-pill); background: var(--stoa-accent); transition: width .35s var(--stoa-ease); }
-.stoa-velbar > i[data-tone="good"] { background: var(--ui-green-bright, #34C759); }
-.stoa-velbar > i[data-tone="warn"] { background: var(--ui-orange, #FF9500); }
-.stoa-velbar > i[data-tone="bad"] { background: var(--ui-red, #FF3B30); }
+/* What has been won, folded to a strip at the board's end: its name down the strip, how many and how much. It opens
+   when pressed and is still a place to drop a card. Opened, the small arrow by its name folds it away again. */
+.stoa-colrail { flex: 0 0 30px; min-width: 30px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px 0; background: var(--ui-bg-card); cursor: pointer; outline: none; }
+.stoa-colrail:hover { background: var(--ui-control-hover-background); }
+.stoa-colrail:focus-visible { outline: 2px solid var(--stoa-accent); outline-offset: 2px; }
+.stoa-colrail > * { writing-mode: vertical-rl; white-space: nowrap; }
+.stoa-raildot { width: 6px; height: 6px; border-radius: var(--stoa-r-pill); background: var(--ui-green-bright, #34C759); }
+.stoa-railname { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-primary); }
+.stoa-colfold { flex: none; width: 18px; height: 18px; margin: -2px -2px -2px 0; padding: 0; border: 0; border-radius: var(--stoa-r-xs); background: transparent; color: var(--ui-text-tertiary); font-size: 13px; line-height: 1; cursor: pointer; }
+.stoa-colfold:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
 .stoa-vel { margin-top: 4px; }
 .stoa-vel-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin-bottom: 12px; }
 .stoa-vel-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
@@ -9550,13 +9553,13 @@ function Cash({ state, openId, setOpenId, openClient }) {
     ] : null,
     activeSub === 'delivery' && records ? [
       h('div', { key: 'delhead', id: 'stoa-cash-delivery', className: 'stoa-sub', style: { margin: '0 0 12px' } }, 'After the win — drag cards between delivery stages as won work moves forward.'),
-      lane.records.length ? h('div', { key: 'delboard', className: 'stoa-board', style: { gridAutoColumns: 'minmax(200px, 1fr)' } }, stages.map(stage => {
+      lane.records.length ? h('div', { key: 'delboard', className: 'stoa-board', style: { '--stoa-col-min': '200px' } }, stages.map(stage => {
         const here = lane.records.filter(record => (record.delivery || '') === stage.id)
         return h('div', { key: stage.id || 'won', className: 'stoa-col', 'data-over': over === stage.id && stage.id ? '1' : '0',
           onDragOver: event => { if (dragging(event) && stage.id) { event.preventDefault(); if (over !== stage.id) setOver(stage.id) } },
           onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
           onDrop: event => drop(event, stage) },
-        h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-eyebrow stoa-clip' }, stage.label), h('span', { className: 'stoa-num' }, String(here.length))),
+        h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-stagename stoa-clip' }, stage.label), h('span', { className: 'stoa-num' }, String(here.length))),
         h('div', { className: 'stoa-weight' }),
         here.length ? here.map(record => h('button', { type: 'button', key: record.id, className: 'stoa-card', 'data-open': openId === record.id ? '1' : '0',
           draggable: Boolean(stage.id), title: stage.id ? 'Drag to another column as the work moves on' : undefined,
@@ -10795,14 +10798,15 @@ function PersonInspector({ personKey, state, dbData, openRecord, openAccount, st
 const DRAG = 'text/stoa-deal'
 const dragging = event => Boolean(event.dataTransfer) && [...event.dataTransfer.types].includes(DRAG)
 
-/** How long records have sat in a column, beside how long the playbook allows before a nudge is due. */
-function Pace({ column }) {
+/** How long records have sat in a column, beside how long the playbook allows before a nudge is due: said when the
+ *  pointer rests on the column's name. It used to be a line of its own under every name. */
+function paceSaid(column) {
+  if (column.won || column.other || !column.stale_days) return ''
+  const allows = 'A record here counts as quiet after ' + plural(column.stale_days, 'day', 'days') + ' with nothing logged (your playbook sets that).'
   const days = column.here.map(deal => (Date.now() - Date.parse(deal.stage_at || '')) / 864e5).filter(value => value >= 0)
-  if (!days.length || !column.stale_days) return h('div', { className: 'stoa-pace' }, column.stale_days ? 'quiet after ' + column.stale_days + 'd' : ' ')
+  if (!days.length) return allows
   const average = Math.round(days.reduce((sum, value) => sum + value, 0) / days.length)
-  return h('div', { className: 'stoa-pace',
-    title: 'Records here have been in this stage ' + average + ' days on average. A record counts as quiet after ' + column.stale_days + ' days with nothing logged (your playbook sets that).' },
-  'avg ' + average + 'd here · quiet after ' + column.stale_days + 'd')
+  return 'Records here have been in this stage ' + plural(average, 'day', 'days') + ' on average. ' + allows
 }
 
 function prefillBulkPrompt(nounPlural, rows) {
@@ -10843,37 +10847,36 @@ async function batchSnoozeDeals(ids, days) {
   return count
 }
 
-/** One card on the board: what it is, who it is with, what happens next, and how it stands. */
-function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragEnd, onEnter, onLeave, prevStage, nextStage, odds, hideFees }) {
+/** One card on the board: who it is, what happens next, what it belongs to, and the one thing to know about how it
+ *  stands. Whose it is and how long it has been in its stage are in the peek beside it, not on every card.
+ *
+ *  Nothing on a card comes or goes under the pointer but the two arrows, and they lie over the amount and take no
+ *  room of their own. A card that changed its height when pointed at slid out from under the pointer, grew back, and
+ *  was pointed at again: the board shook. */
+function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragEnd, onEnter, onLeave, prevStage, nextStage, hideFees }) {
   const live = !column.won || deal.in_delivery                     // its next step still counts
   const named = sameName(deal.name, deal.company) || sameName(deal.name, deal.group)      // the record is named for its company
-  const who = named
-    ? (deal.contact ? [deal.contact, deal.contact_title].filter(Boolean).join(' · ') : '')
-    : [deal.company, deal.group && !sameName(deal.group, deal.company) ? deal.group : ''].filter(Boolean).join(' · ')
+  const search = pb.shape === 'roles' && deal.group && !sameName(deal.group, deal.company)       // a candidate: the search, and whose it is
+  const who = named ? (deal.contact ? [deal.contact, deal.contact_title].filter(Boolean).join(' · ') : '')
+    : search ? [deal.group, deal.client && !deal.group.toLowerCase().includes(String(deal.client).toLowerCase()) ? deal.client : ''].filter(Boolean).join(' · ')     // a search is often named with its client already
+      : [deal.company, deal.group && !sameName(deal.group, deal.company) ? deal.group : ''].filter(Boolean).join(' · ')
   const late = live && deal.next_due && deal.next_due < today(), now = live && deal.next_due === today()
   const lateBy = late ? Math.max(1, Math.round((Date.parse(today()) - Date.parse(deal.next_due)) / 864e5)) : 0
-  const here = daysSince(deal.stage_at)
-  const tone = late ? 'bad' : now ? 'warn' : ''
-  const targetDays = column.stale_days || 0
-  const ratio = !column.won && targetDays && here !== null ? here / targetDays : 0
-  const velPct = !column.won && targetDays ? Math.min(100, Math.max(12, Math.round(ratio * 100))) : 0
-  const velTone = (deal.stale || ratio > 1) ? 'bad' : ratio > 0.65 ? 'warn' : 'good'
+  const quietFor = daysSince(deal.last_touch)
+  // The one thing said about how it stands: the most pressing there is.
+  const stands = late ? { tone: 'bad', text: 'overdue ' + lateBy + 'd', title: 'The next step was due ' + shortDate(deal.next_due) }
+    : now ? { tone: 'warn', text: 'due today', title: 'The next step is due today' }
+      : deal.pending ? { tone: 'good', text: 'draft waiting', title: 'Stoa has drafted something for this one, and it is waiting for you' }
+        : deal.stale && !deal.due ? { tone: 'warn', text: 'quiet' + (quietFor ? ' ' + quietFor + 'd' : ''), title: 'Nothing logged for longer than this stage allows' }
+          : column.won ? (deal.delivery_label ? { text: deal.delivery_label.toLowerCase() } : null)
+            : column.other ? { text: deal.stage_label }
+              : deal.next_due ? { text: shortDate(deal.next_due), title: 'The next step is due ' + shortDate(deal.next_due) } : null
   const showVal = !hideFees && deal.value
-  const weighted = showVal ? Math.round(deal.value * (column.won ? 1 : odds || 0.25)) : 0
-  const weightedTip = showVal ? (column.won ? 'Committed · ' + money(deal.value, pb.currency) : 'Weighted ' + money(weighted, pb.currency)) : ''
-  const facts = [
-    live && deal.next_due ? h('span', { key: 'due', className: 'stoa-cardfact', 'data-tone': tone, title: 'The next step is due ' + shortDate(deal.next_due) },
-      late ? 'overdue ' + lateBy + 'd' : now ? 'due today' : 'due ' + shortDate(deal.next_due)) : null,
-    column.won ? (deal.delivery_label ? h('span', { key: 'del', className: 'stoa-cardfact' }, deal.delivery_label.toLowerCase()) : null)
-      : here !== null ? h('span', { key: 'here', className: 'stoa-cardfact', title: 'In this stage since ' + shortDate(String(deal.stage_at).slice(0, 10)) }, here === 0 ? 'new here' : here + 'd here') : null,
-    deal.stale && !deal.due ? h('span', { key: 'quiet', className: 'stoa-cardfact', 'data-tone': 'warn', title: 'Nothing logged for longer than this stage allows' }, 'quiet') : null,
-    deal.pending ? h('span', { key: 'draft', className: 'stoa-cardfact', 'data-tone': 'good' }, 'draft waiting') : null,
-    column.other ? h('span', { key: 'stage', className: 'stoa-cardfact' }, deal.stage_label) : null,
-    deal.people_count > 1 ? h('span', { key: 'people', className: 'stoa-cardfact', title: plural(deal.people_count, 'person', 'people') + ' on it' }, deal.people_count + ' people') : null
-  ].filter(Boolean)
+  const moves = !column.won && !column.other && (prevStage || nextStage)
   const move = (event, stage) => { event.stopPropagation(); onLeave(); act(deal.id, { verb: 'move', stage: stage.id }) }
-  return h('article', { className: 'stoa-card', role: 'button', tabIndex: 0, 'data-open': open ? '1' : '0', 'data-picked': picked ? '1' : '0', 'data-tone': tone,
-    'data-haswt': weightedTip ? '1' : '0', draggable: !column.won, 'aria-label': deal.name + (showVal ? ', ' + money(deal.value, pb.currency) : ''),
+  return h('article', { className: 'stoa-card', role: 'button', tabIndex: 0, 'data-open': open ? '1' : '0', 'data-picked': picked ? '1' : '0',
+    'data-tone': (stands && stands.tone) || '', 'data-moves': moves ? '1' : '0', draggable: !column.won,
+    'aria-label': deal.name + (showVal ? ', ' + money(deal.value, pb.currency) : '') + (stands && stands.tone ? ', ' + stands.text : ''),
     onDragStart: event => { onLeave(); event.dataTransfer.setData(DRAG, deal.id); event.dataTransfer.effectAllowed = 'move' }, onDragEnd,
     onMouseEnter: event => onEnter(deal.id, event.currentTarget), onMouseLeave: onLeave,
     onFocus: event => { if (event.target === event.currentTarget) onEnter(deal.id, event.currentTarget) }, onBlur: onLeave,
@@ -10893,21 +10896,16 @@ function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDra
       onClick: event => { event.stopPropagation(); onTogglePick(deal.id, Boolean(event.shiftKey)) }
     }, picked ? '✓' : '') : null,
     h('h5', null, deal.name),
-    showVal ? h('span', { className: 'stoa-cardamt' }, money(deal.value, pb.currency)) : null),
-  h('div', { className: 'stoa-cardwho stoa-clip', 'data-none': who ? '0' : '1' }, who || (named ? 'No contact yet' : ' ')),
+    showVal ? h('span', { className: 'stoa-cardamt' }, money(deal.value, pb.currency)) : null,
+    moves ? h('span', { className: 'stoa-cardmoves' },
+      prevStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + prevStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + prevStage.label,
+        onClick: event => move(event, prevStage) }, '‹') : null,
+      nextStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + nextStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + nextStage.label,
+        onClick: event => move(event, nextStage) }, '›') : null) : null),
   live ? h('div', { className: 'stoa-cardnext', 'data-none': deal.next_step ? '0' : '1' }, deal.next_step || 'Nothing planned') : null,
-  facts.length || deal.owner || (!column.won && !column.other && (prevStage || nextStage)) ? h('div', { className: 'stoa-cardmeta' },
-    h('span', { className: 'stoa-cardfacts stoa-cardmeta-def' }, facts.length ? facts : deal.owner ? h('em', null, deal.owner) : null),
-    weightedTip ? h('span', { className: 'stoa-cardmeta-wt' }, weightedTip) : null,
-    h('span', { className: 'stoa-cardright' },
-      deal.owner && facts.length ? h('em', null, deal.owner) : null,
-      !column.won && !column.other && (prevStage || nextStage) ? h('span', { className: 'stoa-cardmoves' },
-        prevStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + prevStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + prevStage.label,
-          onClick: event => move(event, prevStage) }, '‹') : null,
-        nextStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + nextStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + nextStage.label,
-          onClick: event => move(event, nextStage) }, '›') : null) : null)) : null,
-  !column.won && targetDays && here !== null ? h('div', { className: 'stoa-velbar', title: (here === 0 ? 'New today' : here + 'd in ' + column.label) + ' · quiet after ' + targetDays + 'd' },
-    h('i', { 'data-tone': velTone, style: { width: velPct + '%' } })) : null)
+  who || stands || named ? h('div', { className: 'stoa-cardfoot' },
+    h('span', { className: 'stoa-cardwho stoa-clip', 'data-none': who ? '0' : '1' }, who || (named ? 'No contact yet' : '')),
+    stands ? h('span', { className: 'stoa-cardstat', 'data-tone': stands.tone || '', title: stands.title }, stands.text) : null) : null)
 }
 
 /** What is behind a card, shown beside it while the pointer rests there: its people, its notes, what happened last.
@@ -10922,7 +10920,8 @@ function CardPeek({ deal, pb, at }) {
   const notes = String((full ? full.notes : deal.notes) || '').trim()
   const status = deal.status === 'won' ? pb.won.label + (deal.delivery_label ? ' · ' + deal.delivery_label : '') : deal.stage_label
   const here = daysSince(deal.stage_at)
-  const line = [status, deal.status === 'open' && here !== null ? (here === 0 ? 'since today' : here + 'd in this stage') : '', deal.value ? money(deal.value, pb.currency) : '', deal.owner].filter(Boolean).join('  ·  ')
+  const works = deal.company && !sameName(deal.name, deal.company) ? deal.company : ''    // a candidate's own company, which their card leaves to the search
+  const line = [works, status, deal.status === 'open' && here !== null ? (here === 0 ? 'since today' : here + 'd in this stage') : '', deal.value ? money(deal.value, pb.currency) : '', deal.owner].filter(Boolean).join('  ·  ')
   const bits = [deal.source ? 'From ' + deal.source : '', deal.created_at ? 'added ' + ago(deal.created_at) : '', deal.last_touch ? 'last touched ' + ago(deal.last_touch) : ''].filter(Boolean).join(' · ')
   return h('div', { className: 'stoa-peek', role: 'tooltip', style: { left: at.left, width: at.wide, top: at.top, bottom: at.bottom } },
     h('div', { className: 'stoa-peekhead' }, h('b', null, deal.name), h('span', { className: 'stoa-sub' }, line)),
@@ -11046,11 +11045,13 @@ function Board({ state, openId, setOpenId }) {
   const strays = open.filter(deal => !known.has(deal.stage))
   const staged = stageSums(open, state)          // each search once, in the column of its furthest-along candidate
   const hideFees = noFees(state)
-  const oddsMap = new Map(((state.cash && state.cash.forecast && state.cash.forecast.odds) || []).map(item => [item.stage, (item.odds || 0) / 100]))
+  // What has been won is a narrow strip at the end until it is opened: it is the past, and the board is about what is
+  // in play. It says how many and how much in all; opened, it shows the latest eight.
+  const wonOpen = Boolean(useValue($folds)['board:won'])
   const columns = pb.stages.map(stage => ({ ...stage, here: open.filter(deal => deal.stage === stage.id) }))
     .concat(strays.length ? [{ id: '~other', label: 'Other stages', other: true, here: strays }] : [])
-    .concat([{ id: '~won', label: pb.won.label, won: true, here: won.slice(0, 8) }])
-    .map(column => ({ ...column, value: hideFees ? 0 : column.won ? inPlay(column.here, state) : column.other ? [...new Set(strays.map(deal => deal.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0) : staged.get(column.id) || 0 }))
+    .concat([{ id: '~won', label: pb.won.label, won: true, here: wonOpen ? won.slice(0, 8) : [], count: won.length }])
+    .map(column => ({ ...column, value: hideFees ? 0 : column.won ? inPlay(won, state) : column.other ? [...new Set(strays.map(deal => deal.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0) : staged.get(column.id) || 0 }))
   const orderedIds = columns.flatMap(col => col.here.map(d => d.id))
   const orderedSet = new Set(orderedIds)
   const pickedIds = pickedRaw.filter(id => orderedSet.has(id))
@@ -11115,19 +11116,28 @@ function Board({ state, openId, setOpenId }) {
       const stageIdx = pb.stages.findIndex(s => s.id === column.id)
       const prevStage = stageIdx > 0 ? pb.stages[stageIdx - 1] : null
       const nextStage = stageIdx >= 0 && stageIdx < pb.stages.length - 1 ? pb.stages[stageIdx + 1] : null
-      const odds = oddsMap.has(column.id) ? oddsMap.get(column.id) : (stageIdx >= 0 ? (stageIdx + 1) / (pb.stages.length + 1) : 0.25)
-      return h('div', { key: column.id, className: 'stoa-col', 'data-over': over === column.id ? '1' : '0', 'data-dim': picked && column.id !== picked ? '1' : '0',
-        'data-spot': picked && column.id === picked ? '1' : '0',
+      const sum = (column.won ? column.count : column.here.length) + (!hideFees && column.value ? ' · ' + money(column.value, pb.currency) : '')
+      const takes = {
         onDragOver: event => { if (dragging(event) && !column.other) { event.preventDefault(); if (over !== column.id) setOver(column.id) } },
         onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
-        onDrop: event => drop(event, column) },
-      h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-eyebrow stoa-clip' }, column.label),
-        h('span', { className: 'stoa-num' }, column.here.length + (!hideFees && column.value ? ' · ' + money(column.value, pb.currency) : ''))),
+        onDrop: event => drop(event, column) }
+      if (column.won && !wonOpen) {
+        return h('div', { key: column.id, className: 'stoa-col stoa-colrail', role: 'button', tabIndex: 0, 'aria-expanded': false, 'data-over': over === column.id ? '1' : '0',
+          'aria-label': column.label + ', ' + sum + '. Show them', title: 'Show what has been ' + column.label.toLowerCase() + '. A card can be dropped here.',
+          onClick: () => setFold('board:won', true),
+          onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setFold('board:won', true) } }, ...takes },
+        h('i', { className: 'stoa-raildot' }), h('span', { className: 'stoa-railname' }, column.label), h('span', { className: 'stoa-num' }, sum))
+      }
+      return h('div', { key: column.id, className: 'stoa-col', 'data-over': over === column.id ? '1' : '0', 'data-dim': picked && column.id !== picked ? '1' : '0',
+        'data-spot': picked && column.id === picked ? '1' : '0', ...takes },
+      h('div', { className: 'stoa-colhead', title: paceSaid(column) || undefined }, h('span', { className: 'stoa-stagename stoa-clip' }, column.label),
+        h('span', { className: 'stoa-num' }, sum),
+        column.won ? h('button', { type: 'button', className: 'stoa-colfold', title: 'Fold ' + column.label + ' away', 'aria-label': 'Fold ' + column.label + ' away', 'aria-expanded': true,
+          onClick: () => setFold('board:won', false) }, '›') : null),
       h('div', { className: 'stoa-weight', 'data-won': column.won ? '1' : '0' }, h('i', { style: { width: (column.won ? 100 : Math.round((100 * column.value) / most)) + '%', ...heatAt(place, columns.length) } })),
-      column.won || column.other ? null : h(Pace, { column }),
       column.here.length ? column.here.map(deal => h(BoardCard, { key: deal.id, deal, pb, column, open: openId === deal.id,
         picked: pickedSet.has(deal.id), onTogglePick: togglePick,
-        prevStage, nextStage, odds, hideFees,
+        prevStage, nextStage, hideFees,
         onOpen: full => { hide(); setOpenId(openId === deal.id && !full ? '' : deal.id, full) }, onDragEnd: () => setOver(''), onEnter: show, onLeave: hide }))
         : h('div', { className: 'stoa-empty' }, over === column.id ? 'Drop it here' : '—'))
     })),

@@ -3,14 +3,15 @@
 const DRAG = 'text/stoa-deal'
 const dragging = event => Boolean(event.dataTransfer) && [...event.dataTransfer.types].includes(DRAG)
 
-/** How long records have sat in a column, beside how long the playbook allows before a nudge is due. */
-function Pace({ column }) {
+/** How long records have sat in a column, beside how long the playbook allows before a nudge is due: said when the
+ *  pointer rests on the column's name. It used to be a line of its own under every name. */
+function paceSaid(column) {
+  if (column.won || column.other || !column.stale_days) return ''
+  const allows = 'A record here counts as quiet after ' + plural(column.stale_days, 'day', 'days') + ' with nothing logged (your playbook sets that).'
   const days = column.here.map(deal => (Date.now() - Date.parse(deal.stage_at || '')) / 864e5).filter(value => value >= 0)
-  if (!days.length || !column.stale_days) return h('div', { className: 'stoa-pace' }, column.stale_days ? 'quiet after ' + column.stale_days + 'd' : ' ')
+  if (!days.length) return allows
   const average = Math.round(days.reduce((sum, value) => sum + value, 0) / days.length)
-  return h('div', { className: 'stoa-pace',
-    title: 'Records here have been in this stage ' + average + ' days on average. A record counts as quiet after ' + column.stale_days + ' days with nothing logged (your playbook sets that).' },
-  'avg ' + average + 'd here · quiet after ' + column.stale_days + 'd')
+  return 'Records here have been in this stage ' + plural(average, 'day', 'days') + ' on average. ' + allows
 }
 
 function prefillBulkPrompt(nounPlural, rows) {
@@ -51,37 +52,36 @@ async function batchSnoozeDeals(ids, days) {
   return count
 }
 
-/** One card on the board: what it is, who it is with, what happens next, and how it stands. */
-function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragEnd, onEnter, onLeave, prevStage, nextStage, odds, hideFees }) {
+/** One card on the board: who it is, what happens next, what it belongs to, and the one thing to know about how it
+ *  stands. Whose it is and how long it has been in its stage are in the peek beside it, not on every card.
+ *
+ *  Nothing on a card comes or goes under the pointer but the two arrows, and they lie over the amount and take no
+ *  room of their own. A card that changed its height when pointed at slid out from under the pointer, grew back, and
+ *  was pointed at again: the board shook. */
+function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragEnd, onEnter, onLeave, prevStage, nextStage, hideFees }) {
   const live = !column.won || deal.in_delivery                     // its next step still counts
   const named = sameName(deal.name, deal.company) || sameName(deal.name, deal.group)      // the record is named for its company
-  const who = named
-    ? (deal.contact ? [deal.contact, deal.contact_title].filter(Boolean).join(' · ') : '')
-    : [deal.company, deal.group && !sameName(deal.group, deal.company) ? deal.group : ''].filter(Boolean).join(' · ')
+  const search = pb.shape === 'roles' && deal.group && !sameName(deal.group, deal.company)       // a candidate: the search, and whose it is
+  const who = named ? (deal.contact ? [deal.contact, deal.contact_title].filter(Boolean).join(' · ') : '')
+    : search ? [deal.group, deal.client && !deal.group.toLowerCase().includes(String(deal.client).toLowerCase()) ? deal.client : ''].filter(Boolean).join(' · ')     // a search is often named with its client already
+      : [deal.company, deal.group && !sameName(deal.group, deal.company) ? deal.group : ''].filter(Boolean).join(' · ')
   const late = live && deal.next_due && deal.next_due < today(), now = live && deal.next_due === today()
   const lateBy = late ? Math.max(1, Math.round((Date.parse(today()) - Date.parse(deal.next_due)) / 864e5)) : 0
-  const here = daysSince(deal.stage_at)
-  const tone = late ? 'bad' : now ? 'warn' : ''
-  const targetDays = column.stale_days || 0
-  const ratio = !column.won && targetDays && here !== null ? here / targetDays : 0
-  const velPct = !column.won && targetDays ? Math.min(100, Math.max(12, Math.round(ratio * 100))) : 0
-  const velTone = (deal.stale || ratio > 1) ? 'bad' : ratio > 0.65 ? 'warn' : 'good'
+  const quietFor = daysSince(deal.last_touch)
+  // The one thing said about how it stands: the most pressing there is.
+  const stands = late ? { tone: 'bad', text: 'overdue ' + lateBy + 'd', title: 'The next step was due ' + shortDate(deal.next_due) }
+    : now ? { tone: 'warn', text: 'due today', title: 'The next step is due today' }
+      : deal.pending ? { tone: 'good', text: 'draft waiting', title: 'Stoa has drafted something for this one, and it is waiting for you' }
+        : deal.stale && !deal.due ? { tone: 'warn', text: 'quiet' + (quietFor ? ' ' + quietFor + 'd' : ''), title: 'Nothing logged for longer than this stage allows' }
+          : column.won ? (deal.delivery_label ? { text: deal.delivery_label.toLowerCase() } : null)
+            : column.other ? { text: deal.stage_label }
+              : deal.next_due ? { text: shortDate(deal.next_due), title: 'The next step is due ' + shortDate(deal.next_due) } : null
   const showVal = !hideFees && deal.value
-  const weighted = showVal ? Math.round(deal.value * (column.won ? 1 : odds || 0.25)) : 0
-  const weightedTip = showVal ? (column.won ? 'Committed · ' + money(deal.value, pb.currency) : 'Weighted ' + money(weighted, pb.currency)) : ''
-  const facts = [
-    live && deal.next_due ? h('span', { key: 'due', className: 'stoa-cardfact', 'data-tone': tone, title: 'The next step is due ' + shortDate(deal.next_due) },
-      late ? 'overdue ' + lateBy + 'd' : now ? 'due today' : 'due ' + shortDate(deal.next_due)) : null,
-    column.won ? (deal.delivery_label ? h('span', { key: 'del', className: 'stoa-cardfact' }, deal.delivery_label.toLowerCase()) : null)
-      : here !== null ? h('span', { key: 'here', className: 'stoa-cardfact', title: 'In this stage since ' + shortDate(String(deal.stage_at).slice(0, 10)) }, here === 0 ? 'new here' : here + 'd here') : null,
-    deal.stale && !deal.due ? h('span', { key: 'quiet', className: 'stoa-cardfact', 'data-tone': 'warn', title: 'Nothing logged for longer than this stage allows' }, 'quiet') : null,
-    deal.pending ? h('span', { key: 'draft', className: 'stoa-cardfact', 'data-tone': 'good' }, 'draft waiting') : null,
-    column.other ? h('span', { key: 'stage', className: 'stoa-cardfact' }, deal.stage_label) : null,
-    deal.people_count > 1 ? h('span', { key: 'people', className: 'stoa-cardfact', title: plural(deal.people_count, 'person', 'people') + ' on it' }, deal.people_count + ' people') : null
-  ].filter(Boolean)
+  const moves = !column.won && !column.other && (prevStage || nextStage)
   const move = (event, stage) => { event.stopPropagation(); onLeave(); act(deal.id, { verb: 'move', stage: stage.id }) }
-  return h('article', { className: 'stoa-card', role: 'button', tabIndex: 0, 'data-open': open ? '1' : '0', 'data-picked': picked ? '1' : '0', 'data-tone': tone,
-    'data-haswt': weightedTip ? '1' : '0', draggable: !column.won, 'aria-label': deal.name + (showVal ? ', ' + money(deal.value, pb.currency) : ''),
+  return h('article', { className: 'stoa-card', role: 'button', tabIndex: 0, 'data-open': open ? '1' : '0', 'data-picked': picked ? '1' : '0',
+    'data-tone': (stands && stands.tone) || '', 'data-moves': moves ? '1' : '0', draggable: !column.won,
+    'aria-label': deal.name + (showVal ? ', ' + money(deal.value, pb.currency) : '') + (stands && stands.tone ? ', ' + stands.text : ''),
     onDragStart: event => { onLeave(); event.dataTransfer.setData(DRAG, deal.id); event.dataTransfer.effectAllowed = 'move' }, onDragEnd,
     onMouseEnter: event => onEnter(deal.id, event.currentTarget), onMouseLeave: onLeave,
     onFocus: event => { if (event.target === event.currentTarget) onEnter(deal.id, event.currentTarget) }, onBlur: onLeave,
@@ -101,21 +101,16 @@ function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDra
       onClick: event => { event.stopPropagation(); onTogglePick(deal.id, Boolean(event.shiftKey)) }
     }, picked ? '✓' : '') : null,
     h('h5', null, deal.name),
-    showVal ? h('span', { className: 'stoa-cardamt' }, money(deal.value, pb.currency)) : null),
-  h('div', { className: 'stoa-cardwho stoa-clip', 'data-none': who ? '0' : '1' }, who || (named ? 'No contact yet' : ' ')),
+    showVal ? h('span', { className: 'stoa-cardamt' }, money(deal.value, pb.currency)) : null,
+    moves ? h('span', { className: 'stoa-cardmoves' },
+      prevStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + prevStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + prevStage.label,
+        onClick: event => move(event, prevStage) }, '‹') : null,
+      nextStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + nextStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + nextStage.label,
+        onClick: event => move(event, nextStage) }, '›') : null) : null),
   live ? h('div', { className: 'stoa-cardnext', 'data-none': deal.next_step ? '0' : '1' }, deal.next_step || 'Nothing planned') : null,
-  facts.length || deal.owner || (!column.won && !column.other && (prevStage || nextStage)) ? h('div', { className: 'stoa-cardmeta' },
-    h('span', { className: 'stoa-cardfacts stoa-cardmeta-def' }, facts.length ? facts : deal.owner ? h('em', null, deal.owner) : null),
-    weightedTip ? h('span', { className: 'stoa-cardmeta-wt' }, weightedTip) : null,
-    h('span', { className: 'stoa-cardright' },
-      deal.owner && facts.length ? h('em', null, deal.owner) : null,
-      !column.won && !column.other && (prevStage || nextStage) ? h('span', { className: 'stoa-cardmoves' },
-        prevStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + prevStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + prevStage.label,
-          onClick: event => move(event, prevStage) }, '‹') : null,
-        nextStage ? h('button', { type: 'button', className: 'stoa-cardmove', title: 'Move to ' + nextStage.label, 'aria-label': 'Move ' + deal.name + ' to ' + nextStage.label,
-          onClick: event => move(event, nextStage) }, '›') : null) : null)) : null,
-  !column.won && targetDays && here !== null ? h('div', { className: 'stoa-velbar', title: (here === 0 ? 'New today' : here + 'd in ' + column.label) + ' · quiet after ' + targetDays + 'd' },
-    h('i', { 'data-tone': velTone, style: { width: velPct + '%' } })) : null)
+  who || stands || named ? h('div', { className: 'stoa-cardfoot' },
+    h('span', { className: 'stoa-cardwho stoa-clip', 'data-none': who ? '0' : '1' }, who || (named ? 'No contact yet' : '')),
+    stands ? h('span', { className: 'stoa-cardstat', 'data-tone': stands.tone || '', title: stands.title }, stands.text) : null) : null)
 }
 
 /** What is behind a card, shown beside it while the pointer rests there: its people, its notes, what happened last.
@@ -130,7 +125,8 @@ function CardPeek({ deal, pb, at }) {
   const notes = String((full ? full.notes : deal.notes) || '').trim()
   const status = deal.status === 'won' ? pb.won.label + (deal.delivery_label ? ' · ' + deal.delivery_label : '') : deal.stage_label
   const here = daysSince(deal.stage_at)
-  const line = [status, deal.status === 'open' && here !== null ? (here === 0 ? 'since today' : here + 'd in this stage') : '', deal.value ? money(deal.value, pb.currency) : '', deal.owner].filter(Boolean).join('  ·  ')
+  const works = deal.company && !sameName(deal.name, deal.company) ? deal.company : ''    // a candidate's own company, which their card leaves to the search
+  const line = [works, status, deal.status === 'open' && here !== null ? (here === 0 ? 'since today' : here + 'd in this stage') : '', deal.value ? money(deal.value, pb.currency) : '', deal.owner].filter(Boolean).join('  ·  ')
   const bits = [deal.source ? 'From ' + deal.source : '', deal.created_at ? 'added ' + ago(deal.created_at) : '', deal.last_touch ? 'last touched ' + ago(deal.last_touch) : ''].filter(Boolean).join(' · ')
   return h('div', { className: 'stoa-peek', role: 'tooltip', style: { left: at.left, width: at.wide, top: at.top, bottom: at.bottom } },
     h('div', { className: 'stoa-peekhead' }, h('b', null, deal.name), h('span', { className: 'stoa-sub' }, line)),
@@ -254,11 +250,13 @@ function Board({ state, openId, setOpenId }) {
   const strays = open.filter(deal => !known.has(deal.stage))
   const staged = stageSums(open, state)          // each search once, in the column of its furthest-along candidate
   const hideFees = noFees(state)
-  const oddsMap = new Map(((state.cash && state.cash.forecast && state.cash.forecast.odds) || []).map(item => [item.stage, (item.odds || 0) / 100]))
+  // What has been won is a narrow strip at the end until it is opened: it is the past, and the board is about what is
+  // in play. It says how many and how much in all; opened, it shows the latest eight.
+  const wonOpen = Boolean(useValue($folds)['board:won'])
   const columns = pb.stages.map(stage => ({ ...stage, here: open.filter(deal => deal.stage === stage.id) }))
     .concat(strays.length ? [{ id: '~other', label: 'Other stages', other: true, here: strays }] : [])
-    .concat([{ id: '~won', label: pb.won.label, won: true, here: won.slice(0, 8) }])
-    .map(column => ({ ...column, value: hideFees ? 0 : column.won ? inPlay(column.here, state) : column.other ? [...new Set(strays.map(deal => deal.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0) : staged.get(column.id) || 0 }))
+    .concat([{ id: '~won', label: pb.won.label, won: true, here: wonOpen ? won.slice(0, 8) : [], count: won.length }])
+    .map(column => ({ ...column, value: hideFees ? 0 : column.won ? inPlay(won, state) : column.other ? [...new Set(strays.map(deal => deal.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0) : staged.get(column.id) || 0 }))
   const orderedIds = columns.flatMap(col => col.here.map(d => d.id))
   const orderedSet = new Set(orderedIds)
   const pickedIds = pickedRaw.filter(id => orderedSet.has(id))
@@ -323,19 +321,28 @@ function Board({ state, openId, setOpenId }) {
       const stageIdx = pb.stages.findIndex(s => s.id === column.id)
       const prevStage = stageIdx > 0 ? pb.stages[stageIdx - 1] : null
       const nextStage = stageIdx >= 0 && stageIdx < pb.stages.length - 1 ? pb.stages[stageIdx + 1] : null
-      const odds = oddsMap.has(column.id) ? oddsMap.get(column.id) : (stageIdx >= 0 ? (stageIdx + 1) / (pb.stages.length + 1) : 0.25)
-      return h('div', { key: column.id, className: 'stoa-col', 'data-over': over === column.id ? '1' : '0', 'data-dim': picked && column.id !== picked ? '1' : '0',
-        'data-spot': picked && column.id === picked ? '1' : '0',
+      const sum = (column.won ? column.count : column.here.length) + (!hideFees && column.value ? ' · ' + money(column.value, pb.currency) : '')
+      const takes = {
         onDragOver: event => { if (dragging(event) && !column.other) { event.preventDefault(); if (over !== column.id) setOver(column.id) } },
         onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
-        onDrop: event => drop(event, column) },
-      h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-eyebrow stoa-clip' }, column.label),
-        h('span', { className: 'stoa-num' }, column.here.length + (!hideFees && column.value ? ' · ' + money(column.value, pb.currency) : ''))),
+        onDrop: event => drop(event, column) }
+      if (column.won && !wonOpen) {
+        return h('div', { key: column.id, className: 'stoa-col stoa-colrail', role: 'button', tabIndex: 0, 'aria-expanded': false, 'data-over': over === column.id ? '1' : '0',
+          'aria-label': column.label + ', ' + sum + '. Show them', title: 'Show what has been ' + column.label.toLowerCase() + '. A card can be dropped here.',
+          onClick: () => setFold('board:won', true),
+          onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setFold('board:won', true) } }, ...takes },
+        h('i', { className: 'stoa-raildot' }), h('span', { className: 'stoa-railname' }, column.label), h('span', { className: 'stoa-num' }, sum))
+      }
+      return h('div', { key: column.id, className: 'stoa-col', 'data-over': over === column.id ? '1' : '0', 'data-dim': picked && column.id !== picked ? '1' : '0',
+        'data-spot': picked && column.id === picked ? '1' : '0', ...takes },
+      h('div', { className: 'stoa-colhead', title: paceSaid(column) || undefined }, h('span', { className: 'stoa-stagename stoa-clip' }, column.label),
+        h('span', { className: 'stoa-num' }, sum),
+        column.won ? h('button', { type: 'button', className: 'stoa-colfold', title: 'Fold ' + column.label + ' away', 'aria-label': 'Fold ' + column.label + ' away', 'aria-expanded': true,
+          onClick: () => setFold('board:won', false) }, '›') : null),
       h('div', { className: 'stoa-weight', 'data-won': column.won ? '1' : '0' }, h('i', { style: { width: (column.won ? 100 : Math.round((100 * column.value) / most)) + '%', ...heatAt(place, columns.length) } })),
-      column.won || column.other ? null : h(Pace, { column }),
       column.here.length ? column.here.map(deal => h(BoardCard, { key: deal.id, deal, pb, column, open: openId === deal.id,
         picked: pickedSet.has(deal.id), onTogglePick: togglePick,
-        prevStage, nextStage, odds, hideFees,
+        prevStage, nextStage, hideFees,
         onOpen: full => { hide(); setOpenId(openId === deal.id && !full ? '' : deal.id, full) }, onDragEnd: () => setOver(''), onEnter: show, onLeave: hide }))
         : h('div', { className: 'stoa-empty' }, over === column.id ? 'Drop it here' : '—'))
     })),

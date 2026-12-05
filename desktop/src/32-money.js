@@ -475,13 +475,13 @@ function Cash({ state, openId, setOpenId, openClient }) {
     ] : null,
     activeSub === 'delivery' && records ? [
       h('div', { key: 'delhead', id: 'stoa-cash-delivery', className: 'stoa-sub', style: { margin: '0 0 12px' } }, 'After the win — drag cards between delivery stages as won work moves forward.'),
-      lane.records.length ? h('div', { key: 'delboard', className: 'stoa-board', style: { gridAutoColumns: 'minmax(200px, 1fr)' } }, stages.map(stage => {
+      lane.records.length ? h('div', { key: 'delboard', className: 'stoa-board', style: { '--stoa-col-min': '200px' } }, stages.map(stage => {
         const here = lane.records.filter(record => (record.delivery || '') === stage.id)
         return h('div', { key: stage.id || 'won', className: 'stoa-col', 'data-over': over === stage.id && stage.id ? '1' : '0',
           onDragOver: event => { if (dragging(event) && stage.id) { event.preventDefault(); if (over !== stage.id) setOver(stage.id) } },
           onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
           onDrop: event => drop(event, stage) },
-        h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-eyebrow stoa-clip' }, stage.label), h('span', { className: 'stoa-num' }, String(here.length))),
+        h('div', { className: 'stoa-colhead' }, h('span', { className: 'stoa-stagename stoa-clip' }, stage.label), h('span', { className: 'stoa-num' }, String(here.length))),
         h('div', { className: 'stoa-weight' }),
         here.length ? here.map(record => h('button', { type: 'button', key: record.id, className: 'stoa-card', 'data-open': openId === record.id ? '1' : '0',
           draggable: Boolean(stage.id), title: stage.id ? 'Drag to another column as the work moves on' : undefined,
