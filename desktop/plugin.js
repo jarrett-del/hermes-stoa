@@ -80,17 +80,29 @@ const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
-// A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept in the
-// browser's storage as it is typed, so reloading the page or restarting the app does not lose it.
+// A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
+// typed, so reloading the page or restarting the app does not lose it. It is kept with the host's own storage where
+// the host has one: the Stoa app keeps that beside the desk, so the draft is there at the next launch and goes when
+// the desk is erased. (It was kept in the browser's storage, which the Stoa app's window does not get back after a
+// restart, and which is outside the desk's folder.) Where there is no such storage, the browser's is used.
 const $callDrafts = (() => {
   const KEY = 'stoa.callDrafts'
-  let kept = new Map()
-  try { kept = new Map(Object.entries(JSON.parse(localStorage.getItem(KEY) || '{}'))) } catch { /* nothing kept, or storage is off */ }
-  const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept))) } catch { /* storage is off or full: the draft lasts while the page is open */ } }
+  let kept = null, from          // what was read, and which storage it was read from
+  const read = () => {
+    try { return (storage ? storage.get('callDrafts', {}) : JSON.parse(localStorage.getItem(KEY) || '{}')) || {} } catch { return {} }      // nothing kept, or storage is off
+  }
+  const all = () => {
+    if (!kept || from !== storage) { kept = new Map(Object.entries(read())); from = storage }       // the host's storage arrives a moment after the page starts
+    return kept
+  }
+  const keep = () => {
+    const plain = Object.fromEntries(all())
+    try { if (storage) storage.set('callDrafts', plain); else localStorage.setItem(KEY, JSON.stringify(plain)) } catch { /* storage is off or full: the draft lasts while the page is open */ }
+  }
   return {
-    get: id => kept.get(id),
-    set: (id, draft) => { kept.set(id, draft); keep() },
-    delete: id => { kept.delete(id); keep() },
+    get: id => all().get(id),
+    set: (id, draft) => { all().set(id, draft); keep() },
+    delete: id => { all().delete(id); keep() },
   }
 })()
 const $savedViews = atom([]) // custom 1-click Board/Velocity views pinned in the sidebar
