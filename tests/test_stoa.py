@@ -5233,6 +5233,23 @@ class DashboardApiTests(unittest.TestCase):
         self.api._profile_desk = lambda: self.desk          # the real desk() then picks the pipeline, as it does for a request
         fixture.load(self.desk)
 
+    def test_a_map_is_shown_in_the_app_as_a_page_of_its_own_that_can_reach_nothing(self):
+        fixture.load_market(self.desk)
+        market = self.desk.markets.list_markets()[0]
+        for share in (0, 1):
+            shown = self.api.market_page_shown(market["id"], share)
+            self.assertEqual(shown.media_type, "text/html; charset=utf-8")
+            self.assertEqual(shown.body.decode("utf-8"), self.api.market_page(market["id"], share)["html"])      # the very page that is downloaded
+            policy = shown.headers["content-security-policy"]
+            self.assertTrue(policy.startswith("sandbox allow-scripts allow-popups;"))       # its script runs, as a stranger to the desk
+            self.assertNotIn("allow-same-origin", policy)
+            self.assertIn("default-src 'none'", policy)                                    # and it may fetch nothing
+            self.assertNotIn("connect-src", policy)
+            self.assertIn("frame-ancestors 'self'", policy)
+        self.assertNotRegex(shown.body.decode("utf-8"), r"<(script|link|img)[^>]+(src|href)=\"https?://")   # the page is whole in itself: this denies it nothing it uses
+        with self.assertRaises(self.api.HTTPException):
+            self.api.market_page_shown("no-such-map")
+
     def test_a_motions_list_from_the_page(self):
         made = self.api.motion_add({"name": "Email offer", "kind": "outbound", "status": "running"})
         dana = self.desk.store.find("Dana Whitfield")

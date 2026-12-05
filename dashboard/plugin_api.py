@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 import contextvars
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
 # What this request says about which pipeline it is for: the one the page is showing (``?pipeline=<id>``), and any id in
 # its path (a record, a list, a map company, a map). Noted here, in the request's own context; ``desk()`` reads it.
@@ -1129,6 +1129,24 @@ def market_page(market_id: str, share: int = 0) -> dict:
         raise HTTPException(404, "no such market map")
     html = _mod("page").render(d.markets.summary(market["id"]), d.playbook().terms, share=bool(share))
     return {"filename": "%s%s.html" % (market["id"], "-share" if share else ""), "html": html}     # the id is the map's name as a slug
+
+
+# What the map's page may do when it is shown inside the app. It draws itself with script of its own and is made of
+# what the desk holds, other people's words among it. So it is shown as a stranger to whatever shows it (``sandbox``:
+# its script runs, with no way to the desk's own pages or routes), it may fetch nothing at all, and only the same
+# desk may put it in a frame. The page is whole in itself, so it needs none of what this denies it.
+SHOWN = ("sandbox allow-scripts allow-popups; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+         "img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+
+
+@router.get("/market/{market_id}/page/shown")
+def market_page_shown(market_id: str, share: int = 0) -> Response:
+    """The same page, as a page: for a frame in the app to show. (Handed to the app as text and written into a frame
+    there, it ran under the app's own rules: as the desk itself where the app had none, and not at all where the app
+    lets no script be written into its pages.)"""
+    made = market_page(market_id, share)
+    return Response(made["html"], media_type="text/html; charset=utf-8",
+                    headers={"Content-Security-Policy": SHOWN, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/market/{market_id}/facts")
