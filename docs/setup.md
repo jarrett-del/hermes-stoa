@@ -84,7 +84,7 @@ That is a working desk. Everything below makes it do more.
 Steps 5 to 8 are on **Stoa → Setup**, under **Make it do more**. Each is one line that says where
 it stands. Press it and it opens onto the way to do it.
 
-![The Setup tab: the two steps a desk needs, the four optional ones, and your desk's own settings](setup.jpg)
+![Setup: the two steps a desk needs, the four optional ones, and your desk's own settings](setup.jpg)
 
 ### 5. Find companies and fill in people
 
@@ -178,7 +178,7 @@ Seven jobs Hermes can run on a schedule: a morning brief, filing meeting notes, 
 call and Slack activity, a weekly market watch, a mirror to a Google Sheet, bringing Sheet edits
 back, and a Friday review.
 
-![The scheduled jobs, and what a scheduled job may change without asking](autonomy.jpg)
+![The seven scheduled jobs, and what a scheduled job may change without asking](autonomy.jpg)
 
 Press **Switch on…** beside one. A chat opens with the command typed. Press Enter, and Hermes
 asks when it should run and where to report. Back on Setup, the job shows as on, with when it
@@ -198,7 +198,7 @@ Both lists are Hermes's own: every model your Hermes can use.
 
 - **The talk box**, at the foot of every tab. The model's name sits under the box. Press it to
   change it.
-- **Map research**, on the GTM tab. **Research:** beside **Map facts** sets the model
+- **Map research**, under GTM. **Research:** beside **Map facts** sets the model
   Hermes uses to start a map, grow it and fill in what is missing.
 
 They are independent, so the desk can run on a small model while maps are researched on a large

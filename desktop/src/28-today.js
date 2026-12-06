@@ -501,7 +501,7 @@ function useLeave() {
 /** One thing on Today, quiet at rest: who, the one line that matters, and a small tag. Its moves appear on hover or focus. */
 function CalmRow({ deal, pb, tone, tag, sub, open, onOpen, acts, form }) {
   const [leaving, leave] = useLeave()
-  return h('div', { className: 'stoa-crow', 'data-open': open ? '1' : '0', 'data-leaving': leaving ? '1' : '0', 'data-form': form ? '1' : '0' },
+  return h('div', { className: 'stoa-dayrow', 'data-open': open ? '1' : '0', 'data-leaving': leaving ? '1' : '0', 'data-form': form ? '1' : '0' },
     h('button', { type: 'button', className: 'stoa-crow-main', title: 'Open ' + deal.name, onClick: onOpen },
       h('i', { className: 'stoa-crow-dot', 'data-tone': tone || '', 'aria-hidden': true }),
       h('span', { className: 'stoa-crow-text' },

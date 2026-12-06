@@ -11,9 +11,13 @@ keeps the pipeline. Stoa is that, in one plugin:
 
 **Map the market → plan the motions → run the pipeline → see what is working.**
 
-> **Don't use Hermes Agent?** **Stoa** also runs standalone as a free native macOS app (`macOS 14+`,
-> Apple Silicon) built on this MIT core — with an optional Hosted Teams plan for shared 2–15 person
-> desks → [stoadesk.app](https://stoadesk.app).
+**You do not have to open anything to use it.** Say it in a Hermes chat, in Slack, on Telegram or
+at a terminal. Let the scheduled jobs keep it current. Read it in a Google Sheet. There is a page
+with a board, a map and reports for when you want to look.
+
+> **Don't use Hermes Agent?** Stoa also runs by itself as a free Mac app (macOS 14 or later, Apple
+> silicon), built on this MIT core, with its own agent →
+> [jarrettmitchell.com/stoa](https://jarrettmitchell.com/stoa).
 
 ![The market map as a dial: a slice for each segment, who to call now in the middle, and who to call first beside it](docs/gtm-dial.jpg)
 
@@ -23,33 +27,116 @@ hermes plugins enable stoa
 hermes gateway restart
 ```
 
-Then switch it on under **Capabilities → Plugins** in the Hermes Desktop app or Webapp, and open
-**Stoa** in the sidebar. [Set up in five minutes](#set-up-in-five-minutes) has the rest.
+Then switch it on under **Capabilities → Plugins** in the Hermes Desktop app or Webapp.
+[Set up in five minutes](#set-up-in-five-minutes) has the rest.
 
-**On this page:** [The GTM tab](#the-gtm-tab) · [The pipeline](#the-pipeline) ·
-[The dashboard](#the-dashboard) · [Data](#data) · [Hermes proposes, you approve](#hermes-proposes-you-approve) ·
-[The rest of the desk](#the-rest-of-the-desk) · [Set up](#set-up-in-five-minutes) · [Read more](#read-more) ·
-[Disclosure](#disclosure)
+**On this page:** [Work it from where you already are](#work-it-from-where-you-already-are) ·
+[Hermes proposes, you approve](#hermes-proposes-you-approve) ·
+[The page, when you want to look](#the-page-when-you-want-to-look) ·
+[The rest of the desk](#the-rest-of-the-desk) · [Set up](#set-up-in-five-minutes) ·
+[Read more](#read-more) · [Disclosure](#disclosure)
 
 Every picture here shows the sample data that comes with the tour. Every person and company in it
 is made up.
 
-## The GTM tab
+## Work it from where you already are
+
+The desk is kept by talking to it, wherever you already talk to Hermes.
+
+**In any chat.** Plain sentences, in the Desktop app, the Webapp, Telegram or a terminal:
+
+- *"We are starting a Staff Backend search for Northwind. Add Dana Whitfield, call her Friday."*
+- *"I spoke to Marcus. He wants the proposal by Thursday."*
+- *"We sell a fraud prevention tool to fintechs and marketplaces. Who should we go after?"*
+
+Hermes files it on the right record, sets the next step and its date, and says what it changed.
+In the Desktop app and the Webapp the answer is the thing itself: ask *"show me Dana"*, *"what
+needs me today?"* or *"how's our win rate?"* and the reply is the live card, the day or the
+report, with its buttons, not a description of it.
+
+**In Slack.** A record arrives as a card whose buttons move the pipeline:
+
+```
+Dana Whitfield · Kestrel Labs
+▰▰▰▱▱▱  Screened · 3 of 6
+Search: Staff Backend · Northwind
+Fee: $42k
+Next: Send submission note to Northwind (due 2026-11-10)
+
+[ Submit to client ]  [ Draft follow-up ]  [ Enrich ]  [ Passed… ▾ ]  [ ⋯ ]
+```
+
+Press **Submit to client** and the record moves at once, the card redraws wherever it was posted,
+and Hermes replies in the thread with the note to the client, drafted for you to send. `!gtm`
+shows the board, and `!gtm Dana Whitfield` or `!gtm map` posts the card or the map itself.
+
+**With no model at all.** `/gtm` gives the board, today, cash, the brief, who has gone quiet,
+what moved this week, a map or one record, on every surface Hermes runs on. Those answers are
+read straight from the desk: at once, the same each time, and no tokens spent.
+
+**While you are doing something else.** Seven automations, each switched on with `/blueprint`: a
+morning brief, a sweep of your email, calls and Slack, a sweep of your meeting notes, a weekly
+market watch, a Friday review, and the two that keep a Google Sheet. What they find waits for
+your approval, and one setting says how much a job may change when you are not there.
+
+![The seven scheduled jobs, and what a job may change without asking: it starts on Ask me first](docs/autonomy.jpg)
+
+**In a Google Sheet.** Connect Google to Hermes and say *"Mirror the desk to my Google Sheet."*
+The whole pipeline is written to a tab, one row for each record, in your own column names, and
+kept up a few times a day, for everyone who lives in Sheets. What people change there (a stage, a
+fee, a new row) comes back as a review for you to approve. The records themselves stay in Stoa's
+own database: the Sheet is a window onto the desk, not the desk.
+
+**Send it anything.** A PDF of leads, a spreadsheet (CSV/TSV up to 2,500 rows with deterministic
+column mapping and CRM header alias packs for HubSpot, Pipedrive, Folk/Attio, Salesforce, and
+LinkedIn), or a photo of a sign-up sheet. Hermes reads it, Stoa shows what it would add and what
+it would change, and nothing is written until you press Apply.
+
+![A list sent in: three to update, three new, and nothing written until you press Apply](docs/intake.jpg)
+
+**Your call notes, wherever they are.** Plaud, Obsidian, Granola, Fireflies, or any recorder
+that saves a file. Point Stoa at the folder (or add a key), see at once which record each note
+is about, and Hermes files it there with the next step it implies.
+
+## Hermes proposes, you approve
+
+What Hermes finds in your email, calls and Slack is logged on the right record. Anything more (a
+stage it thinks should move, a person to add, a list you sent in) waits for your yes or no, with
+what it would change written out and the evidence behind it.
+
+- **A no is remembered.** A declined suggestion is not made again.
+- **Everything can be taken back.** Every change is kept on a ledger with what it replaced, and
+  **Undo** is offered after anything you, Hermes or a Slack button did.
+- **A scheduled job cannot outrun you.** One setting says what a job may change when you are not
+  there. It starts on **Ask me first**, it is enforced in the plugin and not in a prompt, and
+  only you can change it.
+
+![Waiting for your approval: a stage to move, a next step to change and a person to add. Nothing changes until you approve](docs/approvals.jpg)
+
+## The page, when you want to look
+
+**Stoa** in the sidebar of the Desktop app and the Webapp opens the desk as a page. Everything on
+it is drawn from the same records Hermes works on, and anything you can press there you can also
+say. Down its side are five places (**Today**, **Pipeline**, **GTM**, **Cash** and **Insights**),
+a **Directory** of every account, deal and person, and **Setup**.
+
+### GTM
 
 How you sell, in one place: **Maps** (who to sell to, and why now), **Motions** (the plays under
-way, and what each brought in) and **Assets** (the deck, the case studies, the links). Pin the
-view you want the tab to open on.
+way, and what each brought in) and **Assets** (the deck, the case studies, the links). On a
+recruiting desk the place is called **Sourcing**.
 
-### Maps
+#### Maps
 
 Say what you sell and who you are after. Hermes names the market, splits it into segments that
 would each get a different pitch, researches the companies, checks every one against your
-requirements with the evidence and its source, and saves the map. Above it, the map reads itself
-back in three columns: **where we play**, **how we win** and **what has to be true**. A map keeps
+requirements with the evidence and its source, and saves the map. Open **Strategy & notes** and
+the map reads itself back in three columns: **where we play**, **how we win** and **what has to
+be true**. A map keeps
 two notes: the brief, which is printed on the map when you share it, and internal notes (pricing,
 positioning, what to leave out) that are never printed or sent, and that Hermes works from.
 
-![A map's head: its numbers, then where we play, how we win, and what has to be true](docs/gtm-map.jpg)
+![A map read back: its numbers, then where we play, how we win, and what has to be true](docs/gtm-map.jpg)
 
 **The dial.** Each slice is a segment, or with **Held by**, what the companies use today. The
 nearer the centre, the sooner to call: **Call now** in the middle, **Line up** round it, **Watch**
@@ -59,10 +146,10 @@ company to open it beside the map with its evidence. Under the map, **What matte
 requirement and the map re-scores on the spot.
 
 **Act on what you see.** Shift-click or drag across the dial to pick several. One press adds them
-to the pipeline, names a buyer at each, or has Hermes draft the first note from the evidence.
+to the pipeline, puts them on a motion, or has Hermes draft the first note from the evidence.
 Grow the map with **+ Grow** under a segment, **More like these**, or **+ A neighbouring segment**.
 
-![Three companies picked: add them to the pipeline, draft outreach, find more like them, or dismiss them](docs/gtm-picked.jpg)
+![Three companies picked on the dial: add them to the pipeline or a motion, draft outreach, find more like them, or dismiss them](docs/gtm-picked.jpg)
 
 **Manage your maps.** The map's name is a menu: switch maps, start a **New map**, rename one,
 **archive** one (out of every list with everything on it kept, to put back later) or delete it.
@@ -75,138 +162,112 @@ on it has cost, with limits you can set.
 **Hand it to a client.** **Download a copy to share** saves the map as one web page, laid out as
 a short report around a working dial, without buyers' names or your pipeline.
 
-![The copy to share, as a client sees it: what the map says, then the working dial, with no buyers' names and nothing about your pipeline](docs/page-market.jpg)
+![The top of the copy to share, as a client sees it: what the map says, then the working dial, with no buyers' names and nothing about your pipeline](docs/page-market.jpg)
 
-### Motions
+#### Motions
 
 A motion is one play to break into a market: an outbound push, an event, a run of ads, a piece of
 content, a partnership. Each keeps a **list** of who it is run on, from anywhere: pick companies on
 a map and press **Add to motion**, add records from any pipeline, or add someone new as a lead.
 Each on the list moves from added to reached, replied and meeting. Stoa credits the motion with
 what its list and any mention of it brought in, across every pipeline, and says why for each one.
-A lead and the deal it became count once. Log what it costs, and the tab shows what came back.
+A lead and the deal it became count once. Log what it costs, and the place shows what came back.
 Press **Suggest motions** and Hermes reads the map and proposes some as ideas.
 
 **Leads until they are deals.** A company added from a map kept with a deal pipeline starts as a
 lead in your lead pipeline, and becomes a deal when it is handed over. With no lead pipeline it
 starts at the first stage of the map's own.
 
-![Motions: one running with its figures, one planned, and ideas, with totals across them](docs/motions.jpg)
+![Motions: one running with its figures, one planned and one idea, with totals across them](docs/motions.jpg)
 
 **Assets** keeps the deck, the one-pager, the case studies and the links worth having to hand, as
 files kept with the desk or links to where they live. Hermes reads the list, so a follow-up it
 drafts points at the real booking page.
 
-## The pipeline
+### Pipeline
 
-Every pipeline on the desk is at the head of the tab, with what each holds, beside a picker for
-its searches or accounts. A **lead pipeline** hands a lead over to a **deal pipeline** by itself:
-when a lead reaches the last stage, a deal opens there, with the lead on it as a person and where
-it came from, and a second lead at the same company joins that deal instead of opening another.
+At its head, the pipeline in one line: what is open, what it is worth, what is due, what has gone
+quiet and what has been won, with each stage's share under it. Then a board you work by hand or
+by talking. Drag a card to move it, or press its button: the stage changes at once, with no model
+in the loop. The same click can hand the follow-up (the outreach note, the proposal email, the
+decline) to Hermes to write. What has been won folds into a strip at the end.
 
-Under it, a funnel that says how many records got as far as each stage and what share went on to
-the next, over a board you work by hand or by talking. Drag a card to move it, or press its
-button: the stage changes at once, with no model in the loop. The same click can hand the
-follow-up (the outreach note, the proposal email, the decline) to Hermes to write.
+![The pipeline for the software example: its figures at the head, each stage's share, and the board](docs/pipeline.jpg)
 
-![The pipeline for the software example: the pipeline at its head, the funnel with its conversion rates, and the board](docs/pipeline.jpg)
+A desk can hold several pipelines, and a **lead pipeline** hands a lead over to a **deal
+pipeline** by itself: when a lead reaches the last stage, a deal opens there, with the lead on it
+as a person and where it came from, and a second lead at the same company joins that deal instead
+of opening another.
 
-**A card says what you need to know.** The contact, the next step in full, when it is due or how
-far overdue, how long it has sat in its stage, whether it has gone quiet, and who owns it. Rest
-the pointer on one and its people, notes and latest activity open beside it.
+**A card says little, on purpose.** Who it is, the amount, what happens next, what it belongs to,
+and the one thing to know about how it stands: overdue, due today, gone quiet, a draft waiting.
+Rest the pointer on one and whose it is, how long it has sat in its stage, its people, notes and
+latest activity open beside it.
 
-**A page for each record.** Press a record anywhere and it opens laid out the way a CRM is read:
-the stages as one bar, the next step with **Done**, **Change**, **Draft follow-up** and
-**Snooze**, every fact on the left, notes, people and activity in the middle.
+**A page for each record.** Press a record anywhere and it opens beside the board, or as a page
+of its own, laid out the way a CRM is read: the stages as one bar, the next step with
+**Complete**, **Draft follow-up**, **Call Mode** and **Snooze**, every fact on the left, notes,
+people and the log beside them, and the motions it is on.
 
-![One record's page: stages across the top, the next step and its moves, details, notes, people and activity](docs/record.png)
+![One record's page: stages across the top, the next step and its moves, details, notes, people and the log](docs/record.jpg)
 
-**Today is the list you start with.** What is waiting for your approval, what is overdue and due
-today, invoices gone late, wins nobody has billed, records gone quiet and new ones with nothing
-planned. Each row has one move.
+**The same records as a table.** **Table**, and the **Directory**, show accounts, deals and
+people as rows (each person once, however many records they are on). Search, filter, sort, group
+and choose the columns; **Save as a view** keeps them. Press a cell to change it, with **Undo**
+offered. Tick rows and one bar changes all of them at once. **Copy emails** and **Export CSV**
+take the ticked rows.
 
-![Today: everything that needs you, in groups that open, most pressing first](docs/today.jpg)
+![The records as a table: every deal as a row, with views, filters, grouping and a choice of columns](docs/table.jpg)
 
-## The dashboard
+### Today
+
+The list you start with, in four groups: what is waiting for your approval, the follow-ups that
+are overdue or due today, the money to sort (invoices gone late, wins nobody has billed), and who
+to check in on because they have gone quiet. It says how long the lot will take. **Activity**
+beside it is the log: every change, who made it, and Undo.
+
+![Today: what there is to decide, follow up, bill and check in on, with what is coming up beside it](docs/today.jpg)
+
+### Insights
 
 The desk added up. Stoa counts every figure itself from your records, so a report costs nothing
 to open, reads the same each time, and never depends on a model getting a sum right.
 
-Seven are on it to begin with: pipeline by stage, win rate, time in stage, where records come
-from, why they were lost, what the market map turned into, and what Hermes proposed and what you
-did with it. Pick a period and set it against the one before. Open one to see the records behind
-a bar. Make your own with **+ New report**, or ask in plain words (*"win rate by owner this
-quarter"*) and Hermes saves it as a draft for you to keep or discard.
+At its head, the desk read back in a few lines, and how busy the last fortnight was. Then the
+reports: pipeline by stage, win rate, time in stage, where records come from, why they were lost,
+what the market map turned into, and what Hermes proposed and what you did with it. Pick a period
+and set it against the one before. Open one to see the records behind a bar.
+Make your own with **+ New report**, or ask in plain words (*"win rate by owner this quarter"*)
+and Hermes saves it as a draft for you to keep or discard.
 
-![The dashboard: seven reports counted from the desk's own records, each with one line on what it shows](docs/dashboard.png)
+![Insights: the desk read back, then reports counted from its own records, each with one line on what it shows](docs/insights.jpg)
 
-## Data
+### Cash
 
-Everything the desk keeps, as tables: **Accounts** (every company with a record, and every company
-on a market map), **Deals** and **People** (each person once, however many records they are on).
-Search, filter, sort, group and choose the columns; **Save as a view** keeps them. Press a cell to
-change it, with **Undo** offered. Tick rows and one bar changes all of them at once. **Copy
-emails** and **Export CSV** take the ticked rows. *On a map, not in the pipeline* lists the
-companies you have mapped and not yet worked.
+What was won and collected this month, what is owed and overdue, and won work that was never
+billed. Under them, a forecast of what the open pipeline is likely to bring in, month by month,
+weighted by stage. **Delivery** is the lane after the win, and **Invoices** every open one.
 
-![Data: every deal as a row, with views, filters, grouping and a choice of columns](docs/data.jpg)
-
-## Hermes proposes, you approve
-
-What Hermes finds in your email, calls and Slack is logged on the right record. Anything more (a
-stage it thinks should move, a person to add, a list you sent in) waits on Today for your yes or
-no, with the evidence beside it in their words.
-
-- **A no is remembered.** A declined suggestion is not made again.
-- **Everything can be taken back.** Every change is kept on a ledger with what it replaced, and
-  **Undo** is offered after anything you, Hermes or a Slack button did.
-- **A scheduled job cannot outrun you.** One setting says what a job may change when you are not
-  there. It starts on **Ask me first**, it is enforced in the plugin and not in a prompt, and
-  only you can change it.
-
-![Waiting for your approval: three suggestions from an activity sweep, each with its evidence](docs/approvals.jpg)
+![Cash: what was won and collected, what is owed, overdue and never billed, and what is likely to come in month by month](docs/cash.jpg)
 
 ## The rest of the desk
 
-- **Your call notes, wherever they are.** Plaud, Obsidian, Granola, Fireflies, or any recorder
-  that saves a file. Point Stoa at the folder (or add a key), see at once which record each note
-  is about, and Hermes files it there with the next step it implies.
-- **Send it anything.** A PDF of leads, a spreadsheet (CSV/TSV up to 2,500 rows with deterministic
-  column mapping and CRM header alias packs for HubSpot, Pipedrive, Folk/Attio, Salesforce, and
-  LinkedIn), or a photo of a sign-up sheet. Hermes reads it, Stoa shows what it would add and what
-  it would change, and nothing is written until you press Apply.
-- **Production.** Invoices on a record, what is owed and overdue, won work that was never billed,
-  a delivery lane after the win, clients billed by the month, every pipeline side by side, and a
-  forecast weighted by stage.
 - **Talk to it on the page.** A talk box at the foot of the desk takes plain sentences and any
   file, runs on the model you pick for it, and folds away when you are done. Each message
-  carries what is on screen, so *"move this one on"* means the record you have open. The
-  standing questions (*what needs me today*, *who has gone quiet*, *what moved this week*, the
-  morning brief, the pipeline as a report) are answered from the desk at once, with no model
-  and no tokens spent.
-- **Drawn in the conversation.** Ask *"show me Dana"*, *"what needs me today?"* or *"how's our
-  win rate?"* in a Hermes chat and the reply is the live card, the day or the report, with its
-  buttons, not a description of it.
-- **Slack.** Records post as cards whose buttons move the pipeline, and `!gtm` shows the board.
+  carries what is on screen, so *"move this one on"* means the record you have open.
 - **Three shapes, your stages.** A pipeline is for closing deals, filling roles or generating
   leads. You set its stages in your own words, up to seven, and one desk holds up to six
   pipelines side by side.
-- **Seven automations.** A morning brief, sweeps of your email, calls and notes, a weekly market
-  watch, a Friday review, and a mirror to a Google Sheet. What they find waits for your approval.
 - **Make it yours.** Type your business name under Setup and it is drawn in dots at the head of
   the desk, lit the way the stoa is.
 - **Yours to keep.** SQLite files on your machine, a daily copy, a CSV export, no telemetry and no
   Python dependencies.
 
-![A list dropped on the page: three new, three to update, and nothing written until you press Apply](docs/intake.jpg)
-
-![Production: what came in, what is owed, what is likely to come in, and where each won deal stands](docs/production.png)
-
 It grew out of a setup a recruiting agency runs its searches on every day, and the recruiting
 shape is still first-class: candidates in searches, for clients, with fees or hourly contracts,
 openings and placements, and maps whose dots are the candidates themselves.
 
-![The recruiting example: candidates across searches, with the search picker at the head](docs/pipeline-recruiting.jpg)
+![The recruiting example: candidates across seven stages, with the search picker at the head](docs/pipeline-recruiting.jpg)
 
 ## Set up in five minutes
 
@@ -221,16 +282,16 @@ Stoa needs Hermes Agent 0.23.0 or later.
    hermes gateway restart
    ```
 
-2. **Switch on the page.** In the Desktop app or the Webapp, go to **Capabilities → Plugins**,
-   switch **Stoa** on, and open **Stoa** in the sidebar. In a terminal or any chat, `/gtm` works
-   straight away.
+2. **Switch it on.** In the Desktop app or the Webapp, go to **Capabilities → Plugins** and
+   switch **Stoa** on. In a terminal or any chat, `/gtm` works straight away, and **Stoa** in
+   the sidebar opens the page.
 3. **Say what the desk is for.** Pick closing deals, filling roles or generating leads, and name
    your stages. Or take a tour of sample data first: it lives in a file of its own and never
    touches your desk.
 4. **Put something on it.** Tell Hermes (*"We are starting a Staff Backend search for Northwind.
    Add Dana Whitfield, call her Friday."*), drop a spreadsheet of leads on the page, or say
    *"Map the market for us."*
-5. **Make it do more, when you want to.** The **Setup** tab lists four optional steps, each with
+5. **Make it do more, when you want to.** **Setup** lists four optional steps, each with
    the way to do it one press away: keys for company search and enrichment, your call notes,
    Slack, and the scheduled jobs that keep the desk current.
 
@@ -250,7 +311,8 @@ In Slack the command is `!gtm` (Slack keeps the slash for its own commands), and
 
 - **[Setting up Stoa](docs/setup.md)**: one pass from install to keys, call notes, Slack and
   scheduled jobs.
-- **[Using Stoa](docs/guide.md)**: a day on the desk, tab by tab, with two worked examples.
+- **[Using Stoa](docs/guide.md)**: talking to the desk, in a chat and in Slack, then the page,
+  with two worked examples.
 - **[What is in the plugin](docs/reference.md)**: the tools, market maps, motions, intake, the
   pipeline, approvals and undo, the dashboard, data, production, people, searches and accounts,
   playbooks, and every setting.
@@ -348,7 +410,7 @@ It runs no shell commands and no background processes. The detail follows.
   the page in the Desktop app and Webapp, which is what reads and changes the pipeline. They call no
   model and no outside service, except **Test** beside a key (above) and the paid lookups described
   above.
-- **The dashboard.** Every figure on the Dashboard tab is counted by the plugin from its own database: no
+- **Insights.** Every figure under Insights is counted by the plugin from its own database: no
   model is called to make one and nothing is sent anywhere. The reports you make, and which are on
   the dashboard, are kept per pipeline in that pipeline's file. Three presses on the tab send words
   to Hermes, in the talk box where you can read them: **Ask for a report** and **Change it in
@@ -358,22 +420,23 @@ It runs no shell commands and no background processes. The detail follows.
   cannot add or remove one. A report saved as a page is one file with no script that asks nothing
   of the network; it carries figures and the names of sources, owners, stages and groups, and names
   no record. A row saved as a spreadsheet does list its records.
-- **Data.** The tables on the Data tab are worked out by the plugin from its own
+- **The Directory and the Table.** Their tables are worked out by the plugin from its own
   database each time the tab is opened: no model is called and nothing is sent anywhere. The views
   you save are kept in that pipeline's file, up to 40. A change made in a cell or to ticked rows
   goes through the same routes as the record's own page, so it is logged on the record and can be
   taken back. **Copy emails** puts the addresses of the rows shown on your clipboard, and **Export
   CSV** hands the rows shown to your browser as a download; neither goes anywhere else.
-- **The GTM tab.** Motions are kept in `motions.db`, the assets and links and each map's internal
+- **GTM.** Motions are kept in `motions.db`, the assets and links and each map's internal
   notes in `hub.json`, files you add as assets in `assets/` (up to 250 MB each), and lead-to-deal
-  hand-overs in `handoffs.db`, all in the plugin's own data folder. They belong to the desk as a
-  whole, so they are shown during a tour too. A motion's figures are counted by the plugin from
+  hand-overs in `handoffs.db`, all in the plugin's own data folder. Assets belong to the desk as
+  a whole, so they are shown during a tour too; a tour's motions and map notes are its own, kept
+  apart from yours. A motion's figures are counted by the plugin from
   your records; nothing is sent anywhere to work them out. The agent can read the motions, the
   links, the list of assets and the maps' notes (`gtm_context`, `gtm_motion`), so the internal
   notes go to the model you use whenever it reads them; it is told not to quote them, and they are
   never printed on a map, exported or posted. It never reads or sends an asset's file: a file
   travels only between your browser and the plugin, in pieces, when you add it or save a copy.
-- **The Setup tab.** It shows, to anyone signed in to your Hermes, which chats and Slack members
+- **Setup.** It shows, to anyone signed in to your Hermes, which chats and Slack members
   the desk is limited to, the folders it reads and writes, where its database file is, and whether
   each key is set. It never shows a key or a token.
   **Add key** and **Change key** open Hermes's own settings page for the plugin, which is where a
@@ -381,7 +444,7 @@ It runs no shell commands and no background processes. The detail follows.
 - **Sample data.** A tour writes two things in the plugin's own data folder: `tour.json`, which
   says a tour is on, and one `tour-<id>.db` holding the made-up records. Both are deleted when
   you leave. While they are there the plugin does not read or write your own `desk.db`, apart
-  from counting what is in it for the Setup tab.
+  from counting what is in it for Setup.
 - **Files outside the plugin's own data.** It reads call notes in the folders you set as
   `notes_dir` (up to eight), each and up to three folders below it: Markdown, text, Word (`.docx`),
   subtitle (`.srt`, `.vtt`), web-page and rich-text files. Listing the notes waiting (on a sweep,

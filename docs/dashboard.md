@@ -15,7 +15,7 @@ From the top of the page down:
   one pipeline these are the totals across all of them.
 - **This month.** Paid work: Hermes's own estimate of what its work on your maps cost (not an
   invoice), People Data Labs lookups against the monthly cap, and Exa searches made through Stoa.
-- **Set up.** The same six steps as the Setup tab on the Stoa page, each showing where it stands.
+- **Set up.** The same six steps as Setup on the Stoa page, each showing where it stands.
   Press one and it opens onto how to do it from the dashboard:
   - *Keys.* Each key says what it adds, what it costs and how to get one. **Open Keys** goes to
     the dashboard's own Keys page; add the key under **Custom Keys** with the name the step gives

@@ -37,6 +37,22 @@ hermes plugins doctor . --ci
 
 ## The pictures in these docs
 
-Every screenshot is of the sample data from `hermes stoa demo`, taken in the Webapp on a dark theme at
-twice the pixel density (PNG, about 2,800 px wide) so it stays sharp on a high-density screen. Nothing
-real is in any of them. When a release changes how a tab looks, retake the pictures that show it.
+Every screenshot is of the sample data from `hermes stoa demo`, taken in the Webapp on a dark theme at twice
+the pixel density and saved as a JPEG up to 2,000 px wide, so it stays sharp on a high-density screen. Nothing
+real is in any of them. When a release changes how a place looks, retake the pictures that show it.
+
+Take them in a Hermes of their own, never in the one you work in, so no real record can end up in a picture and
+the sample motions made for one stay out of your desk:
+
+```sh
+export HERMES_HOME=/tmp/stoa-pictures              # an empty folder: its own desk, its own everything
+mkdir -p $HERMES_HOME/plugins && ln -s "$PWD" $HERMES_HOME/plugins/stoa
+printf 'plugins:\n  enabled:\n    - stoa\nwebapp:\n  enabled: true\n  host: 127.0.0.1\n  port: 9131\n' > $HERMES_HOME/config.yaml
+hermes stoa demo saas                              # or: recruiting
+hermes gateway run &                               # this folder's own gateway, on the port above
+hermes webapp --no-open --skip-build               # prints a one-use link to sign a browser in
+```
+
+Then switch Stoa on under **Capabilities → Plugins** in that browser and open it from the sidebar. The tour's
+banner is hidden in the pictures, since a desk of your own has none. The motions in the Motions picture are
+added by hand to the sample desk; a tour's motions are its own and go when it is left.

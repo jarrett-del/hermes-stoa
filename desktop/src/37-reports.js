@@ -208,8 +208,8 @@ function ReportOpen({ id, state, choices, back, openRecord }) {
     const first = (result.rows || []).find(row => row.records && row.records.length)
     if (first && result.draw === 'bars') setSel(first.key)
   }, [Boolean(result), id])
-  if (query.error && !result) return h('div', { className: 'stoa-rep' }, h(BackRow, { back, label: 'Dashboard' }), h('p', { className: 'stoa-sub' }, 'That report is not here any more.'))
-  if (!result) return h('div', { className: 'stoa-rep' }, h(BackRow, { back, label: 'Dashboard' }), h('p', { className: 'stoa-sub' }, 'Working it out…'))
+  if (query.error && !result) return h('div', { className: 'stoa-rep' }, h(BackRow, { back, label: 'Insights' }), h('p', { className: 'stoa-sub' }, 'That report is not here any more.'))
+  if (!result) return h('div', { className: 'stoa-rep' }, h(BackRow, { back, label: 'Insights' }), h('p', { className: 'stoa-sub' }, 'Working it out…'))
   const row = (result.rows || []).find(item => item.key === sel) || null
   const run = async (body, done) => { setBusy(true); await repAct(result.id, body, done); setBusy(false) }
   const savePage = () => rest('/reports/' + encodeURIComponent(result.id) + '/page' + repQuery(rep))
@@ -233,7 +233,7 @@ function ReportOpen({ id, state, choices, back, openRecord }) {
     h('tbody', null, result.csv.rows.map((cells, index) => h('tr', { key: index }, cells.map((cell, at) => h('td', { key: at, 'data-num': at ? '1' : '0' },
       at && result.csv.header[at] === 'Value' ? money(cell, pb.currency) || '–' : cell === '' || cell === null ? '–' : String(cell))))))))
   return h('div', { className: 'stoa-rep' },
-    h(BackRow, { back, label: 'Dashboard' }),
+    h(BackRow, { back, label: 'Insights' }),
     result.draft ? h('div', { className: 'stoa-repdraft', role: 'status' },
       h('span', null, h('b', null, result.replaces ? 'Hermes made a new version of a report.' : 'Hermes made this report.'),
         result.asked ? ' You asked: “' + result.asked + '”.' : '', ' It is a draft until you keep it.'),

@@ -10,17 +10,17 @@ Every part of Stoa, and its settings. For how a day on the desk goes, see [the g
 | **Market maps** | Segments, fit scores, evidence and sources on one dial you work on (who to call now in the middle), read back as where we play, how we win and what has to be true; pick and add to the pipeline, grow, weigh the requirements, a brief and internal notes, archive, a research model of its own, cost and limits per map, and a copy to hand a client |
 | **Motions** | The plays aimed at a map (outbound, events, ads, content, partnerships), credited by Stoa with the records they sourced or influenced across every pipeline, with the reason for each, spend and what came back |
 | **Assets** | The deck, one-pagers, case studies and links, as files kept with the desk or links, for Hermes to point at |
-| **Dashboard** | A dashboard and nine reports counted by the plugin from your records, with no model: pipeline by stage, win rate, time in stage, sources, losses, what the map turned into, what Hermes did. Make your own from a few choices, or ask Hermes for one in words |
-| **Data** | Accounts, deals and people as tables: search, filter, sort, group, choose columns, keep views, change a cell in place, change many rows at once, copy emails and export |
-| **Pipelines** | Several side by side on one desk, each with its own records and its own playbook, all at the head of the Pipeline tab; a lead pipeline hands a qualified lead over to a deal pipeline by itself |
+| **Insights** | A summary and nine reports counted by the plugin from your records, with no model: pipeline by stage, win rate, time in stage, sources, losses, what the map turned into, what Hermes did. Make your own from a few choices, or ask Hermes for one in words |
+| **Directory and Table** | Accounts, deals and people as tables: search, filter, sort, group, choose columns, keep views, change a cell in place, change many rows at once, copy emails and export |
+| **Pipelines** | Several side by side on one desk, each with its own records and its own playbook, all on Pipeline; a lead pipeline hands a qualified lead over to a deal pipeline by itself |
 | **Searches, accounts, clients** | The group a record is in is a thing of its own: who the client is, where it stands, its terms, and the people on the client's side |
-| **Production** | Invoices on a record in whole cents, what is owed and overdue, won work that was never billed, a delivery lane after the win, and a forecast weighted by stage |
+| **Cash** | Invoices on a record in whole cents, what is owed and overdue, won work that was never billed, a delivery lane after the win, and a forecast weighted by stage |
 | **Approvals** | What Hermes suggests waits for your yes or no, one decision each, with its evidence, or several of a kind in one press; a no is remembered; one you have already carried out closes itself; a scheduled job changes only what you allow |
 | **Undo and a ledger** | Every change is kept with what it replaced, never altered; an action can be taken back unless that would overwrite a later change |
 | **People and companies** | Several people on a record, each kept once across records, mail matched to the right record by whoever sent it, and one view per company |
 | **Intake** | Send a list in any form; review what is new and what would change; apply what you tick |
 | **Slack cards** | Advance, Draft follow-up, Enrich, close with a reason, snooze, reopen |
-| **Desktop app and Webapp** | A live pane beside the chat, a Stoa page (Today, GTM, Pipeline, Dashboard, Data, Log, Production, Setup), and records, maps, the day and reports drawn inside the conversation |
+| **Desktop app and Webapp** | A live pane beside the chat, a Stoa page (Today, Pipeline, GTM, Cash, Insights, a Directory, Setup), and records, maps, the day and reports drawn inside the conversation |
 | **Web dashboard tab** | Setup and status: the six set-up steps with how to do each from the dashboard, what the desk holds in totals, each pipeline and map, the month's paid work, the rules in force and your data |
 | **`/gtm`** | The board, today, cash, the brief, who has gone quiet, what moved this week, the pipeline by stage, a map or one record, on every surface Hermes runs on (CLI, Telegram, Desktop…), with no model. In Slack, `!gtm`, where a record or a map arrives with its buttons |
 | **`hermes stoa`** | Status, board, brief, map, the ledger (`history`), autonomy, sample data, CSV import and export from a terminal |
@@ -101,7 +101,7 @@ The *Market watch* automation re-checks a map every week and adds at most five n
   when it is handed over. The map remembers which pipeline its record is in and opens it there.
   With no lead pipeline, it is added at the first stage of the map's own pipeline.
 
-**The map on the page.** On the GTM tab the map is one dial you work on, under its numbers and
+**The map on the page.** Under GTM the map is one dial you work on, under its numbers and
 the three columns it reads back (where we play, how we win, what has to be true):
 
 - **Slices and bands.** Each slice is a segment, or under *Held by*, what the companies use today.
@@ -169,7 +169,7 @@ long. **Draft outreach** is writing, not research, and goes to the talk box's co
 
 ![Map facts: what is on the map, where it came from, what it has cost, and its limits](map-facts.jpg)
 
-**A page to send.** **Download page** on the GTM tab saves the whole map as one
+**A page to send.** **Download page** under GTM saves the whole map as one
 self-contained web page, laid out as a short report: what the map says (where we play, how we
 win, what has to be true), the dial itself, working, with a company opened by a click and the
 requirements weighed on the spot, who to call first, the segments, and every company with its
@@ -184,7 +184,7 @@ file to the plugin's `exports/` folder instead of your browser's downloads.
 
 ### Motions and assets
 
-The other two views of the GTM tab. A **motion** is one play to break into a market (outbound, an
+The other two views under GTM. A **motion** is one play to break into a market (outbound, an
 event, ads, content, a partnership, a referral, community), for a map or some of its segments,
 with dates, a budget, an owner and words to watch for. It belongs to the desk as a whole, not to
 one pipeline, and is kept in `motions.db`.
@@ -266,7 +266,7 @@ It is per profile, it survives plugin updates, and you can open it with any SQLi
   version of the plugin can read the same file.)
 - **Nothing destroys a record by accident.** Taking back an add, or pressing **Delete** on a
   record's page, takes the record off the desk and keeps it, with everything on it; *"bring Ada
-  back"* (`gtm_deal(action="restore")`), **Put back** on the Log tab, or **Your data** in
+  back"* (`gtm_deal(action="restore")`), **Put back** in Activity, under Today, or **Your data** in
   Setup returns it with its log. Only **Delete for good**, in Your data, destroys one, and only
   a record already taken off the desk. The agent cannot delete a record at all.
 - **A record is found wherever it is.** On a desk with several pipelines, a record named without
@@ -280,7 +280,7 @@ Marcus, he wants 210 base, follow up Thursday." "We lost Lumen on price."* The a
 of those to the desk in the same turn; the bundled skill teaches it to treat the desk, not its
 memory, as the source of truth.
 
-**The funnel and the board.** On the Pipeline tab the large number over each stage is every record
+**The funnel and the board.** On Pipeline the large number over each stage is every record
 that got as far as that stage, those now further on or won included ("got this far"); the small one
 is what the column holds ("here now"); the percentages are the share that reached the next stage. A
 card on the board shows its contact (or company and group), the next step on two lines, and a row
@@ -291,7 +291,7 @@ people, the notes and the last three things logged; it takes no clicks and goes 
 does.
 
 Every record carries one next step and a date. *"What needs me today?"* (or `/gtm today`) answers
-with the same list the Today tab shows. *"Done, I sent the references"* logs the step and sets
+with the same list Today shows. *"Done, I sent the references"* logs the step and sets
 the next one. *"Park Kestrel until the 20th"* snoozes it: a snoozed record is on neither the due
 list nor the quiet list, in the page, the morning brief or Slack, until its date.
 
@@ -305,7 +305,7 @@ planned. At the last delivery stage a win is closed.
 
 In a chat you are there, so Hermes does what you ask. The rest is for when you are not.
 
-- **A scheduled job cannot outrun you.** The desk has one setting, changed only on the Setup tab
+- **A scheduled job cannot outrun you.** The desk has one setting, changed only in Setup
   or with `hermes stoa autonomy <ask|routine|full>`: no tool can change it, so the agent cannot
   raise it. **Ask me first** (the default): a job may log what it finds, and every other change
   waits for you. **Handle the routine**: it may also set next steps, fill in facts and add people
@@ -337,11 +337,11 @@ In a chat you are there, so Hermes does what you ask. The rest is for when you a
 
 ### Dashboard
 
-The **Dashboard** tab is the desk added up. Every figure on it is counted by the plugin from the
+**Insights** is the desk added up. Every figure on it is counted by the plugin from the
 pipeline's own file, so a report costs nothing to open, reads the same every time, and never
 depends on a model getting the sum right. Reports belong to a pipeline: each one has its own.
 
-![The dashboard](dashboard.png)
+![Insights: the desk read back, then the reports](insights.jpg)
 
 **The dashboard** shows the reports you have pinned, each with one sentence on what its figures
 say. Seven are on it to begin with:
@@ -361,7 +361,6 @@ Two more are under **All reports**, ready to pin: **Who holds what** (open value
 **Against the … before** apply to every report that has a period; a report of what is open now
 has none.
 
-![One report, with the records behind a bar](report-open.jpg)
 
 **Open** a report to see it large: press a bar and the records behind it are listed, each one a
 press away. **Table** shows the same rows as numbers, **Over time** the same records month by
@@ -411,11 +410,11 @@ What the figures rest on:
 
 ### Data
 
-The Pipeline tab shows work by stage. The **Data** tab is everything the desk keeps, as rows to
+Pipeline shows work by stage. The **Directory**, and **Table** under Pipeline, are everything the desk keeps, as rows to
 look through. The rows are worked out from what the desk already holds; nothing new is stored but
 the views you save.
 
-![The Data tab: every deal as a row](data.jpg)
+![The records as a table: every deal as a row](table.jpg)
 
 | List | A row is | Columns include |
 |---|---|---|
@@ -481,7 +480,7 @@ not billed waits on **Today** and on **Production** under *To bill*, at the mont
 usual hours: change the hours if the month was short, then **Record invoice**, or **Skip** it.
 Those invoices count on Production with the rest (owed, overdue, collected) and are taken back the same
 way. A playbook with `billing: none` (lead searches done for clients) bills no record, but its
-clients can still be billed this way, and then it has a Production tab.
+clients can still be billed this way, and then it has Cash.
 
 ### People and companies
 
@@ -519,11 +518,11 @@ tab says which and changes it. Each pipeline keeps its own.
   you clear them. Clearing writes to zero the amounts on open and passed records still on the
   desk, on placements made on contract work and on every search. Undoing the clearing on a record
   puts its amount back (a placement made on contract work still shows none; a search's has to be
-  typed again), and the ledger keeps what each was. The Production tab shows the contract, the month
+  typed again), and the ledger keeps what each was. Cash shows the contract, the month
   in progress at the hours agreed, and each month that has ended, ready to bill; you can correct
   a month's hours before recording its invoice.
 
-With more than one pipeline, the Production tab opens with all of them side by side: this month,
+With more than one pipeline, Cash opens with all of them side by side: this month,
 collected, owed, overdue, to bill and likely to come, a contract's month of hours beside the
 others' fees.
 
@@ -536,7 +535,7 @@ lead work they do for clients (`client-leads`) without one set of stages bending
 - **Open one** under **Setup → Pipelines** (a name and the playbook it runs on), or say "add a
   pipeline for my own deals on the agency playbook". The first pipeline is the desk you already
   have; a desk that never adds another behaves exactly as before.
-- **On the page**, a row of pipelines sits above the figures. Press one to see it; every tab then
+- **On the page**, a row of pipelines sits above the figures. Press one to see it; every place then
   shows that pipeline.
 - **In a chat**, name the pipeline ("on my practice pipeline, add Visa"). Left out, Hermes means
   the first, and every answer says which pipeline it used. A record looked for in the wrong one
@@ -545,7 +544,7 @@ lead work they do for clients (`client-leads`) without one set of stages bending
 - **From a terminal**, `hermes stoa pipelines` lists them (`add`, `rename`, `remove`), and
   `--pipeline NAME` points any other command at one.
 - **A lead pipeline hands over.** A pipeline on the *generate leads* shape hands a lead closed as
-  won to a deal pipeline (the first, unless you choose another on the Pipeline tab or with
+  won to a deal pipeline (the first, unless you choose another on Pipeline or with
   `gtm_playbook(action="set_handover")`, or none). The deal is named for the company, with the
   lead as a person on it and where it came from; a lead at a company that already has an open deal
   there joins it. It happens however the lead was closed, once per lead (kept in `handoffs.db`),
@@ -573,7 +572,7 @@ word. The group is a thing of its own, kept under that name however it is typed:
 Where a group is a company (an account, a client: a playbook with `map_group: company`), the
 group's page also holds the company's email domain and everyone on its records, so there is one
 place to look. A playbook with `billing: none` (the shipped `client-leads`) never bills a record:
-there is no Production tab, and no invoices on a lead.
+there is no Cash, and no invoices on a lead.
 
 **One client's list by itself.** *"Export the Northwind search"* writes a CSV of that search and
 nothing else (`gtm_export(action="export", group=...)`, or **Export as CSV** on its panel). A
@@ -587,7 +586,7 @@ for a client), or into a group of its own, when each company is an account. The 
 playbook is the first kind: name a map after the search, and its companies land in that search.
 
 *"We are starting a Staff Backend search for Northwind at 20%"* opens one. On the page, the
-Pipeline tab lists them beside the board and the companies; press one for its records, its
+Pipeline lists them beside the board and the companies; press one for its records, its
 people and its terms. `gtm_group` is the tool; `gtm_contact(group=...)` keeps the people.
 
 ### Playbooks
@@ -613,7 +612,7 @@ drafts:
 `stale_days` decides when a record counts as gone quiet at that stage. `advance` is the label on
 the button. `drafts.on_enter` is what Hermes writes when a record arrives at a stage. An optional
 `door` is the short name the first-launch chooser shows for it. Two more optional keys feed the
-Production tab: `win_probability` (0 to 100) on a stage, and a top-level `delivery:` list of what
+Cash: `win_probability` (0 to 100) on a stage, and a top-level `delivery:` list of what
 happens after a win.
 
 To make your own, tell Hermes how you sell: *"We install commercial solar. Set the desk up for
@@ -723,7 +722,7 @@ file in one of those two folders, the same size and age. Your original is never 
 ### The talk box and its model
 
 **What is on screen goes with each message.** A message from the talk box starts with a line in
-brackets saying where you are: the tab, the GTM view and the map or motion open, the pipeline,
+brackets saying where you are: the place, the GTM view and the map or motion open, the pipeline,
 and the record, group or company open. Hermes reads it so *"this"* and *"here"* mean something.
 It is not shown in the talk box.
 

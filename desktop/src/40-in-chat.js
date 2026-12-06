@@ -151,7 +151,7 @@ function ReportInChat({ attrs, sessionId }) {
       else if (verb === 'discard') setGone(true)
       else {
         if (out && out.id && out.id !== id) setId(out.id)
-        host.notify({ kind: 'success', message: 'Kept. It is on the Dashboard tab.' })
+        host.notify({ kind: 'success', message: 'Kept. It is under Insights.' })
       }
       refresh()
     } catch (error) {

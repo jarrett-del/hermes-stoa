@@ -377,7 +377,7 @@ function MapPerson({ c, market, pipe, busy, actions, open, move, close, onVerify
 
 const BILLING_KINDS = [
   ['contingent', 'Contingent', 'A fee for each placement, a share of the salary. The pipeline counts in money: what is in play, what was placed.'],
-  ['contract', 'Contract', 'Paid by the hour by one company, on any number of searches, and billed each month. The pipeline counts candidates; the money is on the Production tab only.']]
+  ['contract', 'Contract', 'Paid by the hour by one company, on any number of searches, and billed each month. The pipeline counts candidates; the money is under Cash only.']]
 
 /** At the head of the Pipeline tab on a recruiting pipeline: one line on how it is paid for, and the form that changes
     it. A contract needs the company, the hourly rate and the hours a week: the Production tab bills from them. */
@@ -393,7 +393,7 @@ function Billing({ state }) {
   const line = h('div', { className: 'stoa-billing' },
     h('span', { className: 'stoa-eyebrow' }, 'Billing'), h('b', null, hourly ? 'Contract' : 'Contingent'),
     hourly ? (billing.client ? h('span', null, 'with ' + billing.client) : null) : billing.fee_pct ? h('span', null, billing.fee_pct + '% of salary') : null,
-    h('span', { className: 'stoa-sub' }, hourly ? 'Paid by the hour and billed each month. This side counts ' + pb.terms.deals + '; the hours and the bills are on the Production tab.'
+    h('span', { className: 'stoa-sub' }, hourly ? 'Paid by the hour and billed each month. This side counts ' + pb.terms.deals + '; the hours and the bills are under Cash.'
       : 'A fee for each placement. What is in play counts each ' + pb.terms.group + ' once, for each opening left.'),
     billing.fixed || open ? null : h(Btn, { kind: 'quiet', onClick: start }, 'Change'))
   if (!open || !v) return line
@@ -417,7 +417,7 @@ function Billing({ state }) {
       h(Field, { label: 'Billed from the month of', type: 'month', value: v.from, onChange: event => setV({ ...v, from: event.target.value, moved: true }) }))
       : h('div', { className: 'stoa-form' }, h(Field, { label: 'Your usual fee, % of salary (optional)', type: 'number', min: 0, max: 100, value: v.pct, onChange: set('pct') })),
     h('p', { className: 'stoa-sub', style: { margin: '8px 0 0' } }, contract
-      ? 'Each month that ends is put on the Production tab to bill: the rate times that month’s hours (the hours a week, over its working days), which you can correct before you record the invoice. A month that is not over shows there as the month in progress. Leave the month empty to start with this one; a company you already bill by the hour keeps the month it started. No fee is asked for or shown on a ' + pb.terms.deal + ' here.'
+      ? 'Each month that ends is put under Cash to bill: the rate times that month’s hours (the hours a week, over its working days), which you can correct before you record the invoice. A month that is not over shows there as the month in progress. Leave the month empty to start with this one; a company you already bill by the hour keeps the month it started. No fee is asked for or shown on a ' + pb.terms.deal + ' here.'
       : 'Give a ' + pb.terms.group + ' the fee each ' + pb.terms.deal + ' in it would bring, and how many openings it has; what is in play counts that fee once for each opening left.'),
     contract && carried ? h('label', { className: 'stoa-billclear' }, h('input', { type: 'checkbox', checked: v.clear, onChange: event => setV({ ...v, clear: event.target.checked }) }),
       h('span', null, 'Some ' + pb.terms.deals + ' or ' + pb.terms.groups + ' here carry fees from before. On contract work they are not counted or shown anywhere. Tick this to set them to zero (Undo on a record can bring its fee back; a search\'s has to be typed again). Left alone, open and passed ' + pb.terms.deals + '\' fees show again if this pipeline is made contingent.')) : null,

@@ -925,7 +925,7 @@ class Reports:
         if action == "save":
             out = self.save(args, by=self.desk.actor(), draft=True)
             if out.get("ok"):
-                out["note"] = ("Saved as a draft on the Dashboard tab: the person keeps it or discards it there. Say in one line what it shows, "
+                out["note"] = ("Saved as a draft under Insights: the person keeps it or discards it there. Say in one line what it shows, "
                                "from the figures here. Do not save it again.")
                 if self.desk.desktop_open(session):
                     found = self.find(out.get("id"))

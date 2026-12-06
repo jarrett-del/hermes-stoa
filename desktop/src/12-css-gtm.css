@@ -269,7 +269,7 @@ button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2.5px 0 0 var(--sto
 .sd-mo-when { display: flex; align-items: center; gap: 10px; margin-top: 10px; font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); }
 .sd-mo-track { flex: 0 0 120px; height: 4px; border-radius: var(--stoa-r-pill); background: var(--ui-stroke-secondary); overflow: hidden; }
 .sd-mo-track i { display: block; height: 100%; border-radius: var(--stoa-r-pill); background: var(--stoa-accent); }
-.sd-mo-cells { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0 12px; margin: auto -18px 0; padding: 13px 18px 15px; border-top: 1px solid var(--ui-stroke-secondary); }
+.sd-mo-cells { display: grid; grid-template-columns: repeat(5, minmax(0, auto)); justify-content: space-between; gap: 0 12px; margin: auto -18px 0; padding: 13px 18px 15px; border-top: 1px solid var(--ui-stroke-secondary); }
 .sd-mo-card > :nth-last-child(2) { margin-bottom: 15px; }
 .sd-mo-card[data-status="planned"] .sd-mo-cells { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .sd-mo-idea { padding-bottom: 13px; border-style: dashed; background: transparent; box-shadow: none; }

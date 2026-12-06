@@ -381,6 +381,8 @@ function MotionCard({ motion, data, open, toMap }) {
   motion.goal ? h('p', { className: 'sd-mo-goal' }, motion.goal) : null,
   h(Aim, { motion, toMap }),
   when ? h('div', { className: 'sd-mo-when' }, when.part !== null ? h('span', { className: 'sd-mo-track', role: 'img', 'aria-label': when.words }, h('i', { style: { width: Math.round(when.part * 100) + '%' } })) : null, h('span', null, when.words)) : null,
+  live && list.total && !expanded ? h('div', { className: 'sd-mo-when' }, h('span', null, [list.total + ' on the list', list.reached + ' reached', list.replied + ' replied',
+    plural(list.meeting, 'meeting', 'meetings')].join(' · '))) : null,
   hasDetail ? h('button', { type: 'button', className: 'sd-mo-inline-btn', 'aria-expanded': expanded,
     onClick: event => { event.stopPropagation(); setExpanded(v => !v) } },
   expanded ? 'Hide funnel & list ▴' : 'Funnel & list ▾') : null,
@@ -414,9 +416,7 @@ function MotionCard({ motion, data, open, toMap }) {
     : h('div', { className: 'sd-mo-cells' },
       h(Cell, { label: 'Budget', value: gtmMoney(motion.budget, cur) }),
       h(Cell, { label: 'Who it is for', value: impact.audience ? String(impact.audience) : '—', sub: impact.audience ? 'companies on the map' : '' }),
-      h(Cell, { label: 'On the list', value: String(list.total || 0), sub: list.total ? 'ready to run on' : 'nobody yet' })),
-  live && list.total && !expanded ? h('div', { className: 'sd-mo-when' }, h('span', null, [list.total + ' on the list', list.reached + ' reached', list.replied + ' replied',
-    plural(list.meeting, 'meeting', 'meetings')].join(' · '))) : null)
+      h(Cell, { label: 'On the list', value: String(list.total || 0), sub: list.total ? 'ready to run on' : 'nobody yet' })))
 }
 
 /** An idea: lighter than a motion that is under way, with the one thing to do about it. */

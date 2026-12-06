@@ -361,7 +361,7 @@ function Cash({ state, openId, setOpenId, openClient }) {
   return h('div', { className: 'stoa-cash' },
     activeSub === 'overview' ? [
       h(ProductionHead, { state, openClient, showPipe: id => { $pipe.set(id === 'main' ? '' : id); if (storage) storage.set('pipe', id === 'main' ? '' : id); refresh() }, key: 'prodhead' }),
-      h('div', { key: 'strip', className: 'stoa-cashstrip', role: 'group', 'aria-label': 'Production totals and ledger filters' }, cols.map(col =>
+      h('div', { key: 'strip', className: 'stoa-cashstrip', role: 'group', 'aria-label': 'Cash totals and ledger filters' }, cols.map(col =>
         h('button', { type: 'button', key: col.key, className: 'stoa-cashcol', 'data-tone': col.tone, 'data-on': col.active ? '1' : '0',
           'aria-pressed': col.active, title: col.tip, onClick: col.onClick },
         h('span', { className: 'stoa-cashcol-lbl' },

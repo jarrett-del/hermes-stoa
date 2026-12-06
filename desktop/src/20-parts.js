@@ -4,7 +4,7 @@ const Chip = ({ tone, wrap, children }) => h('span', { className: 'stoa-chip', '
 const Btn = ({ kind, children, ...props }) => h('button', { type: 'button', className: 'stoa-btn', 'data-kind': kind || '', ...props }, children)
 
 /** Delete, beside a record's Edit. Two presses. The record is taken off the desk, not destroyed: everything on it is
- *  kept, and it is put back from the Log tab or from Your data in Setup, where it can also be deleted for good. */
+ *  kept, and it is put back from Activity (under Today) or from Your data in Setup, where it can also be deleted for good. */
 function RemoveRecord({ deal, after }) {
   const pipe = useContext(InPipe)
   const [sure, setSure] = useState(false)
@@ -18,7 +18,7 @@ function RemoveRecord({ deal, after }) {
     try {
       await rest('/deal/' + encodeURIComponent(deal.id) + '/remove', { method: 'POST', body: {}, ...inPipe(pipe) })
       refresh()
-      host.notify({ kind: 'success', message: deal.name + ' was taken off the desk. Nothing on it was lost: put it back from the Log tab, or from Your data in Setup.' })
+      host.notify({ kind: 'success', message: deal.name + ' was taken off the desk. Nothing on it was lost: put it back from Activity, under Today, or from Your data in Setup.' })
     } catch (error) {
       host.notifyError(error, 'Stoa could not take that off the desk')
     }

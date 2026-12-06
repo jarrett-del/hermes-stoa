@@ -462,11 +462,13 @@ const PRIME_MAPS = 'This conversation is the Stoa page\'s research on market map
 // What the person has in front of them: the page notes it each time it draws (the tab, and the record, group or
 // company that is open), so a message typed on the desk carries it and "this" means something to the agent.
 let seen = null
-const TAB_WORDS = { today: 'Today', market: 'GTM', pipeline: 'Pipeline', reports: 'Dashboard', database: 'Data', activity: 'Log', cash: 'Production', setup: 'Setup' }
+// What each place is called on the page, for the line that tells the agent what is on screen. They are the names the
+// person reads down the side: an agent told "the Dashboard tab" sent people to a place the page no longer has.
+const TAB_WORDS = { today: 'Today', market: 'GTM', pipeline: 'Pipeline', reports: 'Insights', database: 'the Directory', activity: 'Activity, under Today', cash: 'Cash', setup: 'Setup' }
 const marketTabLabel = shape => (shape === 'roles' ? 'Sourcing' : 'GTM')
 function onScreen() {
   if (!seen) return ''
-  const page = seen, bits = ['the ' + (TAB_WORDS[page.tab] || page.tab) + ' tab']
+  const page = seen, bits = [TAB_WORDS[page.tab] || page.tab]
   const pipes = page.pipelines || []
   const pipe = pipes.length > 1 ? ((pipes.find(one => one.id === page.pipeline) || {}).name || '') : ''
   if (page.tab === 'market') bits.push(...gtmLooking(page.market))
@@ -1086,7 +1088,7 @@ function MapPerson({ c, market, pipe, busy, actions, open, move, close, onVerify
 
 const BILLING_KINDS = [
   ['contingent', 'Contingent', 'A fee for each placement, a share of the salary. The pipeline counts in money: what is in play, what was placed.'],
-  ['contract', 'Contract', 'Paid by the hour by one company, on any number of searches, and billed each month. The pipeline counts candidates; the money is on the Production tab only.']]
+  ['contract', 'Contract', 'Paid by the hour by one company, on any number of searches, and billed each month. The pipeline counts candidates; the money is under Cash only.']]
 
 /** At the head of the Pipeline tab on a recruiting pipeline: one line on how it is paid for, and the form that changes
     it. A contract needs the company, the hourly rate and the hours a week: the Production tab bills from them. */
@@ -1102,7 +1104,7 @@ function Billing({ state }) {
   const line = h('div', { className: 'stoa-billing' },
     h('span', { className: 'stoa-eyebrow' }, 'Billing'), h('b', null, hourly ? 'Contract' : 'Contingent'),
     hourly ? (billing.client ? h('span', null, 'with ' + billing.client) : null) : billing.fee_pct ? h('span', null, billing.fee_pct + '% of salary') : null,
-    h('span', { className: 'stoa-sub' }, hourly ? 'Paid by the hour and billed each month. This side counts ' + pb.terms.deals + '; the hours and the bills are on the Production tab.'
+    h('span', { className: 'stoa-sub' }, hourly ? 'Paid by the hour and billed each month. This side counts ' + pb.terms.deals + '; the hours and the bills are under Cash.'
       : 'A fee for each placement. What is in play counts each ' + pb.terms.group + ' once, for each opening left.'),
     billing.fixed || open ? null : h(Btn, { kind: 'quiet', onClick: start }, 'Change'))
   if (!open || !v) return line
@@ -1126,7 +1128,7 @@ function Billing({ state }) {
       h(Field, { label: 'Billed from the month of', type: 'month', value: v.from, onChange: event => setV({ ...v, from: event.target.value, moved: true }) }))
       : h('div', { className: 'stoa-form' }, h(Field, { label: 'Your usual fee, % of salary (optional)', type: 'number', min: 0, max: 100, value: v.pct, onChange: set('pct') })),
     h('p', { className: 'stoa-sub', style: { margin: '8px 0 0' } }, contract
-      ? 'Each month that ends is put on the Production tab to bill: the rate times that month’s hours (the hours a week, over its working days), which you can correct before you record the invoice. A month that is not over shows there as the month in progress. Leave the month empty to start with this one; a company you already bill by the hour keeps the month it started. No fee is asked for or shown on a ' + pb.terms.deal + ' here.'
+      ? 'Each month that ends is put under Cash to bill: the rate times that month’s hours (the hours a week, over its working days), which you can correct before you record the invoice. A month that is not over shows there as the month in progress. Leave the month empty to start with this one; a company you already bill by the hour keeps the month it started. No fee is asked for or shown on a ' + pb.terms.deal + ' here.'
       : 'Give a ' + pb.terms.group + ' the fee each ' + pb.terms.deal + ' in it would bring, and how many openings it has; what is in play counts that fee once for each opening left.'),
     contract && carried ? h('label', { className: 'stoa-billclear' }, h('input', { type: 'checkbox', checked: v.clear, onChange: event => setV({ ...v, clear: event.target.checked }) }),
       h('span', null, 'Some ' + pb.terms.deals + ' or ' + pb.terms.groups + ' here carry fees from before. On contract work they are not counted or shown anywhere. Tick this to set them to zero (Undo on a record can bring its fee back; a search\'s has to be typed again). Left alone, open and passed ' + pb.terms.deals + '\' fees show again if this pipeline is made contingent.')) : null,
@@ -1985,6 +1987,8 @@ function MotionCard({ motion, data, open, toMap }) {
   motion.goal ? h('p', { className: 'sd-mo-goal' }, motion.goal) : null,
   h(Aim, { motion, toMap }),
   when ? h('div', { className: 'sd-mo-when' }, when.part !== null ? h('span', { className: 'sd-mo-track', role: 'img', 'aria-label': when.words }, h('i', { style: { width: Math.round(when.part * 100) + '%' } })) : null, h('span', null, when.words)) : null,
+  live && list.total && !expanded ? h('div', { className: 'sd-mo-when' }, h('span', null, [list.total + ' on the list', list.reached + ' reached', list.replied + ' replied',
+    plural(list.meeting, 'meeting', 'meetings')].join(' · '))) : null,
   hasDetail ? h('button', { type: 'button', className: 'sd-mo-inline-btn', 'aria-expanded': expanded,
     onClick: event => { event.stopPropagation(); setExpanded(v => !v) } },
   expanded ? 'Hide funnel & list ▴' : 'Funnel & list ▾') : null,
@@ -2018,9 +2022,7 @@ function MotionCard({ motion, data, open, toMap }) {
     : h('div', { className: 'sd-mo-cells' },
       h(Cell, { label: 'Budget', value: gtmMoney(motion.budget, cur) }),
       h(Cell, { label: 'Who it is for', value: impact.audience ? String(impact.audience) : '—', sub: impact.audience ? 'companies on the map' : '' }),
-      h(Cell, { label: 'On the list', value: String(list.total || 0), sub: list.total ? 'ready to run on' : 'nobody yet' })),
-  live && list.total && !expanded ? h('div', { className: 'sd-mo-when' }, h('span', null, [list.total + ' on the list', list.reached + ' reached', list.replied + ' replied',
-    plural(list.meeting, 'meeting', 'meetings')].join(' · '))) : null)
+      h(Cell, { label: 'On the list', value: String(list.total || 0), sub: list.total ? 'ready to run on' : 'nobody yet' })))
 }
 
 /** An idea: lighter than a motion that is under way, with the one thing to do about it. */
@@ -3622,7 +3624,7 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-foldsum { padding-left: 4px; font-size: 13px; color: var(--ui-text-tertiary); }
 .stoa-foldaside { flex: none; padding-right: 6px; }
 .stoa-foldbody { padding: 0 0 14px 22px; animation: stoa-lift .16s var(--stoa-ease) both; }
-.stoa-foldbody > .stoa-trow:first-child, .stoa-foldbody > .stoa-irow:first-child, .stoa-foldbody > .stoa-crow:first-child { border-top: 0; }
+.stoa-foldbody > .stoa-trow:first-child, .stoa-foldbody > .stoa-irow:first-child, .stoa-foldbody > .stoa-dayrow:first-child { border-top: 0; }
 .stoa-foldbody > .stoa-proplist:last-child { margin-bottom: 0; }
 @container (max-width: 760px) { .stoa-foldmain { grid-template-columns: 14px auto auto minmax(0, 1fr); } .stoa-foldsum { display: none; } .stoa-foldbody { padding-left: 4px; } }
 /* Calm Today: one sentence, three quiet numbers, intent groups, quiet rows */
@@ -3647,11 +3649,11 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-calm-statsub { color: var(--ui-text-tertiary); }
 .stoa-calm-groups { border-bottom: 0; }
 .stoa-calm-groups .stoa-fold:first-child { border-top: 0; }
-.stoa-crow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 0 4px 0 0; border-top: 1px solid var(--ui-stroke-tertiary); border-radius: var(--stoa-r); transition: background .14s ease, opacity .22s ease, transform .22s var(--stoa-ease); }
-.stoa-crow:hover, .stoa-crow:focus-within { background: var(--ui-row-hover-background); border-top-color: transparent; }
-.stoa-crow:hover + .stoa-crow, .stoa-crow:focus-within + .stoa-crow { border-top-color: transparent; }
-.stoa-crow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
-.stoa-crow[data-leaving="1"], .stoa-propitem[data-leaving="1"] { opacity: 0; transform: translateX(10px); pointer-events: none; }
+.stoa-dayrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 0 4px 0 0; border-top: 1px solid var(--ui-stroke-tertiary); border-radius: var(--stoa-r); transition: background .14s ease, opacity .22s ease, transform .22s var(--stoa-ease); }
+.stoa-dayrow:hover, .stoa-dayrow:focus-within { background: var(--ui-row-hover-background); border-top-color: transparent; }
+.stoa-dayrow:hover + .stoa-dayrow, .stoa-dayrow:focus-within + .stoa-dayrow { border-top-color: transparent; }
+.stoa-dayrow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
+.stoa-dayrow[data-leaving="1"], .stoa-propitem[data-leaving="1"] { opacity: 0; transform: translateX(10px); pointer-events: none; }
 .stoa-propitem { transition: opacity .22s ease, transform .22s var(--stoa-ease); }
 .stoa-crow-main { display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 46px; padding: 6px 8px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .stoa-crow-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-text-quaternary); opacity: .7; }
@@ -3670,9 +3672,9 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-crow-side { flex: none; min-width: max-content; }
 .stoa-crow-acts .stoa-btn, .stoa-crow-acts .stoa-select { height: 28px; font-size: 12px; }
 .stoa-crow-acts .stoa-select { padding: 0 26px 0 9px; background-position: right 8px center; }
-.stoa-crow:hover .stoa-crow-acts, .stoa-crow:focus-within .stoa-crow-acts, .stoa-crow[data-open="1"] .stoa-crow-acts, .stoa-crow[data-form="1"] .stoa-crow-acts { display: inline-flex; animation: stoa-fadein .14s ease both; }
-.stoa-crow:hover .stoa-crow-tag, .stoa-crow:focus-within .stoa-crow-tag, .stoa-crow[data-open="1"] .stoa-crow-tag, .stoa-crow[data-form="1"] .stoa-crow-tag { display: none; }
-.stoa-crow > .stoa-nextform { grid-column: 1 / -1; }
+.stoa-dayrow:hover .stoa-crow-acts, .stoa-dayrow:focus-within .stoa-crow-acts, .stoa-dayrow[data-open="1"] .stoa-crow-acts, .stoa-dayrow[data-form="1"] .stoa-crow-acts { display: inline-flex; animation: stoa-fadein .14s ease both; }
+.stoa-dayrow:hover .stoa-crow-tag, .stoa-dayrow:focus-within .stoa-crow-tag, .stoa-dayrow[data-open="1"] .stoa-crow-tag, .stoa-dayrow[data-form="1"] .stoa-crow-tag { display: none; }
+.stoa-dayrow > .stoa-nextform { grid-column: 1 / -1; }
 @keyframes stoa-fadein { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: none; } }
 @media (hover: none) { .stoa-crow-acts, .stoa-propacts { display: inline-flex !important; } .stoa-crow-tag, .stoa-proptime { display: none !important; } }
 .stoa-calm-clear { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 9vh 16px 28px; animation: stoa-lift .3s var(--stoa-ease) both; }
@@ -4147,10 +4149,11 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-maptable tbody tr[data-sel="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
 .stoa-maptable tbody tr[data-dim="1"] { opacity: .4; }
 .stoa-mapabar { position: sticky; bottom: 76px; z-index: 6; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; padding: 10px 16px; border-radius: var(--stoa-r-lg);
-  background: var(--sd-toast-bg, var(--ui-text-primary)); color: var(--sd-toast-ink, var(--stoa-page)); box-shadow: var(--sd-shadow-toast, none); }
+  border: 1px solid var(--ui-stroke-secondary); background: var(--sd-toast-bg, color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 96%, transparent)); color: var(--sd-toast-ink, var(--ui-text-primary));
+  -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: var(--sd-shadow-toast, 0 8px 24px rgb(0 0 0 / .28)); }
 .stoa-mapabar > b { font-family: var(--stoa-sans); font-size: 12px; margin-right: 6px; }
-.stoa-mapabar .stoa-btn { color: var(--sd-toast-ink, var(--stoa-page)); border-color: rgba(255, 255, 255, .25); background: transparent; }
-.stoa-mapabar .stoa-btn:hover { background: rgba(255, 255, 255, .14); }
+.stoa-mapabar .stoa-btn { color: inherit; border-color: color-mix(in srgb, currentColor 25%, transparent); background: transparent; }
+.stoa-mapabar .stoa-btn:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 .stoa-mapabar .stoa-btn[data-kind="primary"] { background: var(--stoa-accent); border-color: var(--stoa-accent); color: var(--stoa-on-accent); }
 @media (prefers-reduced-motion: reduce) { .stoa-mapco, .stoa-maplbl, .stoa-mappop, .stoa-mapring, .stoa-maplink, .stoa-mapover > * { transition: none !important; animation: none !important; } }
 .stoa-setbox { break-inside: avoid; padding-bottom: 14px; }
@@ -4251,8 +4254,6 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
    (they used to be strewn evenly across the row). Delete is last and set apart by a hairline: it is not one of them. */
 .stoa-rpcmd-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ui-stroke-tertiary); }
 .stoa-rpcmd-pri { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-right: auto; }
-.stoa-rpcmd-acts > :last-child:not(.stoa-rpcmd-pri) { position: relative; margin-left: 13px; }
-.stoa-rpcmd-acts > :last-child:not(.stoa-rpcmd-pri)::before { content: ""; position: absolute; left: -11px; top: 22%; height: 56%; width: 1px; background: var(--ui-stroke-secondary); }
 .stoa-rpcmd-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .stoa-insp { position: fixed; top: var(--sd-bar, 52px); right: 0; bottom: 0; z-index: var(--stoa-z-panel); width: min(500px, 92vw); display: flex; flex-direction: column; border-left: 1px solid var(--ui-stroke-primary); background: var(--ui-bg-elevated, var(--stoa-page)); box-shadow: -14px 0 40px rgba(0, 0, 0, .12); animation: stoa-inspin .2s var(--stoa-ease) both; }
 .stoa-page[data-shell="1"] .stoa-insp { position: absolute; top: 0; right: 0; bottom: 0; }
@@ -5351,7 +5352,7 @@ button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2.5px 0 0 var(--sto
 .sd-mo-when { display: flex; align-items: center; gap: 10px; margin-top: 10px; font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); }
 .sd-mo-track { flex: 0 0 120px; height: 4px; border-radius: var(--stoa-r-pill); background: var(--ui-stroke-secondary); overflow: hidden; }
 .sd-mo-track i { display: block; height: 100%; border-radius: var(--stoa-r-pill); background: var(--stoa-accent); }
-.sd-mo-cells { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0 12px; margin: auto -18px 0; padding: 13px 18px 15px; border-top: 1px solid var(--ui-stroke-secondary); }
+.sd-mo-cells { display: grid; grid-template-columns: repeat(5, minmax(0, auto)); justify-content: space-between; gap: 0 12px; margin: auto -18px 0; padding: 13px 18px 15px; border-top: 1px solid var(--ui-stroke-secondary); }
 .sd-mo-card > :nth-last-child(2) { margin-bottom: 15px; }
 .sd-mo-card[data-status="planned"] .sd-mo-cells { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .sd-mo-idea { padding-bottom: 13px; border-style: dashed; background: transparent; box-shadow: none; }
@@ -5523,7 +5524,7 @@ const Chip = ({ tone, wrap, children }) => h('span', { className: 'stoa-chip', '
 const Btn = ({ kind, children, ...props }) => h('button', { type: 'button', className: 'stoa-btn', 'data-kind': kind || '', ...props }, children)
 
 /** Delete, beside a record's Edit. Two presses. The record is taken off the desk, not destroyed: everything on it is
- *  kept, and it is put back from the Log tab or from Your data in Setup, where it can also be deleted for good. */
+ *  kept, and it is put back from Activity (under Today) or from Your data in Setup, where it can also be deleted for good. */
 function RemoveRecord({ deal, after }) {
   const pipe = useContext(InPipe)
   const [sure, setSure] = useState(false)
@@ -5537,7 +5538,7 @@ function RemoveRecord({ deal, after }) {
     try {
       await rest('/deal/' + encodeURIComponent(deal.id) + '/remove', { method: 'POST', body: {}, ...inPipe(pipe) })
       refresh()
-      host.notify({ kind: 'success', message: deal.name + ' was taken off the desk. Nothing on it was lost: put it back from the Log tab, or from Your data in Setup.' })
+      host.notify({ kind: 'success', message: deal.name + ' was taken off the desk. Nothing on it was lost: put it back from Activity, under Today, or from Your data in Setup.' })
     } catch (error) {
       host.notifyError(error, 'Stoa could not take that off the desk')
     }
@@ -7806,7 +7807,7 @@ function useLeave() {
 /** One thing on Today, quiet at rest: who, the one line that matters, and a small tag. Its moves appear on hover or focus. */
 function CalmRow({ deal, pb, tone, tag, sub, open, onOpen, acts, form }) {
   const [leaving, leave] = useLeave()
-  return h('div', { className: 'stoa-crow', 'data-open': open ? '1' : '0', 'data-leaving': leaving ? '1' : '0', 'data-form': form ? '1' : '0' },
+  return h('div', { className: 'stoa-dayrow', 'data-open': open ? '1' : '0', 'data-leaving': leaving ? '1' : '0', 'data-form': form ? '1' : '0' },
     h('button', { type: 'button', className: 'stoa-crow-main', title: 'Open ' + deal.name, onClick: onOpen },
       h('i', { className: 'stoa-crow-dot', 'data-tone': tone || '', 'aria-hidden': true }),
       h('span', { className: 'stoa-crow-text' },
@@ -9451,7 +9452,7 @@ function Cash({ state, openId, setOpenId, openClient }) {
   return h('div', { className: 'stoa-cash' },
     activeSub === 'overview' ? [
       h(ProductionHead, { state, openClient, showPipe: id => { $pipe.set(id === 'main' ? '' : id); if (storage) storage.set('pipe', id === 'main' ? '' : id); refresh() }, key: 'prodhead' }),
-      h('div', { key: 'strip', className: 'stoa-cashstrip', role: 'group', 'aria-label': 'Production totals and ledger filters' }, cols.map(col =>
+      h('div', { key: 'strip', className: 'stoa-cashstrip', role: 'group', 'aria-label': 'Cash totals and ledger filters' }, cols.map(col =>
         h('button', { type: 'button', key: col.key, className: 'stoa-cashcol', 'data-tone': col.tone, 'data-on': col.active ? '1' : '0',
           'aria-pressed': col.active, title: col.tip, onClick: col.onClick },
         h('span', { className: 'stoa-cashcol-lbl' },
@@ -12870,8 +12871,8 @@ function ReportOpen({ id, state, choices, back, openRecord }) {
     const first = (result.rows || []).find(row => row.records && row.records.length)
     if (first && result.draw === 'bars') setSel(first.key)
   }, [Boolean(result), id])
-  if (query.error && !result) return h('div', { className: 'stoa-rep' }, h(BackRow, { back, label: 'Dashboard' }), h('p', { className: 'stoa-sub' }, 'That report is not here any more.'))
-  if (!result) return h('div', { className: 'stoa-rep' }, h(BackRow, { back, label: 'Dashboard' }), h('p', { className: 'stoa-sub' }, 'Working it out…'))
+  if (query.error && !result) return h('div', { className: 'stoa-rep' }, h(BackRow, { back, label: 'Insights' }), h('p', { className: 'stoa-sub' }, 'That report is not here any more.'))
+  if (!result) return h('div', { className: 'stoa-rep' }, h(BackRow, { back, label: 'Insights' }), h('p', { className: 'stoa-sub' }, 'Working it out…'))
   const row = (result.rows || []).find(item => item.key === sel) || null
   const run = async (body, done) => { setBusy(true); await repAct(result.id, body, done); setBusy(false) }
   const savePage = () => rest('/reports/' + encodeURIComponent(result.id) + '/page' + repQuery(rep))
@@ -12895,7 +12896,7 @@ function ReportOpen({ id, state, choices, back, openRecord }) {
     h('tbody', null, result.csv.rows.map((cells, index) => h('tr', { key: index }, cells.map((cell, at) => h('td', { key: at, 'data-num': at ? '1' : '0' },
       at && result.csv.header[at] === 'Value' ? money(cell, pb.currency) || '–' : cell === '' || cell === null ? '–' : String(cell))))))))
   return h('div', { className: 'stoa-rep' },
-    h(BackRow, { back, label: 'Dashboard' }),
+    h(BackRow, { back, label: 'Insights' }),
     result.draft ? h('div', { className: 'stoa-repdraft', role: 'status' },
       h('span', null, h('b', null, result.replaces ? 'Hermes made a new version of a report.' : 'Hermes made this report.'),
         result.asked ? ' You asked: “' + result.asked + '”.' : '', ' It is a draft until you keep it.'),
@@ -15060,7 +15061,7 @@ function ReportInChat({ attrs, sessionId }) {
       else if (verb === 'discard') setGone(true)
       else {
         if (out && out.id && out.id !== id) setId(out.id)
-        host.notify({ kind: 'success', message: 'Kept. It is on the Dashboard tab.' })
+        host.notify({ kind: 'success', message: 'Kept. It is under Insights.' })
       }
       refresh()
     } catch (error) {

@@ -148,11 +148,13 @@ const PRIME_MAPS = 'This conversation is the Stoa page\'s research on market map
 // What the person has in front of them: the page notes it each time it draws (the tab, and the record, group or
 // company that is open), so a message typed on the desk carries it and "this" means something to the agent.
 let seen = null
-const TAB_WORDS = { today: 'Today', market: 'GTM', pipeline: 'Pipeline', reports: 'Dashboard', database: 'Data', activity: 'Log', cash: 'Production', setup: 'Setup' }
+// What each place is called on the page, for the line that tells the agent what is on screen. They are the names the
+// person reads down the side: an agent told "the Dashboard tab" sent people to a place the page no longer has.
+const TAB_WORDS = { today: 'Today', market: 'GTM', pipeline: 'Pipeline', reports: 'Insights', database: 'the Directory', activity: 'Activity, under Today', cash: 'Cash', setup: 'Setup' }
 const marketTabLabel = shape => (shape === 'roles' ? 'Sourcing' : 'GTM')
 function onScreen() {
   if (!seen) return ''
-  const page = seen, bits = ['the ' + (TAB_WORDS[page.tab] || page.tab) + ' tab']
+  const page = seen, bits = [TAB_WORDS[page.tab] || page.tab]
   const pipes = page.pipelines || []
   const pipe = pipes.length > 1 ? ((pipes.find(one => one.id === page.pipeline) || {}).name || '') : ''
   if (page.tab === 'market') bits.push(...gtmLooking(page.market))

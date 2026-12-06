@@ -560,7 +560,7 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-foldsum { padding-left: 4px; font-size: 13px; color: var(--ui-text-tertiary); }
 .stoa-foldaside { flex: none; padding-right: 6px; }
 .stoa-foldbody { padding: 0 0 14px 22px; animation: stoa-lift .16s var(--stoa-ease) both; }
-.stoa-foldbody > .stoa-trow:first-child, .stoa-foldbody > .stoa-irow:first-child, .stoa-foldbody > .stoa-crow:first-child { border-top: 0; }
+.stoa-foldbody > .stoa-trow:first-child, .stoa-foldbody > .stoa-irow:first-child, .stoa-foldbody > .stoa-dayrow:first-child { border-top: 0; }
 .stoa-foldbody > .stoa-proplist:last-child { margin-bottom: 0; }
 @container (max-width: 760px) { .stoa-foldmain { grid-template-columns: 14px auto auto minmax(0, 1fr); } .stoa-foldsum { display: none; } .stoa-foldbody { padding-left: 4px; } }
 /* Calm Today: one sentence, three quiet numbers, intent groups, quiet rows */
@@ -585,11 +585,11 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-calm-statsub { color: var(--ui-text-tertiary); }
 .stoa-calm-groups { border-bottom: 0; }
 .stoa-calm-groups .stoa-fold:first-child { border-top: 0; }
-.stoa-crow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 0 4px 0 0; border-top: 1px solid var(--ui-stroke-tertiary); border-radius: var(--stoa-r); transition: background .14s ease, opacity .22s ease, transform .22s var(--stoa-ease); }
-.stoa-crow:hover, .stoa-crow:focus-within { background: var(--ui-row-hover-background); border-top-color: transparent; }
-.stoa-crow:hover + .stoa-crow, .stoa-crow:focus-within + .stoa-crow { border-top-color: transparent; }
-.stoa-crow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
-.stoa-crow[data-leaving="1"], .stoa-propitem[data-leaving="1"] { opacity: 0; transform: translateX(10px); pointer-events: none; }
+.stoa-dayrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 0 4px 0 0; border-top: 1px solid var(--ui-stroke-tertiary); border-radius: var(--stoa-r); transition: background .14s ease, opacity .22s ease, transform .22s var(--stoa-ease); }
+.stoa-dayrow:hover, .stoa-dayrow:focus-within { background: var(--ui-row-hover-background); border-top-color: transparent; }
+.stoa-dayrow:hover + .stoa-dayrow, .stoa-dayrow:focus-within + .stoa-dayrow { border-top-color: transparent; }
+.stoa-dayrow[data-open="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
+.stoa-dayrow[data-leaving="1"], .stoa-propitem[data-leaving="1"] { opacity: 0; transform: translateX(10px); pointer-events: none; }
 .stoa-propitem { transition: opacity .22s ease, transform .22s var(--stoa-ease); }
 .stoa-crow-main { display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 46px; padding: 6px 8px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .stoa-crow-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-text-quaternary); opacity: .7; }
@@ -608,9 +608,9 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-crow-side { flex: none; min-width: max-content; }
 .stoa-crow-acts .stoa-btn, .stoa-crow-acts .stoa-select { height: 28px; font-size: 12px; }
 .stoa-crow-acts .stoa-select { padding: 0 26px 0 9px; background-position: right 8px center; }
-.stoa-crow:hover .stoa-crow-acts, .stoa-crow:focus-within .stoa-crow-acts, .stoa-crow[data-open="1"] .stoa-crow-acts, .stoa-crow[data-form="1"] .stoa-crow-acts { display: inline-flex; animation: stoa-fadein .14s ease both; }
-.stoa-crow:hover .stoa-crow-tag, .stoa-crow:focus-within .stoa-crow-tag, .stoa-crow[data-open="1"] .stoa-crow-tag, .stoa-crow[data-form="1"] .stoa-crow-tag { display: none; }
-.stoa-crow > .stoa-nextform { grid-column: 1 / -1; }
+.stoa-dayrow:hover .stoa-crow-acts, .stoa-dayrow:focus-within .stoa-crow-acts, .stoa-dayrow[data-open="1"] .stoa-crow-acts, .stoa-dayrow[data-form="1"] .stoa-crow-acts { display: inline-flex; animation: stoa-fadein .14s ease both; }
+.stoa-dayrow:hover .stoa-crow-tag, .stoa-dayrow:focus-within .stoa-crow-tag, .stoa-dayrow[data-open="1"] .stoa-crow-tag, .stoa-dayrow[data-form="1"] .stoa-crow-tag { display: none; }
+.stoa-dayrow > .stoa-nextform { grid-column: 1 / -1; }
 @keyframes stoa-fadein { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: none; } }
 @media (hover: none) { .stoa-crow-acts, .stoa-propacts { display: inline-flex !important; } .stoa-crow-tag, .stoa-proptime { display: none !important; } }
 .stoa-calm-clear { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 9vh 16px 28px; animation: stoa-lift .3s var(--stoa-ease) both; }
@@ -1085,10 +1085,11 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-maptable tbody tr[data-sel="1"] { background: var(--stoa-accent-soft); box-shadow: inset 2.5px 0 0 var(--stoa-accent); }
 .stoa-maptable tbody tr[data-dim="1"] { opacity: .4; }
 .stoa-mapabar { position: sticky; bottom: 76px; z-index: 6; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; padding: 10px 16px; border-radius: var(--stoa-r-lg);
-  background: var(--sd-toast-bg, var(--ui-text-primary)); color: var(--sd-toast-ink, var(--stoa-page)); box-shadow: var(--sd-shadow-toast, none); }
+  border: 1px solid var(--ui-stroke-secondary); background: var(--sd-toast-bg, color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 96%, transparent)); color: var(--sd-toast-ink, var(--ui-text-primary));
+  -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: var(--sd-shadow-toast, 0 8px 24px rgb(0 0 0 / .28)); }
 .stoa-mapabar > b { font-family: var(--stoa-sans); font-size: 12px; margin-right: 6px; }
-.stoa-mapabar .stoa-btn { color: var(--sd-toast-ink, var(--stoa-page)); border-color: rgba(255, 255, 255, .25); background: transparent; }
-.stoa-mapabar .stoa-btn:hover { background: rgba(255, 255, 255, .14); }
+.stoa-mapabar .stoa-btn { color: inherit; border-color: color-mix(in srgb, currentColor 25%, transparent); background: transparent; }
+.stoa-mapabar .stoa-btn:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 .stoa-mapabar .stoa-btn[data-kind="primary"] { background: var(--stoa-accent); border-color: var(--stoa-accent); color: var(--stoa-on-accent); }
 @media (prefers-reduced-motion: reduce) { .stoa-mapco, .stoa-maplbl, .stoa-mappop, .stoa-mapring, .stoa-maplink, .stoa-mapover > * { transition: none !important; animation: none !important; } }
 .stoa-setbox { break-inside: avoid; padding-bottom: 14px; }
@@ -1189,8 +1190,6 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
    (they used to be strewn evenly across the row). Delete is last and set apart by a hairline: it is not one of them. */
 .stoa-rpcmd-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ui-stroke-tertiary); }
 .stoa-rpcmd-pri { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-right: auto; }
-.stoa-rpcmd-acts > :last-child:not(.stoa-rpcmd-pri) { position: relative; margin-left: 13px; }
-.stoa-rpcmd-acts > :last-child:not(.stoa-rpcmd-pri)::before { content: ""; position: absolute; left: -11px; top: 22%; height: 56%; width: 1px; background: var(--ui-stroke-secondary); }
 .stoa-rpcmd-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .stoa-insp { position: fixed; top: var(--sd-bar, 52px); right: 0; bottom: 0; z-index: var(--stoa-z-panel); width: min(500px, 92vw); display: flex; flex-direction: column; border-left: 1px solid var(--ui-stroke-primary); background: var(--ui-bg-elevated, var(--stoa-page)); box-shadow: -14px 0 40px rgba(0, 0, 0, .12); animation: stoa-inspin .2s var(--stoa-ease) both; }
 .stoa-page[data-shell="1"] .stoa-insp { position: absolute; top: 0; right: 0; bottom: 0; }
