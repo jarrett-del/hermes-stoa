@@ -385,6 +385,8 @@ function Page() {
   }
   const switchPageTab = useRef(null)
   useEffect(() => (typeof SDK.onTab === 'function' ? SDK.onTab(target => (switchPageTab.current ? switchPageTab.current(target) : false)) : undefined), [])
+  const createRef = useRef(null)
+  useEffect(() => (typeof SDK.onCreate === 'function' ? SDK.onCreate(kind => (createRef.current ? createRef.current(kind) : false)) : undefined), [])
   const PRIMARY_TABS = ['today', 'pipeline', 'market'].concat(cashShown ? ['cash', 'reports'] : ['reports'])
   const VALID_TABS = ['today', 'pipeline', 'market', 'cash', 'reports', 'database', 'activity', 'setup']
   switchPageTab.current = target => {
@@ -411,9 +413,11 @@ function Page() {
     $tab.set('pipeline')
   }
   const openCreateModal = kind => {
-    if (kind === 'map') { setTab('market', 'maps'); return }
+    if (kind === 'map') { setTab('market', 'maps'); return true }
     $createModal.set({ kind: kind || 'deal', at: Date.now() })
+    return true
   }
+  createRef.current = openCreateModal
   const toggleTriage = () => {
     if (tab === 'today' && todaySub === 'briefing' && !stack.length && $triage.get()) {
       $triage.set(false)
