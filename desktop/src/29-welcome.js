@@ -57,6 +57,7 @@ function SetupFlow() {
   const [won, setWon] = useState('')
   const [lost, setLost] = useState('')
   const [describe, setDescribe] = useState('')
+  const [noModelPrompt, setNoModelPrompt] = useState(false)
   const [busy, setBusy] = useState(false)
   const panel = useRef(null)
   const data = query.data
@@ -75,6 +76,7 @@ function SetupFlow() {
     if (!flow || !data) return
     setName(flow.mode === 'first' ? '' : flow.mode === 'add' ? '' : data.current.pipeline)
     setDescribe('')
+    setNoModelPrompt(false)
     const wanted = data.shapes.find(item => item.id === (flow.shape || (flow.mode === 'edit' && flow.step === 'stages' ? data.current.shape : '')))
     if (flow.step === 'stages' && wanted) begin(wanted, flow.mode === 'edit' ? data.current : null)
     else { setShape(null); setStep('shape') }
@@ -103,7 +105,17 @@ function SetupFlow() {
   const submit = async ask => {
     if (!ready || busy) return
     setBusy(true)
+    setNoModelPrompt(false)
     try {
+      if (ask) {
+        const opts = await host.request('model.options', {}).catch(() => null)
+        const hasModel = !opts || Boolean(opts.model || (opts.providers || []).some(row => row.authenticated === true || (row.authenticated !== false && (row.models || []).length)))
+        if (!hasModel) {
+          setNoModelPrompt(true)
+          setBusy(false)
+          return
+        }
+      }
       const result = await rest('/pipeline/setup', { method: 'POST', body: { verb, shape: shape.id, name: name.trim(), won: won.trim(), lost: lost.trim(),
         stages: stages.map(stage => ({ id: stage.id, label: stage.label.trim() })) } })
       if (result.ask) toChat(result.ask)
@@ -154,7 +166,11 @@ function SetupFlow() {
                 onChange: event => setDescribe(event.target.value) }),
               h('div', { className: 'stoa-btns' }, h(Btn, { disabled: !ready || busy || !describe.trim(), onClick: () => submit(describe.trim()) },
                 verb === 'add' ? 'Open it, then ask Hermes' : 'Save these, then ask Hermes'),
-              h('span', { className: 'stoa-sub', style: { alignSelf: 'center' } }, 'Hermes answers in the box at the foot of the page.')))),
+              h('span', { className: 'stoa-sub', style: { alignSelf: 'center' } }, 'Hermes answers in the box at the foot of the page.')),
+              noModelPrompt ? h('div', { className: 'stoa-warn', role: 'status', style: { marginTop: 10 } },
+                h('div', null, 'No model is connected yet. Your description is kept above — connect a model in Settings so Hermes can set your stages, or save the stages manually below.'),
+                h('div', { className: 'stoa-btns', style: { marginTop: 8 } },
+                  h(Btn, { kind: 'primary', onClick: () => host.navigate('/settings?tab=models') }, 'Open Settings'))) : null)),
       data && step === 'stages' ? h('div', { className: 'stoa-modalfoot' },
         flow.step === 'stages' && flow.mode === 'edit' ? h('span') : h(Btn, { kind: 'quiet', disabled: busy, onClick: () => setStep('shape') }, '‹  Back'),
         h('span', { className: 'stoa-grow' }),
