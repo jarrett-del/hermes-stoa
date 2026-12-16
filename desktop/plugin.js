@@ -575,12 +575,15 @@ async function handOver(sessionId, files) {
   return { refs, pictures }
 }
 
+const isNoModel = error => Boolean(error && (error.code === 'no_model' || (error.body && error.body.code === 'no_model')
+  || (error.status === 409 && /no model/i.test(String(error.detail || error.message || '')))))
+
 /** Send a line to one of the page's conversations: the desk's, or (lane 'maps') the map's research. `file` is one
     file or several: a small text file rides in the message itself, anything else is handed to Hermes first. */
 async function say(text, file, lane = 'desk', fromBox = false, toModel = false) {
   const line = String(text || '').trim()
   const files = [].concat(file || []).filter(Boolean)
-  if ((!line && !files.length) || $talk.get().busy) return
+  if ((!line && !files.length) || $talk.get().busy) return { ok: false }
   // A standing question ("What needs me today?") is answered from the desk, with no model (instant.py). Anything else,
   // anything with a file, and "Ask Hermes instead" go to Hermes as before.
   if (lane === 'desk' && !files.length && !toModel && line.length < 80) {
@@ -591,7 +594,7 @@ async function say(text, file, lane = 'desk', fromBox = false, toModel = false) 
       ++talking.turn
       talking.unseen.push({ you: line, text: quick.text })
       $talk.set({ busy: false, open: true, turns: $talk.get().turns.slice(-7).concat([{ you: line, file: '', lane, reply: quick.text, note: '', error: '', instant: quick.said || 'No model used' }]) })
-      return
+      return { ok: true }
     }
   }
   const turn = ++talking.turn
@@ -619,7 +622,7 @@ async function say(text, file, lane = 'desk', fromBox = false, toModel = false) 
     try {
       await submit()
     } catch (first) {
-      if (!session.runtime) throw first
+      if (!session.runtime || isNoModel(first)) throw first
       session.runtime = '' // the gateway let the idle session go: resume it (or start another) and send once more
       await submit()
     }
@@ -629,16 +632,20 @@ async function say(text, file, lane = 'desk', fromBox = false, toModel = false) 
       setTalk({ busy: false })
       setTurn({ note: 'Still working. Open the conversation to follow it; the desk updates when it is done.' })
     }, 180000)
+    return { ok: true }
   } catch (error) {
     setTalk({ busy: false })
+    const noModel = isNoModel(error)
     const back = !reached && lane === 'desk' && (files.length > 0 || fromBox)
-    const said = String((error && error.message) || error).trim()
-    setTurn({ note: '', error: 'Hermes could not take that: ' + said + (/[.!?]$/.test(said) ? '' : '.') + (back ? (files.length ? ' Your words and files are back in the box.' : ' Your words are back in the box.') : '') })
+    const said = String((error && (error.detail || error.message)) || error).trim()
+    const suffix = (/[.!?]$/.test(said) ? '' : '.') + (back ? (files.length ? ' Your words and files are back in the box.' : ' Your words are back in the box.') : '')
+    setTurn({ note: '', code: noModel ? 'no_model' : '', error: (noModel ? said : 'Hermes could not take that: ' + said) + suffix })
     if (!reached && held.length) talking.unseen = held.concat(talking.unseen)      // still unseen: they go with the next one
     if (back) {      // typed words and picked files are a person's work: a failed hand-over does not throw them away
       if (files.length && !$attached.get().length) $attached.set(files)
       if (line) $draft.set(line)
     }
+    return { ok: false, code: noModel ? 'no_model' : 'error', error }
   }
 }
 
@@ -7106,6 +7113,8 @@ function Dock({ state }) {
   const talk = useValue($talk)
   const files = useValue($attached)
   const { asking } = useValue($model)
+  const modelQuery = useQuery({ queryKey: ['stoa', 'models'], queryFn: () => host.request('model.options', {}), staleTime: 60000, retry: false })
+  const hasModel = Boolean(modelQuery.data && (modelQuery.data.model || (modelQuery.data.providers || []).some(row => row.authenticated === true || (row.authenticated !== false && (row.models || []).length))))
   const curTab = useValue($tab)
   const activeDeal = useValue($activeDeal)
   const [text, setText] = useState('')
@@ -7253,11 +7262,16 @@ function Dock({ state }) {
         h('div', { className: 'stoa-youline' }, h('span', { className: 'stoa-you' }, turn.you, turn.file ? h('small', null, turn.file) : null, turn.lane === 'maps' ? h('small', null, 'Map research') : null)),
         turn.reply ? h(Words, { text: turn.reply }) : null,
         turn.note ? h('div', { className: 'stoa-sub stoa-working', style: { marginTop: 8 } }, turn.note) : null,
-        turn.error ? h('div', { style: { marginTop: 8, color: 'var(--ui-red-text, var(--ui-red))' } }, turn.error) : null,
+        turn.error ? h('div', { style: { marginTop: 8, color: 'var(--ui-red-text, var(--ui-red))' } },
+          h('div', null, turn.error),
+          (turn.code === 'no_model' || /no model is connected|has no key any more/i.test(String(turn.error || '')))
+            ? h('div', { className: 'stoa-btns', style: { marginTop: 8 } },
+              h(Btn, { kind: 'primary', onClick: () => host.navigate('/settings?tab=models') }, 'Open Settings'))
+            : null) : null,
         turn.hint ? h('div', { className: 'stoa-turnhint', role: 'note' }, turn.hint) : null,
         turn.instant ? h('div', { className: 'stoa-turninstant' }, h('span', null, turn.instant),
-          h('button', { type: 'button', className: 'stoa-linkbtn', disabled: talk.busy, title: 'Send the same question to Hermes, which reads the desk with its tools and answers in its own words',
-            onClick: () => say(turn.you, null, 'desk', false, true) }, 'Ask Hermes instead')) : null)))
+          hasModel ? h('button', { type: 'button', className: 'stoa-linkbtn', disabled: talk.busy, title: 'Send the same question to Hermes, which reads the desk with its tools and answers in its own words',
+            onClick: () => say(turn.you, null, 'desk', false, true) }, 'Ask Hermes instead') : null) : null)))
       : talk.turns.length ? h('div', { className: 'stoa-hints' },
         h('button', { type: 'button', className: 'stoa-hint', onClick: () => setTalk({ open: true }) }, 'Show the conversation'))
         : !text && !files.length ? h('div', { className: 'stoa-hints', 'data-suggest': '1' }, hints.map(pair =>
@@ -8095,6 +8109,7 @@ function SetupFlow() {
   const [won, setWon] = useState('')
   const [lost, setLost] = useState('')
   const [describe, setDescribe] = useState('')
+  const [noModelPrompt, setNoModelPrompt] = useState(false)
   const [busy, setBusy] = useState(false)
   const panel = useRef(null)
   const data = query.data
@@ -8113,6 +8128,7 @@ function SetupFlow() {
     if (!flow || !data) return
     setName(flow.mode === 'first' ? '' : flow.mode === 'add' ? '' : data.current.pipeline)
     setDescribe('')
+    setNoModelPrompt(false)
     const wanted = data.shapes.find(item => item.id === (flow.shape || (flow.mode === 'edit' && flow.step === 'stages' ? data.current.shape : '')))
     if (flow.step === 'stages' && wanted) begin(wanted, flow.mode === 'edit' ? data.current : null)
     else { setShape(null); setStep('shape') }
@@ -8141,7 +8157,17 @@ function SetupFlow() {
   const submit = async ask => {
     if (!ready || busy) return
     setBusy(true)
+    setNoModelPrompt(false)
     try {
+      if (ask) {
+        const opts = await host.request('model.options', {}).catch(() => null)
+        const hasModel = !opts || Boolean(opts.model || (opts.providers || []).some(row => row.authenticated === true || (row.authenticated !== false && (row.models || []).length)))
+        if (!hasModel) {
+          setNoModelPrompt(true)
+          setBusy(false)
+          return
+        }
+      }
       const result = await rest('/pipeline/setup', { method: 'POST', body: { verb, shape: shape.id, name: name.trim(), won: won.trim(), lost: lost.trim(),
         stages: stages.map(stage => ({ id: stage.id, label: stage.label.trim() })) } })
       if (result.ask) toChat(result.ask)
@@ -8192,7 +8218,11 @@ function SetupFlow() {
                 onChange: event => setDescribe(event.target.value) }),
               h('div', { className: 'stoa-btns' }, h(Btn, { disabled: !ready || busy || !describe.trim(), onClick: () => submit(describe.trim()) },
                 verb === 'add' ? 'Open it, then ask Hermes' : 'Save these, then ask Hermes'),
-              h('span', { className: 'stoa-sub', style: { alignSelf: 'center' } }, 'Hermes answers in the box at the foot of the page.')))),
+              h('span', { className: 'stoa-sub', style: { alignSelf: 'center' } }, 'Hermes answers in the box at the foot of the page.')),
+              noModelPrompt ? h('div', { className: 'stoa-warn', role: 'status', style: { marginTop: 10 } },
+                h('div', null, 'No model is connected yet. Your description is kept above — connect a model in Settings so Hermes can set your stages, or save the stages manually below.'),
+                h('div', { className: 'stoa-btns', style: { marginTop: 8 } },
+                  h(Btn, { kind: 'primary', onClick: () => host.navigate('/settings?tab=models') }, 'Open Settings'))) : null)),
       data && step === 'stages' ? h('div', { className: 'stoa-modalfoot' },
         flow.step === 'stages' && flow.mode === 'edit' ? h('span') : h(Btn, { kind: 'quiet', disabled: busy, onClick: () => setStep('shape') }, '‹  Back'),
         h('span', { className: 'stoa-grow' }),

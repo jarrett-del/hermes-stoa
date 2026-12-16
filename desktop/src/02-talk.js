@@ -261,12 +261,15 @@ async function handOver(sessionId, files) {
   return { refs, pictures }
 }
 
+const isNoModel = error => Boolean(error && (error.code === 'no_model' || (error.body && error.body.code === 'no_model')
+  || (error.status === 409 && /no model/i.test(String(error.detail || error.message || '')))))
+
 /** Send a line to one of the page's conversations: the desk's, or (lane 'maps') the map's research. `file` is one
     file or several: a small text file rides in the message itself, anything else is handed to Hermes first. */
 async function say(text, file, lane = 'desk', fromBox = false, toModel = false) {
   const line = String(text || '').trim()
   const files = [].concat(file || []).filter(Boolean)
-  if ((!line && !files.length) || $talk.get().busy) return
+  if ((!line && !files.length) || $talk.get().busy) return { ok: false }
   // A standing question ("What needs me today?") is answered from the desk, with no model (instant.py). Anything else,
   // anything with a file, and "Ask Hermes instead" go to Hermes as before.
   if (lane === 'desk' && !files.length && !toModel && line.length < 80) {
@@ -277,7 +280,7 @@ async function say(text, file, lane = 'desk', fromBox = false, toModel = false) 
       ++talking.turn
       talking.unseen.push({ you: line, text: quick.text })
       $talk.set({ busy: false, open: true, turns: $talk.get().turns.slice(-7).concat([{ you: line, file: '', lane, reply: quick.text, note: '', error: '', instant: quick.said || 'No model used' }]) })
-      return
+      return { ok: true }
     }
   }
   const turn = ++talking.turn
@@ -305,7 +308,7 @@ async function say(text, file, lane = 'desk', fromBox = false, toModel = false) 
     try {
       await submit()
     } catch (first) {
-      if (!session.runtime) throw first
+      if (!session.runtime || isNoModel(first)) throw first
       session.runtime = '' // the gateway let the idle session go: resume it (or start another) and send once more
       await submit()
     }
@@ -315,16 +318,20 @@ async function say(text, file, lane = 'desk', fromBox = false, toModel = false) 
       setTalk({ busy: false })
       setTurn({ note: 'Still working. Open the conversation to follow it; the desk updates when it is done.' })
     }, 180000)
+    return { ok: true }
   } catch (error) {
     setTalk({ busy: false })
+    const noModel = isNoModel(error)
     const back = !reached && lane === 'desk' && (files.length > 0 || fromBox)
-    const said = String((error && error.message) || error).trim()
-    setTurn({ note: '', error: 'Hermes could not take that: ' + said + (/[.!?]$/.test(said) ? '' : '.') + (back ? (files.length ? ' Your words and files are back in the box.' : ' Your words are back in the box.') : '') })
+    const said = String((error && (error.detail || error.message)) || error).trim()
+    const suffix = (/[.!?]$/.test(said) ? '' : '.') + (back ? (files.length ? ' Your words and files are back in the box.' : ' Your words are back in the box.') : '')
+    setTurn({ note: '', code: noModel ? 'no_model' : '', error: (noModel ? said : 'Hermes could not take that: ' + said) + suffix })
     if (!reached && held.length) talking.unseen = held.concat(talking.unseen)      // still unseen: they go with the next one
     if (back) {      // typed words and picked files are a person's work: a failed hand-over does not throw them away
       if (files.length && !$attached.get().length) $attached.set(files)
       if (line) $draft.set(line)
     }
+    return { ok: false, code: noModel ? 'no_model' : 'error', error }
   }
 }
 

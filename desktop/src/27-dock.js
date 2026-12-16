@@ -182,6 +182,8 @@ function Dock({ state }) {
   const talk = useValue($talk)
   const files = useValue($attached)
   const { asking } = useValue($model)
+  const modelQuery = useQuery({ queryKey: ['stoa', 'models'], queryFn: () => host.request('model.options', {}), staleTime: 60000, retry: false })
+  const hasModel = Boolean(modelQuery.data && (modelQuery.data.model || (modelQuery.data.providers || []).some(row => row.authenticated === true || (row.authenticated !== false && (row.models || []).length))))
   const curTab = useValue($tab)
   const activeDeal = useValue($activeDeal)
   const [text, setText] = useState('')
@@ -329,11 +331,16 @@ function Dock({ state }) {
         h('div', { className: 'stoa-youline' }, h('span', { className: 'stoa-you' }, turn.you, turn.file ? h('small', null, turn.file) : null, turn.lane === 'maps' ? h('small', null, 'Map research') : null)),
         turn.reply ? h(Words, { text: turn.reply }) : null,
         turn.note ? h('div', { className: 'stoa-sub stoa-working', style: { marginTop: 8 } }, turn.note) : null,
-        turn.error ? h('div', { style: { marginTop: 8, color: 'var(--ui-red-text, var(--ui-red))' } }, turn.error) : null,
+        turn.error ? h('div', { style: { marginTop: 8, color: 'var(--ui-red-text, var(--ui-red))' } },
+          h('div', null, turn.error),
+          (turn.code === 'no_model' || /no model is connected|has no key any more/i.test(String(turn.error || '')))
+            ? h('div', { className: 'stoa-btns', style: { marginTop: 8 } },
+              h(Btn, { kind: 'primary', onClick: () => host.navigate('/settings?tab=models') }, 'Open Settings'))
+            : null) : null,
         turn.hint ? h('div', { className: 'stoa-turnhint', role: 'note' }, turn.hint) : null,
         turn.instant ? h('div', { className: 'stoa-turninstant' }, h('span', null, turn.instant),
-          h('button', { type: 'button', className: 'stoa-linkbtn', disabled: talk.busy, title: 'Send the same question to Hermes, which reads the desk with its tools and answers in its own words',
-            onClick: () => say(turn.you, null, 'desk', false, true) }, 'Ask Hermes instead')) : null)))
+          hasModel ? h('button', { type: 'button', className: 'stoa-linkbtn', disabled: talk.busy, title: 'Send the same question to Hermes, which reads the desk with its tools and answers in its own words',
+            onClick: () => say(turn.you, null, 'desk', false, true) }, 'Ask Hermes instead') : null) : null)))
       : talk.turns.length ? h('div', { className: 'stoa-hints' },
         h('button', { type: 'button', className: 'stoa-hint', onClick: () => setTalk({ open: true }) }, 'Show the conversation'))
         : !text && !files.length ? h('div', { className: 'stoa-hints', 'data-suggest': '1' }, hints.map(pair =>
