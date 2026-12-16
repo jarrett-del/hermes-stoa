@@ -18,10 +18,12 @@ const $setupFlow = atom(null) // open: { mode: 'first' | 'add' | 'edit', step: '
 
 function ShapeCard({ shape, picked, current, onPick }) {
   return h('button', { type: 'button', className: 'stoa-shape', 'data-on': picked ? '1' : '0', onClick: () => onPick(shape) },
-    h('div', { className: 'stoa-shapehead' }, h('span', { className: 'stoa-shapetitle' }, shape.title), current ? h(Chip, { tone: 'good' }, 'now') : null),
+    h('div', { className: 'stoa-shapehead' },
+      h('span', { className: 'stoa-shapetitle' }, shape.title),
+      current ? h(Chip, { tone: 'good' }, 'now') : h('span', { className: 'stoa-shapearrow', 'aria-hidden': true }, '→')),
     h('div', { className: 'stoa-sub', style: { marginTop: 3 } }, shape.motion),
     h('ul', { className: 'stoa-uses' }, shape.uses.map(use => h('li', { key: use }, use))),
-    h('div', { className: 'stoa-chain', style: { marginBottom: 0 } }, shape.stages.map(stage => stage.label).concat([shape.won]).join('  →  ')))
+    h('div', { className: 'stoa-chain' }, shape.stages.map(stage => stage.label).concat([shape.won]).join('  →  ')))
 }
 
 /** The stages, in order, as a list to rename, reorder, add to and take from. */
@@ -180,11 +182,9 @@ function Welcome({ skip, ink }) {
     SDK.WelcomeExtra ? h(SDK.WelcomeExtra) : null,
     h('div', { className: 'stoa-shapes', style: { marginTop: 14 } }, data.shapes.map(item => h(ShapeCard, { key: item.id, shape: item,
       onPick: chosen => $setupFlow.set({ mode: 'first', step: 'stages', shape: chosen.id }) }))),
-    h('div', { className: 'stoa-sub', style: { marginTop: 10 } }, 'Two kinds of work? Set up one now; add the other as a second pipeline under Setup.'),
-    h('div', { className: 'stoa-box', style: { marginTop: 16 } },
-      h('div', { className: 'stoa-name' }, 'Or look around first'),
-      h('div', { className: 'stoa-sub' }, 'A full pipeline of made-up people and companies, kept in a file of its own. Your desk stays empty, and one press brings you back.'),
-      h('div', { className: 'stoa-btns' }, (setup ? setup.examples : []).map(example =>
+    h('footer', { className: 'stoa-welcome-foot' },
+      h('span', { className: 'stoa-name' }, 'Or look around first'),
+      h('div', { className: 'stoa-welcome-acts' }, (setup ? setup.examples : []).map(example =>
         h(Btn, { key: example.id, disabled: busy, onClick: () => { setBusy(true); tour('start', example.id).then(() => setBusy(false)) } }, sampleName(example))),
         h(Btn, { kind: 'quiet', disabled: busy, onClick: skip }, 'Skip: I will set it up later'))))
 }

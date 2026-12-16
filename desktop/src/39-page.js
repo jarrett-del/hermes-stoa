@@ -446,6 +446,12 @@ function Page() {
   const qSigned = String(typing ?? ((qData && qData.sign && qData.sign.text) || '')).trim()
   const qWelcome = Boolean(qData && qData.fresh) && !welcomed
   const qWaiting = (qDay.counts && qDay.counts.approvals) || 0
+  const qWelcomeShowing = Boolean(qWelcome && !qWaiting && (tab === 'today' || tab === 'pipeline'))
+  useEffect(() => {
+    if (typeof SDK.onWelcome !== 'function') return undefined
+    SDK.onWelcome(qWelcomeShowing)
+    return () => SDK.onWelcome(false)
+  }, [qWelcomeShowing])
   const qView = qPb && (savedView === 'companies' || savedView === 'clients') && qPb.group_is_company ? 'groups' : savedView
   const cashOverdueCount = (qData && qData.cash && qData.cash.strip && qData.cash.strip.overdue && qData.cash.strip.overdue.count) || 0
   const cashToBillCount = (qData && qData.cash && qData.cash.strip && qData.cash.strip.to_bill && qData.cash.strip.to_bill.count) || 0
@@ -995,10 +1001,10 @@ function Page() {
                 ? h(ClientPage, { key: 'icl:' + activeInspect.id, name: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openGroup: inspectGroup, drawer: true })
                 : h(PersonInspector, { key: 'ip:' + activeInspect.id, personKey: activeInspect.id, state, dbData, openRecord, openAccount: inspectAccountByName, startCall }))) : null,
     h(CreateModal, { key: 'cmodal', state, openRecord, openGroup }),
-    h(Dock, { key: 'dock', state }),
+    !(welcome && !waiting) ? h(Dock, { key: 'dock', state }) : null,
     h(SetupFlow, { key: 'flow' })
   ]
-  const standaloneRail = !HOST_NAV ? h('aside', { key: 'rail', className: 'stoa-rail', 'data-open': railOpen ? '1' : '0', 'aria-label': 'Workspace navigation' },
+  const standaloneRail = !HOST_NAV && !qWelcomeShowing ? h('aside', { key: 'rail', className: 'stoa-rail', 'data-open': railOpen ? '1' : '0', 'aria-label': 'Workspace navigation' },
     h('div', { className: 'stoa-rail-head', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
       h('div', { style: { minWidth: 0 } },
         h('b', null, deskTitle),
@@ -1039,7 +1045,7 @@ function Page() {
     window.__stoaOpenSetup ? null : h('div', { className: 'stoa-rail-foot' },
       h('button', { type: 'button', className: 'stoa-rail-item', 'data-on': tab === 'setup' ? '1' : '0', onClick: () => setTab('setup') },
         h(RailGlyph, { name: 'sliders', size: 14 }), h('span', null, 'Setup')))) : null
-  return h('div', { className: 'stoa stoa-page', 'data-drop': dropping ? '1' : '0', 'data-shell': HOST_NAV ? '0' : '1',
+  return h('div', { className: 'stoa stoa-page', 'data-drop': dropping ? '1' : '0', 'data-shell': HOST_NAV ? '0' : '1', 'data-welcome': qWelcomeShowing ? '1' : '0',
     onDragOver: event => { if (carrying(event)) { event.preventDefault(); if (!dropping) setDropping(true) } },
     onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropping(false) },
     onDrop: async event => { if (!carrying(event)) return; event.preventDefault(); setDropping(false); for (const one of [...event.dataTransfer.files]) await takeFile(one) } },
