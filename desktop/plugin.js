@@ -31,9 +31,9 @@ const STANDALONE = Boolean(SDK.STANDALONE)
 // A host may add to the page. Each of these is looked up where it is used and used only if it is there, so under
 // Hermes, which has none of them, the page is as it always was. The Stoa Mac app has them all (its web/sdk.js):
 //   SDK.RecordRemove, SDK.RecordExtra, SDK.WelcomeExtra, SDK.EffortPick     parts it draws in the page's own places
-//   SDK.onLooking, SDK.onNavState, SDK.onTab, SDK.onJump, SDK.onTour,       what the page tells it, and what it asks
-//   SDK.onPreview, SDK.onDeskVisible, SDK.isDeskVisible, SDK.openSearch,    of the page
-//   SDK.mapIntent
+//   SDK.onLooking, SDK.onNavState, SDK.onTab, SDK.onJump, SDK.onCreate,     what the page tells it, and what it asks
+//   SDK.onTour, SDK.onPreview, SDK.onDeskVisible, SDK.isDeskVisible,        of the page
+//   SDK.openSearch, SDK.mapIntent
 //   window.__stoaOpenSetup, window.__stoaCsvMap, window.__stoaOpenAsset     things it does in the page's place
 //   window.__stoaSetup                                                      the Setup tab's own part, set here for it
 
@@ -14246,6 +14246,8 @@ function Page() {
   }
   const switchPageTab = useRef(null)
   useEffect(() => (typeof SDK.onTab === 'function' ? SDK.onTab(target => (switchPageTab.current ? switchPageTab.current(target) : false)) : undefined), [])
+  const createRef = useRef(null)
+  useEffect(() => (typeof SDK.onCreate === 'function' ? SDK.onCreate(kind => (createRef.current ? createRef.current(kind) : false)) : undefined), [])
   const PRIMARY_TABS = ['today', 'pipeline', 'market'].concat(cashShown ? ['cash', 'reports'] : ['reports'])
   const VALID_TABS = ['today', 'pipeline', 'market', 'cash', 'reports', 'database', 'activity', 'setup']
   switchPageTab.current = target => {
@@ -14272,9 +14274,11 @@ function Page() {
     $tab.set('pipeline')
   }
   const openCreateModal = kind => {
-    if (kind === 'map') { setTab('market', 'maps'); return }
+    if (kind === 'map') { setTab('market', 'maps'); return true }
     $createModal.set({ kind: kind || 'deal', at: Date.now() })
+    return true
   }
+  createRef.current = openCreateModal
   const toggleTriage = () => {
     if (tab === 'today' && todaySub === 'briefing' && !stack.length && $triage.get()) {
       $triage.set(false)
