@@ -402,6 +402,13 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
   const [patches, setPatches] = useState({})            // what was just saved, shown until the desk answers with it
   const [picked, setPicked] = useState(() => new Set()) // the rows ticked
   const lastPick = useRef(null)
+  const [tourBusy, setTourBusy] = useState(false)
+  const csvPicker = useRef(null)
+  const startSample = () => {
+    if (tourBusy) return
+    setTourBusy(true)
+    tour('start', '').finally(() => setTourBusy(false))
+  }
   // Where you were (accounts, deals or people; the view, its filters and columns) is there when you come back.
   useEffect(() => {
     const kept = storage ? storage.get('database', null) : null
@@ -604,7 +611,13 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
         change: next => set({ filters: look.filters.map((item, at) => (at === index ? next : item)) }), remove: () => set({ filters: look.filters.filter((item, at) => at !== index) }) })),
       h(Btn, { kind: 'quiet', onClick: () => set({ filters: [] }) }, 'Clear filters')) : null,
     rows.length === 0
-      ? h('div', { className: 'stoa-box stoa-sub' }, thing === 'people' ? 'Nobody is on the desk yet. People appear here as they are added to a ' + pb.terms.deal + '.' : 'Nothing here yet. It fills in as ' + pb.terms.deals + ' are added.')
+      ? h('div', { className: 'stoa-box stoa-sub' },
+        h('div', null, thing === 'people' ? 'Nobody is on the desk yet. People appear here as they are added to a ' + pb.terms.deal + '.' : 'Nothing here yet. It fills in as ' + pb.terms.deals + ' are added.'),
+        !state.deals.length ? h('div', { className: 'stoa-btns', style: { marginTop: 10 } },
+          h('input', { ref: csvPicker, type: 'file', hidden: true, accept: '.csv,.tsv,text/csv', onChange: event => { const file = event.target.files && event.target.files[0]; event.target.value = ''; if (file) takeFile(file) } }),
+          h(Btn, { kind: 'primary', onClick: () => $createModal.set({ kind: 'deal', at: Date.now() }) }, 'Add first ' + pb.terms.deal),
+          h(Btn, { onClick: () => csvPicker.current && csvPicker.current.click() }, 'Import CSV'),
+          !state.tour ? h(Btn, { disabled: tourBusy, onClick: startSample }, tourBusy ? 'Loading…' : 'Try sample data') : null) : null)
       : shown.length === 0
         ? h('div', { className: 'stoa-box stoa-sub' }, 'No ' + noun[1] + ' match what you are looking for.  ',
           h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => set({ filters: [], search: '' }) }, 'Show them all'))

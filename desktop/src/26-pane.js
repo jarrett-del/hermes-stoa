@@ -43,9 +43,28 @@ function Pane() {
   const filter = useValue($filter)
   const beside = useValue($onPage)
   const [openId, setOpenId] = useState('')
+  const [tourBusy, setTourBusy] = useState(false)
+  const csvPicker = useRef(null)
   if (!query.data) return h(Unavailable, { error: query.error, loading: query.isLoading })
   if (beside) return h(Beside, { state: query.data })
   const state = query.data, pb = state.playbook, totals = state.totals
+  const isEmpty = !state.deals.length
+  const addDeal = () => {
+    host.navigate('/stoa')
+    $createModal.set({ kind: 'deal', at: Date.now() })
+  }
+  const startSample = () => {
+    if (tourBusy) return
+    setTourBusy(true)
+    tour('start', '').finally(() => setTourBusy(false))
+  }
+  const onPickCsv = event => {
+    const file = event.target.files && event.target.files[0]
+    event.target.value = ''
+    if (!file) return
+    host.navigate('/stoa')
+    takeFile(file)
+  }
   const everyone = state.deals.filter(deal => deal.status === 'open')
   const open = everyone.filter(deal => matches(deal, filter))
   // due: open records, and wins still in delivery, whose next step counts until the work is through
@@ -57,6 +76,7 @@ function Pane() {
     openId === key ? h('div', { key: key + ':detail', className: 'stoa-detail' }, h(Record, { id: deal.id, state })) : null]
   const calls = (state.markets[0] ? state.markets[0].first_calls : []).filter(call => call.status === 'new').slice(0, 3)
   return h('div', { className: 'stoa stoa-pane' }, h(Style),
+    h('input', { ref: csvPicker, type: 'file', hidden: true, accept: '.csv,.tsv,text/csv', onChange: onPickCsv }),
     h('div', { className: 'stoa-scroll' },
       h('div', { style: { padding: '0 8px' } },
         state.tour ? h('div', { className: 'stoa-tourline' }, 'Sample data · nothing here is real') : null,
@@ -70,8 +90,12 @@ function Pane() {
       (state.intakes || []).length ? h('div', { className: 'stoa-sec' },
         h('div', { className: 'stoa-sechead' }, h('span', { className: 'stoa-eyebrow' }, 'Waiting for your approval'), h('span', { className: 'stoa-num' }, state.intakes.length)),
         state.intakes.map(item => h('div', { key: item.id, style: { marginBottom: 8 } }, h(Review, { id: item.id })))) : null,
-      !state.deals.length ? h('p', { className: 'stoa-sub', style: { padding: '8px' } },
-        'Nothing on the desk yet. Tell Hermes about a ' + pb.terms.deal + ', send it a list, or ask it to map a market.') : null,
+      isEmpty ? h('div', { style: { padding: '8px' } },
+        h('p', { className: 'stoa-sub', style: { margin: 0 } },
+          'Nothing on the desk yet. Tell Hermes about a ' + pb.terms.deal + ', send it a list, or ask it to map a market.'),
+        h('div', { className: 'stoa-btns', style: { marginTop: 10 } },
+          h(Btn, { onClick: addDeal }, '+ Add a ' + pb.terms.deal),
+          !state.tour ? h(Btn, { disabled: tourBusy, onClick: startSample }, tourBusy ? 'Loading…' : 'Try sample data') : null)) : null,
       due.length || quiet.length ? h('div', { className: 'stoa-sec' },
         h('div', { className: 'stoa-sechead' }, h('span', { className: 'stoa-eyebrow' }, 'Needs you'), h('span', { className: 'stoa-num' }, due.length + quiet.length)),
         due.map(deal => listed(deal, 'due:' + deal.id, deal.next_step || deal.stage_label, dueLabel(deal), dueTone(deal))),
@@ -94,5 +118,7 @@ function Pane() {
           h(Btn, { onClick: () => track(call) }, 'Add')))) : null),
     h('div', { className: 'stoa-foot' },
       h(Btn, { onClick: () => host.navigate('/stoa') }, 'Open the desk'),
-      h(Btn, { kind: 'quiet', onClick: () => toChat("What's on my plate today on the Stoa desk?") }, "What's on my plate?")))
+      isEmpty
+        ? h(Btn, { kind: 'quiet', onClick: () => csvPicker.current && csvPicker.current.click() }, 'Import CSV')
+        : h(Btn, { kind: 'quiet', onClick: () => toChat("What's on my plate today on the Stoa desk?") }, "What's on my plate?")))
 }
