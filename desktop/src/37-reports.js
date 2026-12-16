@@ -499,6 +499,8 @@ function Reports({ state, openRecord }) {
   const query = useQuery({ queryKey: ['stoa', 'reports', state.pipeline || '', rep.period, rep.compare], queryFn: () => rest('/reports' + repQuery(rep)), refetchInterval: 20000, staleTime: 1500 })
   const [busy, setBusy] = useState(false)
   const [ask, setAsk] = useState('')
+  const [tourBusy, setTourBusy] = useState(false)
+  const csvPicker = useRef(null)
   const data = query.data
   // A draft that was not there a moment ago (Hermes has just made it) is the one to show.
   const draftIds = data ? data.reports.filter(item => item.draft).map(item => item.id).join('|') : null
@@ -541,7 +543,14 @@ function Reports({ state, openRecord }) {
     if (sent) { setAsk(''); host.notify({ kind: 'info', message: 'Hermes is on it. The report shows up here as a draft for you to keep or discard.' }) }
   }
   const hints = ['Value of open ' + pb.terms.deals + ' by owner', 'Lost ' + pb.terms.deals + ' by stage', 'New ' + pb.terms.deals + ' each month, and how they ended']
+  const isEmpty = !state.deals.length && !state.tour
+  const startSample = () => {
+    if (tourBusy) return
+    setTourBusy(true)
+    tour('start', '').finally(() => setTourBusy(false))
+  }
   return h('div', { className: 'stoa-rep' },
+    h('input', { ref: csvPicker, type: 'file', hidden: true, accept: '.csv,.tsv,text/csv', onChange: event => { const file = event.target.files && event.target.files[0]; event.target.value = ''; if (file) takeFile(file) } }),
     h('div', { className: 'stoa-repbar' },
       h('div', null,
         h('select', { className: 'stoa-select', 'aria-label': 'Period', value: rep.period, onChange: event => setRep({ period: event.target.value }) },
@@ -551,6 +560,13 @@ function Reports({ state, openRecord }) {
       h('div', null,
         h(Btn, { onClick: savePage, title: 'The dashboard as one web page: figures only, no ' + pb.terms.deal + ' is named' }, 'Download'),
         h(Btn, { onClick: () => setRep({ making: !rep.making }) }, '+  New report'))),
+    isEmpty ? h('div', { className: 'stoa-box', style: { marginBottom: 14 } },
+      h('div', { className: 'stoa-name' }, 'No ' + pb.terms.deals + ' to report on yet'),
+      h('p', { className: 'stoa-sub', style: { margin: '4px 0 0' } }, 'Reports calculate automatically from your desk with no model calls. Add your first ' + pb.terms.deal + ', import a CSV, or explore sample data.'),
+      h('div', { className: 'stoa-btns', style: { marginTop: 10 } },
+        h(Btn, { kind: 'primary', onClick: () => $createModal.set({ kind: 'deal', at: Date.now() }) }, 'Add first ' + pb.terms.deal),
+        h(Btn, { onClick: () => csvPicker.current && csvPicker.current.click() }, 'Import CSV'),
+        h(Btn, { disabled: tourBusy, onClick: startSample }, tourBusy ? 'Loading…' : 'Try sample data'))) : null,
     drafts.length ? h('div', { className: 'stoa-repdraft', role: 'status' },
       h('span', null, h('b', null, drafts.length === 1 ? 'Hermes made a report: ' + drafts[0].title + '.' : 'Hermes made ' + drafts.length + ' reports.'), ' A draft until you keep it.'),
       h('div', null, drafts.slice(0, 3).map(item => h(Btn, { key: item.id, kind: 'go', onClick: () => open(item.id) }, drafts.length === 1 ? 'Look at it' : item.title)))) : null,
