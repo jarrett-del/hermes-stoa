@@ -3395,7 +3395,7 @@ const CSS = `
 .stoa-reply-app { font-size: 13px; line-height: 1.58; }
 .stoa-reply-app table { display: block; max-width: 100%; overflow-x: auto; }
 /* Floating frosted Spotlight Talk Capsule at the foot of the page */
-.stoa-dockzone { position: sticky; bottom: 0; z-index: calc(var(--stoa-z-sticky) + 2); margin: 10px -28px 0; padding: 30px 28px 12px; background: linear-gradient(to top, var(--stoa-page) 52%, color-mix(in srgb, var(--stoa-page) 70%, transparent) 76%, transparent); pointer-events: none; transition: padding-right .2s var(--stoa-ease); }
+.stoa-dockzone { position: sticky; bottom: 0; z-index: calc(var(--stoa-z-sticky) + 2); margin: 10px -28px 0; padding: 12px 28px 12px; background: linear-gradient(to top, var(--stoa-page) 58%, color-mix(in srgb, var(--stoa-page) 74%, transparent) 80%, transparent); pointer-events: none; transition: padding-right .2s var(--stoa-ease); }
 @media (min-width: 980px) { .stoa-page:has(.stoa-insp) .stoa-dockzone { padding-right: 520px; } }
 .stoa-dock { width: min(660px, 100%); margin: 0 auto; pointer-events: auto; }
 .stoa-glass { border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r-xl); background: var(--sd-glass-strong, color-mix(in srgb, var(--ui-bg-elevated, var(--background, #14161b)) 90%, transparent)); -webkit-backdrop-filter: saturate(190%) blur(26px); backdrop-filter: saturate(190%) blur(26px); box-shadow: var(--sd-shadow-float, 0 14px 40px -10px rgba(0, 0, 0, .28), 0 2px 8px rgba(0, 0, 0, .08)); }
@@ -3406,6 +3406,7 @@ const CSS = `
 .stoa-askwords { flex: 1 1 100%; overflow-wrap: anywhere; }
 .stoa-composerfoot { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 5px 4px 1px; border-top: 1px solid var(--ui-stroke-tertiary); max-height: 44px; opacity: 1; transition: max-height .2s var(--stoa-ease), opacity .16s ease, margin .2s var(--stoa-ease), padding .2s var(--stoa-ease), border-color .16s ease; }
 .stoa-composer[data-expanded="0"] .stoa-composerfoot { max-height: 0; opacity: 0; margin-top: 0; padding-top: 0; padding-bottom: 0; border-top-color: transparent; overflow: hidden; pointer-events: none; }
+.stoa-dock:hover .stoa-composer[data-expanded="0"] .stoa-composerfoot, .stoa-dock:focus-within .stoa-composer[data-expanded="0"] .stoa-composerfoot { max-height: 44px; opacity: 1; margin-top: 4px; padding: 5px 4px 1px; border-top-color: var(--ui-stroke-tertiary); overflow: visible; pointer-events: auto; }
 .stoa-footbtn { max-width: 100%; height: 24px; padding: 0 8px; border: 0; border-radius: var(--stoa-r-xs); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .stoa-footbtn:hover, .stoa-footbtn[aria-expanded="true"] { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
 .stoa-footbtn:focus-visible { outline: 2px solid var(--stoa-accent); outline-offset: -2px; }
@@ -3610,7 +3611,7 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-folds:empty { display: none; }
 .stoa-fold { border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-foldhead { display: flex; align-items: center; gap: 10px; }
-.stoa-foldmain { flex: 1; min-width: 0; display: grid; grid-template-columns: 14px auto auto minmax(0, 1fr); gap: 0 9px; align-items: center; padding: 13px 8px 13px 4px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .14s ease; }
+.stoa-foldmain { flex: 1; min-width: 0; display: grid; grid-template-columns: 14px minmax(0, auto) auto minmax(0, 1fr); gap: 0 9px; align-items: center; padding: 13px 8px 13px 4px; border: 0; border-radius: var(--stoa-r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .14s ease; }
 .stoa-foldmain:hover { background: var(--ui-row-hover-background); }
 .stoa-foldmark { display: inline-grid; place-items: center; width: 14px; height: 14px; color: var(--ui-text-tertiary); transition: transform .18s var(--stoa-ease), color .14s ease; }
 .stoa-fold[data-open="1"] .stoa-foldmark { transform: rotate(90deg); }
@@ -3620,13 +3621,13 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-foldcount[data-tone="bad"]::before { background: var(--ui-red, #FF3B30); }
 .stoa-foldcount[data-tone="warn"]::before { background: var(--ui-orange, #FF9500); }
 .stoa-foldcount[data-tone="good"]::before { background: var(--stoa-accent); }
-.stoa-foldtitle { font-size: 14px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; color: var(--ui-text-primary); }
+.stoa-foldtitle { min-width: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; line-height: 1.3; overflow-wrap: anywhere; color: var(--ui-text-primary); }
 .stoa-foldsum { padding-left: 4px; font-size: 13px; color: var(--ui-text-tertiary); }
 .stoa-foldaside { flex: none; padding-right: 6px; }
 .stoa-foldbody { padding: 0 0 14px 22px; animation: stoa-lift .16s var(--stoa-ease) both; }
 .stoa-foldbody > .stoa-trow:first-child, .stoa-foldbody > .stoa-irow:first-child, .stoa-foldbody > .stoa-dayrow:first-child { border-top: 0; }
 .stoa-foldbody > .stoa-proplist:last-child { margin-bottom: 0; }
-@container (max-width: 760px) { .stoa-foldmain { grid-template-columns: 14px auto auto minmax(0, 1fr); } .stoa-foldsum { display: none; } .stoa-foldbody { padding-left: 4px; } }
+@container (max-width: 760px) { .stoa-foldmain { grid-template-columns: 14px minmax(0, 1fr) auto; } .stoa-foldsum { display: none; } .stoa-foldbody { padding-left: 4px; } }
 /* Calm Today: one sentence, three quiet numbers, intent groups, quiet rows */
 .stoa-vhead-title[data-calm="1"] { font-weight: 600; letter-spacing: -.024em; }
 .stoa-focus-launch { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 30px; padding: 0 9px 0 13px; border: 0; border-radius: var(--stoa-r); background: var(--stoa-accent); color: var(--stoa-on-accent, #fff); font: 600 12px/1 var(--stoa-sans); white-space: nowrap; cursor: pointer; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); transition: filter .15s ease, transform .1s ease; }
@@ -7241,7 +7242,14 @@ function Dock({ state }) {
                 ['Morning brief', 'Morning brief']
               ]
   const expanded = Boolean(dockFocus || text.trim() || files.length || talk.busy || talk.open || listening)
-  return h('div', { className: 'stoa-dockzone' }, h('div', { className: 'stoa-dock', ref: dockRef, 'data-active': expanded ? '1' : '0', onFocusCapture: () => setDockFocus(true) },
+  const onBlurDock = event => {
+    const next = event.relatedTarget
+    if (!next) return
+    if (dockRef.current && dockRef.current.contains(next)) return
+    if (next.closest && next.closest('[role="menu"], [data-radix-popper-content-wrapper], .stoa-menulist')) return
+    setDockFocus(false)
+  }
+  return h('div', { className: 'stoa-dockzone' }, h('div', { className: 'stoa-dock', ref: dockRef, 'data-active': expanded ? '1' : '0', onFocusCapture: () => setDockFocus(true), onBlurCapture: onBlurDock },
     h(UndoBar),
     talk.turns.length && talk.open ? h('div', { className: 'stoa-glass stoa-sheet', ref: sheet },
       h('div', { className: 'stoa-sheethead' },

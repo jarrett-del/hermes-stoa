@@ -317,7 +317,14 @@ function Dock({ state }) {
                 ['Morning brief', 'Morning brief']
               ]
   const expanded = Boolean(dockFocus || text.trim() || files.length || talk.busy || talk.open || listening)
-  return h('div', { className: 'stoa-dockzone' }, h('div', { className: 'stoa-dock', ref: dockRef, 'data-active': expanded ? '1' : '0', onFocusCapture: () => setDockFocus(true) },
+  const onBlurDock = event => {
+    const next = event.relatedTarget
+    if (!next) return
+    if (dockRef.current && dockRef.current.contains(next)) return
+    if (next.closest && next.closest('[role="menu"], [data-radix-popper-content-wrapper], .stoa-menulist')) return
+    setDockFocus(false)
+  }
+  return h('div', { className: 'stoa-dockzone' }, h('div', { className: 'stoa-dock', ref: dockRef, 'data-active': expanded ? '1' : '0', onFocusCapture: () => setDockFocus(true), onBlurCapture: onBlurDock },
     h(UndoBar),
     talk.turns.length && talk.open ? h('div', { className: 'stoa-glass stoa-sheet', ref: sheet },
       h('div', { className: 'stoa-sheethead' },
