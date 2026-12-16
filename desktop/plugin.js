@@ -8052,7 +8052,7 @@ async function tour(action, example) {
 }
 
 // -- setting a pipeline up: pick its shape, then its stages. One window, always in view ------------------
-const $setupFlow = atom(null) // open: { mode: 'first' | 'add' | 'edit', step: 'shape' | 'stages', shape }
+const $setupFlow = atom(null) // open: { mode: 'first' | 'add' | 'edit', step: 'shape' | 'stages' | 'done', shape }
 
 function ShapeCard({ shape, picked, current, onPick }) {
   return h('button', { type: 'button', className: 'stoa-shape', 'data-on': picked ? '1' : '0', onClick: () => onPick(shape) },
@@ -8095,8 +8095,10 @@ function SetupFlow() {
   const [won, setWon] = useState('')
   const [lost, setLost] = useState('')
   const [describe, setDescribe] = useState('')
+  const [created, setCreated] = useState(null)
   const [busy, setBusy] = useState(false)
   const panel = useRef(null)
+  const csvPicker = useRef(null)
   const data = query.data
   const close = () => { if (!busy) $setupFlow.set(null) }
   const begin = (chosen, current) => {
@@ -8113,6 +8115,7 @@ function SetupFlow() {
     if (!flow || !data) return
     setName(flow.mode === 'first' ? '' : flow.mode === 'add' ? '' : data.current.pipeline)
     setDescribe('')
+    setCreated(null)
     const wanted = data.shapes.find(item => item.id === (flow.shape || (flow.mode === 'edit' && flow.step === 'stages' ? data.current.shape : '')))
     if (flow.step === 'stages' && wanted) begin(wanted, flow.mode === 'edit' ? data.current : null)
     else { setShape(null); setStep('shape') }
@@ -8147,9 +8150,14 @@ function SetupFlow() {
       if (result.ask) toChat(result.ask)
       if (result.added) { $pipe.set(result.added.id); if (storage) storage.set('pipe', result.added.id) }
       refresh()
-      $setupFlow.set(null)
-      host.notify({ kind: 'success', message: verb === 'add' ? (name.trim() + ' is open: ' + shape.title.toLowerCase() + ', ' + named.length + ' stages.')
-        : verb === 'first' ? 'Your pipeline is set up. Add your first ' + words + ', or drop a list on the page.' : 'Saved: ' + named.join(' → ') + '.' })
+      if (verb === 'first' && !ask) {
+        setCreated({ name: name.trim() || shape.title, stages: named, record: words })
+        setStep('done')
+      } else {
+        $setupFlow.set(null)
+        host.notify({ kind: 'success', message: verb === 'add' ? (name.trim() + ' is open: ' + shape.title.toLowerCase() + ', ' + named.length + ' stages.')
+          : verb === 'first' ? 'Your pipeline is set up. Add your first ' + words + ', or drop a list on the page.' : 'Saved: ' + named.join(' → ') + '.' })
+      }
       if (ask) say('Set up the stages of my ' + (name.trim() || (data && data.current.pipeline) || 'Stoa') + ' pipeline (' + shape.title.toLowerCase()
         + ') to fit how I work, at most ' + most + ' before it is won or lost. Ask me anything you need, then set them with gtm_playbook action stages. About my business: ' + ask)
     } catch (error) {
@@ -8157,14 +8165,35 @@ function SetupFlow() {
     }
     setBusy(false)
   }
+  const onPickCsv = async event => {
+    const file = event.target.files && event.target.files[0]
+    event.target.value = ''
+    if (!file) return
+    $setupFlow.set(null)
+    await takeFile(file)
+  }
+  const openGoogle = () => {
+    $setupFlow.set(null)
+    if (typeof window.__stoaOpenGoogle === 'function') window.__stoaOpenGoogle()
+    else if (typeof window.__stoaOpenSetup === 'function') window.__stoaOpenSetup()
+    else $tab.set('setup')
+  }
+  const totalSteps = verb === 'first' ? 3 : 2
+  const eyebrow = step === 'shape'
+    ? ('Step 1 of ' + totalSteps)
+    : step === 'done'
+      ? ('Step 3 of 3 · Ready')
+      : (flow.step === 'stages' && flow.mode === 'edit' ? shape && shape.title : 'Step 2 of ' + totalSteps + ' · ' + (shape ? shape.title : ''))
   const title = step === 'shape'
     ? (verb === 'add' ? 'A new pipeline: what kind of work is it for?' : verb === 'edit' ? 'Change what this pipeline is for' : 'What kind of work is your pipeline for?')
-    : (verb === 'edit' ? 'The stages of ' + ((data && data.current.pipeline) || 'this pipeline') : 'Name it, and set its stages')
+    : step === 'done'
+      ? 'Your pipeline is ready'
+      : (verb === 'edit' ? 'The stages of ' + ((data && data.current.pipeline) || 'this pipeline') : 'Name it, and set its stages')
   return h('div', { className: 'stoa stoa-modal', role: 'dialog', 'aria-modal': true, 'aria-label': title, onMouseDown: event => { if (event.target === event.currentTarget) close() } },
     h('div', { className: 'stoa-modalpanel', ref: panel },
       h('div', { className: 'stoa-modalhead' },
         h('div', null,
-          h('div', { className: 'stoa-eyebrow' }, step === 'shape' ? 'Step 1 of 2' : (flow.step === 'stages' && flow.mode === 'edit' ? shape && shape.title : 'Step 2 of 2 · ' + (shape ? shape.title : ''))),
+          h('div', { className: 'stoa-eyebrow' }, eyebrow),
           h('div', { className: 'stoa-modaltitle' }, title)),
         h('button', { type: 'button', className: 'stoa-icon', 'aria-label': 'Close', onClick: close }, h(Icon, { name: 'x' }))),
       !data ? h('p', { className: 'stoa-sub' }, query.error ? 'Stoa is not answering (' + why(query.error) + ').' : 'Loading…')
@@ -8173,6 +8202,19 @@ function SetupFlow() {
           verb === 'edit' && data.current.open ? h('p', { className: 'stoa-warn' }, 'This pipeline has ' + plural(data.current.open, 'open record', 'open records') + '. A different shape only works if they are moved or closed first; for another kind of work, add a new pipeline instead.') : null,
           h('div', { className: 'stoa-shapes' }, data.shapes.map(item => h(ShapeCard, { key: item.id, shape: item, picked: shape && shape.id === item.id,
             current: verb === 'edit' && data.current.shape === item.id, onPick: chosen => begin(chosen, verb === 'edit' ? data.current : null) }))))
+          : step === 'done' ? h('div', { style: { paddingBottom: 8 } },
+            h('p', { className: 'stoa-sub', style: { margin: '0 0 14px' } },
+              (created ? created.name : 'Your pipeline') + ' is set up with ' + (created ? created.stages.join(' → ') : 'your stages') + '. Bring in existing contacts or connect Google Workspace before heading to the desk.'),
+            h('input', { ref: csvPicker, type: 'file', hidden: true, accept: '.csv,.tsv,text/csv', onChange: onPickCsv }),
+            h('div', { className: 'stoa-shapes', style: { gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' } },
+              h('div', { className: 'stoa-box', style: { margin: 0 } },
+                h('div', { className: 'stoa-name' }, 'Import a spreadsheet'),
+                h('p', { className: 'stoa-sub', style: { margin: '4px 0 12px' } }, 'Upload a CSV or TSV from HubSpot, Pipedrive, Folk, Salesforce, or LinkedIn. Stoa maps columns and previews every change before applying.'),
+                h(Btn, { onClick: () => csvPicker.current && csvPicker.current.click() }, 'Import CSV')),
+              h('div', { className: 'stoa-box', style: { margin: 0 } },
+                h('div', { className: 'stoa-name' }, 'Connect Google Workspace'),
+                h('p', { className: 'stoa-sub', style: { margin: '4px 0 12px' } }, 'See recent Gmail threads on records, today’s Calendar calls, and Drive docs — strictly read and draft only.'),
+                h(Btn, { onClick: openGoogle }, 'Connect Google'))))
           : h('div', null,
             verb !== 'edit' ? h('div', { className: 'stoa-form', 'data-one': '1', style: { marginTop: 0, maxWidth: 420 } },
               h(Field, { label: verb === 'add' ? 'Name of the new pipeline' : 'Name your pipeline (you can change it later)', autoFocus: true, value: name,
@@ -8197,7 +8239,10 @@ function SetupFlow() {
         flow.step === 'stages' && flow.mode === 'edit' ? h('span') : h(Btn, { kind: 'quiet', disabled: busy, onClick: () => setStep('shape') }, '‹  Back'),
         h('span', { className: 'stoa-grow' }),
         h(Btn, { kind: 'quiet', disabled: busy, onClick: close }, 'Cancel'),
-        h(Btn, { kind: 'primary', disabled: !ready || busy, onClick: () => submit('') }, verb === 'add' ? 'Open the pipeline' : verb === 'first' ? 'Set it up' : 'Save stages')) : null))
+        h(Btn, { kind: 'primary', disabled: !ready || busy, onClick: () => submit('') }, verb === 'add' ? 'Open the pipeline' : verb === 'first' ? 'Set it up' : 'Save stages')) : null,
+      data && step === 'done' ? h('div', { className: 'stoa-modalfoot' },
+        h('span', { className: 'stoa-grow' }),
+        h(Btn, { kind: 'primary', onClick: close }, 'Go to desk')) : null))
 }
 
 function Welcome({ skip, ink }) {
@@ -8215,7 +8260,7 @@ function Welcome({ skip, ink }) {
         STANDALONE
           ? 'You say what happened, in your own words. Stoa keeps the pipeline, drafts the follow-ups, and asks before anything changes. First: what kind of work is your pipeline for?'
           : 'You say what happened, in your own words. Hermes keeps the pipeline, logs your email and calls, drafts the follow-ups, and asks before anything changes. First: what kind of work is your pipeline for?')),
-    SDK.WelcomeExtra ? h(SDK.WelcomeExtra) : null,
+    SDK.WelcomeExtra ? h(SDK.WelcomeExtra, { onImportCsv: takeFile }) : null,
     h('div', { className: 'stoa-shapes', style: { marginTop: 14 } }, data.shapes.map(item => h(ShapeCard, { key: item.id, shape: item,
       onPick: chosen => $setupFlow.set({ mode: 'first', step: 'stages', shape: chosen.id }) }))),
     h('div', { className: 'stoa-sub', style: { marginTop: 10 } }, 'Two kinds of work? Set up one now; add the other as a second pipeline under Setup.'),
