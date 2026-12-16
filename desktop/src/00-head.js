@@ -32,8 +32,8 @@ const STANDALONE = Boolean(SDK.STANDALONE)
 // Hermes, which has none of them, the page is as it always was. The Stoa Mac app has them all (its web/sdk.js):
 //   SDK.RecordRemove, SDK.RecordExtra, SDK.WelcomeExtra, SDK.EffortPick     parts it draws in the page's own places
 //   SDK.onLooking, SDK.onNavState, SDK.onTab, SDK.onJump, SDK.onTour,       what the page tells it, and what it asks
-//   SDK.onPreview, SDK.onDeskVisible, SDK.isDeskVisible, SDK.openSearch,    of the page
-//   SDK.mapIntent
+//   SDK.onWelcome, SDK.onPreview, SDK.onDeskVisible, SDK.isDeskVisible,     of the page
+//   SDK.openSearch, SDK.mapIntent
 //   window.__stoaOpenSetup, window.__stoaCsvMap, window.__stoaOpenAsset     things it does in the page's place
 //   window.__stoaSetup                                                      the Setup tab's own part, set here for it
 

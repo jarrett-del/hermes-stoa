@@ -32,8 +32,8 @@ const STANDALONE = Boolean(SDK.STANDALONE)
 // Hermes, which has none of them, the page is as it always was. The Stoa Mac app has them all (its web/sdk.js):
 //   SDK.RecordRemove, SDK.RecordExtra, SDK.WelcomeExtra, SDK.EffortPick     parts it draws in the page's own places
 //   SDK.onLooking, SDK.onNavState, SDK.onTab, SDK.onJump, SDK.onTour,       what the page tells it, and what it asks
-//   SDK.onPreview, SDK.onDeskVisible, SDK.isDeskVisible, SDK.openSearch,    of the page
-//   SDK.mapIntent
+//   SDK.onWelcome, SDK.onPreview, SDK.onDeskVisible, SDK.isDeskVisible,     of the page
+//   SDK.openSearch, SDK.mapIntent
 //   window.__stoaOpenSetup, window.__stoaCsvMap, window.__stoaOpenAsset     things it does in the page's place
 //   window.__stoaSetup                                                      the Setup tab's own part, set here for it
 
@@ -3906,13 +3906,15 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-weekline { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 6px; color: var(--ui-text-secondary); }
 .stoa-weekline b { font-family: var(--stoa-sans); font-size: 15px; font-weight: 650; color: var(--ui-text-primary); font-variant-numeric: tabular-nums; }
 /* The way in, and Setup */
-.stoa-welcome { max-width: 1040px; }
-.stoa-hero { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 132px; margin: 0 0 14px; padding: 8px 0 6px; }
+.stoa-page[data-welcome="1"] .stoa-wrap { padding-bottom: 24px; }
+.stoa-page[data-welcome="1"] .stoa-shell-main { padding: 20px 28px 16px; }
+.stoa-welcome { max-width: 1000px; margin: 0 auto; }
+.stoa-hero { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; margin: 0 0 12px; padding: 6px 0 2px; }
 .stoa-hero > * { position: relative; }
 .stoa-heroart { position: absolute; inset: 0; pointer-events: none; opacity: .36; -webkit-mask-image: linear-gradient(90deg, transparent 42%, #000 72%); mask-image: linear-gradient(90deg, transparent 42%, #000 72%); }
 @container (max-width: 760px) { .stoa-heroart { display: none; } .stoa-hero { min-height: 0; } }
-.stoa-herotitle { max-width: 22ch; margin: 4px 0 6px; font-size: 28px; font-weight: 700; letter-spacing: -.026em; line-height: 1.1; }
-.stoa-hero .stoa-reading { max-width: 52ch; }
+.stoa-herotitle { max-width: 22ch; margin: 4px 0 6px; font-size: 30px; font-weight: 700; letter-spacing: -.026em; line-height: 1.12; }
+.stoa-hero .stoa-reading { max-width: 66ch; margin-bottom: 0; }
 .stoa-modal { position: fixed; inset: 0; z-index: var(--stoa-z-modal); display: flex; align-items: center; justify-content: center; padding: 28px 20px; background: var(--sd-backdrop, color-mix(in srgb, var(--background, #0d1015) 62%, transparent)); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); animation: stoa-lift .18s var(--stoa-ease) both; }
 .stoa-modalpanel { width: min(980px, 100%); max-height: calc(100vh - 56px); overflow-y: auto; padding: 22px 24px 0; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r-xl); background: var(--sd-sheet-bg, var(--ui-bg-elevated, var(--background, #14161b))); box-shadow: var(--sd-shadow-sheet, 0 30px 80px -20px rgba(0, 0, 0, .42)); }
 .stoa-modalhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
@@ -3922,14 +3924,20 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-describe summary { cursor: pointer; color: var(--ui-text-secondary); }
 .stoa-describe[open] summary { margin-bottom: 8px; }
 .stoa-warn { margin: 8px 0; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--ui-orange) 42%, transparent); border-radius: var(--stoa-r-md); background: color-mix(in srgb, var(--ui-orange) 8%, transparent); color: var(--ui-text-primary); font-size: 13px; }
-.stoa-shapes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.stoa-shape { display: flex; flex-direction: column; gap: 3px; padding: 16px 18px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, transform .18s var(--stoa-ease), box-shadow .18s var(--stoa-ease), background .15s ease; }
+.stoa-shapes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+@container (max-width: 720px) { .stoa-shapes { grid-template-columns: 1fr; } }
+.stoa-shape { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, transform .18s var(--stoa-ease), box-shadow .18s var(--stoa-ease), background .15s ease; }
 .stoa-shape:hover { border-color: var(--stoa-accent-line); box-shadow: var(--sd-shadow-card-hover, none); transform: translateY(-1px); }
 .stoa-shape[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); }
 .stoa-shapehead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.stoa-shapetitle { font-size: 16px; font-weight: 600; letter-spacing: -.012em; }
-.stoa-uses { margin: 8px 0 6px; padding-left: 0; list-style: none; color: var(--ui-text-secondary); font-size: 13px; line-height: 1.6; }
+.stoa-shapetitle { font-size: 15.5px; font-weight: 600; letter-spacing: -.012em; }
+.stoa-shapearrow { font-family: var(--stoa-mono); font-size: 12px; color: var(--ui-text-tertiary); transition: color .14s ease, transform .14s ease; }
+.stoa-shape:hover .stoa-shapearrow { color: var(--ui-text-primary); transform: translateX(2px); }
+.stoa-uses { margin: 6px 0 8px; padding-left: 0; list-style: none; color: var(--ui-text-secondary); font-size: 12.5px; line-height: 1.55; }
 .stoa-uses li::before { content: "·"; display: inline-block; width: 14px; font-weight: 700; color: var(--ui-text-tertiary); }
+.stoa-shape .stoa-chain { margin: auto 0 0; padding-top: 10px; border-top: 1px solid var(--ui-stroke-tertiary); font-family: var(--stoa-mono); font-size: 10.5px; line-height: 1.5; color: var(--ui-text-tertiary); }
+.stoa-welcome-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: 14px; padding: 10px 16px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-lg); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
+.stoa-welcome-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stoa-stagelist { list-style: none; margin: 0; padding: 0; max-width: 560px; }
 .stoa-stagelist li { display: flex; gap: 4px; align-items: center; margin-bottom: 6px; }
 .stoa-stagelist .stoa-field { margin-top: 0; height: 32px; font-size: 13px; }
@@ -8056,10 +8064,12 @@ const $setupFlow = atom(null) // open: { mode: 'first' | 'add' | 'edit', step: '
 
 function ShapeCard({ shape, picked, current, onPick }) {
   return h('button', { type: 'button', className: 'stoa-shape', 'data-on': picked ? '1' : '0', onClick: () => onPick(shape) },
-    h('div', { className: 'stoa-shapehead' }, h('span', { className: 'stoa-shapetitle' }, shape.title), current ? h(Chip, { tone: 'good' }, 'now') : null),
+    h('div', { className: 'stoa-shapehead' },
+      h('span', { className: 'stoa-shapetitle' }, shape.title),
+      current ? h(Chip, { tone: 'good' }, 'now') : h('span', { className: 'stoa-shapearrow', 'aria-hidden': true }, '→')),
     h('div', { className: 'stoa-sub', style: { marginTop: 3 } }, shape.motion),
     h('ul', { className: 'stoa-uses' }, shape.uses.map(use => h('li', { key: use }, use))),
-    h('div', { className: 'stoa-chain', style: { marginBottom: 0 } }, shape.stages.map(stage => stage.label).concat([shape.won]).join('  →  ')))
+    h('div', { className: 'stoa-chain' }, shape.stages.map(stage => stage.label).concat([shape.won]).join('  →  ')))
 }
 
 /** The stages, in order, as a list to rename, reorder, add to and take from. */
@@ -8218,11 +8228,9 @@ function Welcome({ skip, ink }) {
     SDK.WelcomeExtra ? h(SDK.WelcomeExtra) : null,
     h('div', { className: 'stoa-shapes', style: { marginTop: 14 } }, data.shapes.map(item => h(ShapeCard, { key: item.id, shape: item,
       onPick: chosen => $setupFlow.set({ mode: 'first', step: 'stages', shape: chosen.id }) }))),
-    h('div', { className: 'stoa-sub', style: { marginTop: 10 } }, 'Two kinds of work? Set up one now; add the other as a second pipeline under Setup.'),
-    h('div', { className: 'stoa-box', style: { marginTop: 16 } },
-      h('div', { className: 'stoa-name' }, 'Or look around first'),
-      h('div', { className: 'stoa-sub' }, 'A full pipeline of made-up people and companies, kept in a file of its own. Your desk stays empty, and one press brings you back.'),
-      h('div', { className: 'stoa-btns' }, (setup ? setup.examples : []).map(example =>
+    h('footer', { className: 'stoa-welcome-foot' },
+      h('span', { className: 'stoa-name' }, 'Or look around first'),
+      h('div', { className: 'stoa-welcome-acts' }, (setup ? setup.examples : []).map(example =>
         h(Btn, { key: example.id, disabled: busy, onClick: () => { setBusy(true); tour('start', example.id).then(() => setBusy(false)) } }, sampleName(example))),
         h(Btn, { kind: 'quiet', disabled: busy, onClick: skip }, 'Skip: I will set it up later'))))
 }
@@ -14307,6 +14315,12 @@ function Page() {
   const qSigned = String(typing ?? ((qData && qData.sign && qData.sign.text) || '')).trim()
   const qWelcome = Boolean(qData && qData.fresh) && !welcomed
   const qWaiting = (qDay.counts && qDay.counts.approvals) || 0
+  const qWelcomeShowing = Boolean(qWelcome && !qWaiting && (tab === 'today' || tab === 'pipeline'))
+  useEffect(() => {
+    if (typeof SDK.onWelcome !== 'function') return undefined
+    SDK.onWelcome(qWelcomeShowing)
+    return () => SDK.onWelcome(false)
+  }, [qWelcomeShowing])
   const qView = qPb && (savedView === 'companies' || savedView === 'clients') && qPb.group_is_company ? 'groups' : savedView
   const cashOverdueCount = (qData && qData.cash && qData.cash.strip && qData.cash.strip.overdue && qData.cash.strip.overdue.count) || 0
   const cashToBillCount = (qData && qData.cash && qData.cash.strip && qData.cash.strip.to_bill && qData.cash.strip.to_bill.count) || 0
@@ -14856,10 +14870,10 @@ function Page() {
                 ? h(ClientPage, { key: 'icl:' + activeInspect.id, name: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openGroup: inspectGroup, drawer: true })
                 : h(PersonInspector, { key: 'ip:' + activeInspect.id, personKey: activeInspect.id, state, dbData, openRecord, openAccount: inspectAccountByName, startCall }))) : null,
     h(CreateModal, { key: 'cmodal', state, openRecord, openGroup }),
-    h(Dock, { key: 'dock', state }),
+    !(welcome && !waiting) ? h(Dock, { key: 'dock', state }) : null,
     h(SetupFlow, { key: 'flow' })
   ]
-  const standaloneRail = !HOST_NAV ? h('aside', { key: 'rail', className: 'stoa-rail', 'data-open': railOpen ? '1' : '0', 'aria-label': 'Workspace navigation' },
+  const standaloneRail = !HOST_NAV && !qWelcomeShowing ? h('aside', { key: 'rail', className: 'stoa-rail', 'data-open': railOpen ? '1' : '0', 'aria-label': 'Workspace navigation' },
     h('div', { className: 'stoa-rail-head', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
       h('div', { style: { minWidth: 0 } },
         h('b', null, deskTitle),
@@ -14900,7 +14914,7 @@ function Page() {
     window.__stoaOpenSetup ? null : h('div', { className: 'stoa-rail-foot' },
       h('button', { type: 'button', className: 'stoa-rail-item', 'data-on': tab === 'setup' ? '1' : '0', onClick: () => setTab('setup') },
         h(RailGlyph, { name: 'sliders', size: 14 }), h('span', null, 'Setup')))) : null
-  return h('div', { className: 'stoa stoa-page', 'data-drop': dropping ? '1' : '0', 'data-shell': HOST_NAV ? '0' : '1',
+  return h('div', { className: 'stoa stoa-page', 'data-drop': dropping ? '1' : '0', 'data-shell': HOST_NAV ? '0' : '1', 'data-welcome': qWelcomeShowing ? '1' : '0',
     onDragOver: event => { if (carrying(event)) { event.preventDefault(); if (!dropping) setDropping(true) } },
     onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropping(false) },
     onDrop: async event => { if (!carrying(event)) return; event.preventDefault(); setDropping(false); for (const one of [...event.dataTransfer.files]) await takeFile(one) } },
