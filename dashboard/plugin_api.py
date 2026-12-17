@@ -7,8 +7,11 @@ Test button beside a key (``/key/test``).
 """
 from __future__ import annotations
 
+import datetime
+import hashlib
 import importlib
 import importlib.util
+import json
 import sys
 import threading
 import time
@@ -263,9 +266,91 @@ def activity(deals: str = "", kind: str = "", limit: int = 100) -> dict:
     return {"activity": _log_lines(d, rows[:limit], names), "more": len(rows) > limit}
 
 
+def _etag_matches(header: Optional[str], etag: str) -> bool:
+    """Whether an ``If-None-Match`` header matches ``etag`` (strong, weak, or ``*``)."""
+    if not header:
+        return False
+    for raw in header.split(","):
+        token = raw.strip()
+        if token == "*":
+            return True
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token == etag:
+            return True
+    return False
+
+
+def _state_etag(d) -> str:
+    """Composite ETag covering every store and config input that ``_state(d)`` depends on."""
+    tour = d.tour()
+    playbook = d.playbook()
+    pipes_raw = {} if tour else d._pipes()
+    listed = []
+    if not tour:
+        listed.append(("main", str(pipes_raw.get("name") or "").strip(), str(d.setting("playbook", "") or "")))
+        for entry in pipes_raw.get("more") or []:
+            if isinstance(entry, dict) and entry.get("id") and not entry.get("removed"):
+                listed.append((str(entry["id"]), str(entry.get("name") or "").strip(), str(entry.get("playbook") or "")))
+    want = d._pipe().get("id") or "main"
+    here_id = next((pid for pid, _, _ in listed if pid == want), "main")
+    with d.store._conn() as conn:
+        row = conn.execute(
+            "SELECT "
+            "(SELECT COALESCE(MAX(seq), 0) FROM ledger), "
+            "(SELECT COALESCE(GROUP_CONCAT(id || ':' || name || ':' || brief || ':' || updated_at || ':' || detail || ':' || length(segments), '|'), '') "
+            " FROM (SELECT id, name, brief, updated_at, detail, segments FROM markets ORDER BY id)), "
+            "(SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') || ':' || COALESCE(SUM(fit), 0) || ':' || "
+            " COALESCE(SUM(length(company) + length(segment) + length(why) + length(signal) + length(status) + length(deal_id) + length(detail)), 0) || ':' || "
+            " COALESCE(SUM(CASE WHEN status = 'tracked' THEN 1 ELSE 0 END), 0) || ':' || "
+            " COALESCE(SUM(CASE WHEN status = 'dismissed' THEN 1 ELSE 0 END), 0) FROM targets), "
+            "(SELECT COALESCE(GROUP_CONCAT(id || ':' || at || ':' || status || ':' || length(rows) || ':' || length(result), '|'), '') "
+            " FROM (SELECT id, at, status, rows, result FROM intakes ORDER BY id)), "
+            "(SELECT COALESCE(GROUP_CONCAT(k || '=' || v, '|'), '') "
+            " FROM (SELECT k, v FROM meta WHERE k LIKE 'pending:%' ORDER BY k)), "
+            "(SELECT COALESCE(GROUP_CONCAT(k || '=' || v, '|'), '') "
+            " FROM (SELECT k, v FROM meta WHERE k LIKE 'sign:%' ORDER BY k))"
+        ).fetchone()
+    stamp = int(row[0] or 0)
+    siblings = []
+    for pid, pname, pbook in listed:
+        if pid == here_id:
+            sib_stamp = stamp
+        else:
+            with d.on(pid):
+                sib_stamp = d.store.stamp()
+        siblings.append([pid, pname, pbook, sib_stamp])
+    sign = d.sign() if tour else row[5]
+    payload = {
+        "stamp": stamp,
+        "markets": row[1],
+        "targets": row[2],
+        "intakes": row[3],
+        "pending": row[4],
+        "siblings": siblings,
+        "day": datetime.date.today().isoformat(),
+        "pipeline": here_id,
+        "fresh_setting": d.setting("playbook", None) is None,
+        "billing": d._billing_kept(),
+        "tour": [tour.get("example", ""), tour.get("file", ""), tour.get("since", "")] if tour else None,
+        "playbook": playbook.name,
+        "sign": sign,
+        "integrations": [d.can_enrich(playbook), bool(d.slack is not None and d.slack.available)],
+        "version": _mod("desk")._version(),
+    }
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:32]
+    return '"%s"' % digest
+
+
 @router.get("/state")
-def state() -> dict:
+def state(request: Request = None, response: Response = None):
     d = desk()
+    etag = _state_etag(d)
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    if response is not None:
+        response.headers.update(headers)
     with d.store.reading():         # everything below lists the records again and again: once from the file is enough
         return _state(d)
 
@@ -280,28 +365,28 @@ def _state(d) -> dict:
     for person in d.store.people():
         people.setdefault(person["deal_id"], []).append(person)
     cards = _mod("cards")
-    import datetime as _dt
-    week_ago = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    market_mod = _mod("market")
+    week_ago = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with d.store._conn() as conn:
+        raw_markets = [market_mod._unpack(dict(r)) for r in conn.execute("SELECT * FROM markets ORDER BY updated_at DESC").fetchall()
+                       if not market_mod._archived_at(dict(r))]
+        all_targets: dict = {}
+        if raw_markets:
+            for r in conn.execute("SELECT * FROM targets ORDER BY fit DESC, company").fetchall():
+                unpacked = market_mod._unpack_target(dict(r))
+                all_targets.setdefault(unpacked["market_id"], []).append(unpacked)
     markets = []
-    for market in d.markets.list_markets():
-        summary = d.markets.summary(market["id"], text=False)
-        raw_market = d.markets._market(market["id"]) or {}
+    for raw_market in raw_markets:
+        summary = d.markets.summary(raw_market["id"], text=False, market=raw_market,
+                                    everything=all_targets.get(raw_market["id"], []))
         markets.append({
-            "id": market["id"], "name": market["name"], "brief": market["brief"],
+            "id": raw_market["id"], "name": raw_market["name"], "brief": raw_market["brief"],
             "updated": (summary["market"].get("updated_at") or "")[:10],
-            "requirements": summary["market"]["requirements"], "reading": summary["market"]["reading"],
-            "implications": summary["market"]["implications"], "numbers": summary["numbers"],
+            "numbers": summary["numbers"],
             "rows": summary.get("rows", ""), "search": summary.get("search", ""),      # on a recruiting pipeline: what the rows are, and the search a candidate map feeds
             "segments": [{"name": seg["segment"], "description": seg["description"], "count": seg["count"], "share": seg["share"],
-                          "avg_fit": seg["avg_fit"], "companies": seg["companies"]} for seg in summary["segments"]],
-            "defined_segments": raw_market.get("segments") or [],
-            "rates": summary["requirements"], "holds": summary["holds"], "holds_of": summary["holds_of"],
-            "regions": summary["regions"], "sizes": summary["sizes"], "bridges": summary["bridges"],
+                          "avg_fit": seg["avg_fit"]} for seg in summary["segments"]],
             "first_calls": summary["first_calls"],
-            "dismissed": [{"id": row["id"], "company": row["company"], "segment": row["segment"]} for row in d.markets.targets(market["id"], "dismissed")][:60],
-            "lookups": bool(d.secret("PDL_API_KEY")),
-            "buyer_titles": d.markets.buyer_titles(market["id"]),
-            "room": d.markets.room(market["id"]),
             "counts": {"mapped": summary["numbers"]["companies"], "tracked": summary["numbers"]["in_pipeline"],
                        "dismissed": summary["numbers"]["dismissed"]}})
     activity = _log_lines(d, d.store.activities(limit=40), names)
@@ -309,8 +394,11 @@ def _state(d) -> dict:
     tour = d.tour()
     here, pipes = d.current(), []
     for entry in ([] if tour else d.pipelines()):
-        with d.on(entry["id"]):
-            count = len(d.store.list(status="open"))
+        if entry["id"] == here["id"]:
+            count = len(open_deals)
+        else:
+            with d.on(entry["id"]):
+                count = d.store.count(status="open")
         pipes.append({"id": entry["id"], "name": entry["name"], "title": entry["title"], "playbook": entry["playbook"], "first": entry["first"], "open": count})
     return {
         "version": _mod("desk")._version(),
@@ -1117,6 +1205,37 @@ def intake_act(intake_id: str, verb: str, body: Optional[dict] = Body(None)) -> 
     if not result.get("ok"):
         raise HTTPException(404, result.get("error") or "no such list")
     return result
+
+
+@router.get("/market/{market_id}")
+def market_detail(market_id: str) -> dict:
+    """One market map in full: every segment's companies, dismissed targets, buyer titles, and limits."""
+    d = desk()
+    raw_market = d.markets._market(market_id)
+    if raw_market is None:
+        raise HTTPException(404, "no such market map")
+    everything = d.markets.targets(raw_market["id"])
+    summary = d.markets.summary(raw_market["id"], text=False, market=raw_market, everything=everything)
+    return {
+        "id": raw_market["id"], "name": raw_market["name"], "brief": raw_market["brief"],
+        "updated": (summary["market"].get("updated_at") or "")[:10],
+        "requirements": summary["market"]["requirements"], "reading": summary["market"]["reading"],
+        "implications": summary["market"]["implications"], "numbers": summary["numbers"],
+        "rows": summary.get("rows", ""), "search": summary.get("search", ""),
+        "segments": [{"name": seg["segment"], "description": seg["description"], "count": seg["count"], "share": seg["share"],
+                      "avg_fit": seg["avg_fit"], "companies": seg["companies"]} for seg in summary["segments"]],
+        "defined_segments": raw_market.get("segments") or [],
+        "rates": summary["requirements"], "holds": summary["holds"], "holds_of": summary["holds_of"],
+        "regions": summary["regions"], "sizes": summary["sizes"], "bridges": summary["bridges"],
+        "first_calls": summary["first_calls"],
+        "dismissed": [{"id": row["id"], "company": row["company"], "segment": row["segment"]}
+                      for row in everything if row["status"] == "dismissed"][:60],
+        "lookups": bool(d.secret("PDL_API_KEY")),
+        "buyer_titles": d.markets.buyer_titles(raw_market["id"], rows=everything),
+        "room": d.markets.room(raw_market, rows=everything),
+        "counts": {"mapped": summary["numbers"]["companies"], "tracked": summary["numbers"]["in_pipeline"],
+                   "dismissed": summary["numbers"]["dismissed"]},
+    }
 
 
 @router.get("/market/{market_id}/page")

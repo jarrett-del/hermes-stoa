@@ -6003,7 +6003,8 @@ console.log(JSON.stringify(out))"""
         other = self.desk.markets.target("Quill Cargo")
         self.assertEqual(self.api.target(other["id"], "dismiss", {"reason": "Builds in-house"})["dismissed"], ["Quill Cargo"])
         market = self.api.state()["markets"][0]
-        self.assertEqual((market["rates"][0]["rate"], market["holds"][0]["name"], market["first_calls"][0]["company"]),
+        detail = self.api.market_detail(market["id"])
+        self.assertEqual((detail["rates"][0]["rate"], detail["holds"][0]["name"], market["first_calls"][0]["company"]),
                          (100, "Spreadsheets", "Brightside Freight"))
         page = self.api.market_page(market["id"], 1)
         self.assertEqual(page["filename"], "regional-freight-brokers-demo-share.html")
@@ -6012,7 +6013,8 @@ console.log(JSON.stringify(out))"""
         counts = self.api.state()["markets"][0]["counts"]
         self.assertEqual((counts["mapped"], counts["tracked"], counts["dismissed"]), (6, 1, 1))
         state = self.api.state()
-        self.assertEqual(([row["company"] for row in state["markets"][0]["dismissed"]], state["markets"][0]["lookups"], state["playbook"]["shape"]), (["Quill Cargo"], False, "roles"))
+        detail = self.api.market_detail(market["id"])
+        self.assertEqual(([row["company"] for row in detail["dismissed"]], detail["lookups"], state["playbook"]["shape"]), (["Quill Cargo"], False, "roles"))
         self.assertEqual(self.api.targets({"verb": "restore", "ids": [other["id"]]})["restored"], ["Quill Cargo"])
         self.assertEqual(self.api.state()["markets"][0]["counts"]["dismissed"], 0)
         with self.assertRaises(self.api.HTTPException):
@@ -6023,6 +6025,155 @@ console.log(JSON.stringify(out))"""
         self.assertEqual(self.api.state()["markets"][0]["name"], "Freight brokers")
         self.assertTrue(self.api.market_remove(mid)["ok"])
         self.assertEqual(self.api.state()["markets"], [])
+
+    def test_store_count_supports_optional_status_filter(self):
+        store = self.desk.store
+        total = store.count()
+        self.assertEqual(total, store.count("all"))
+        self.assertEqual(store.count(status="open"), len(store.list(status="open")))
+        self.assertEqual(store.count("open"), len(store.list(status="open")))
+        self.assertEqual(store.count(status="won"), len(store.list(status="won")))
+        self.assertEqual(store.count(status="lost"), len(store.list(status="lost")))
+        self.assertEqual(store.count(status="open") + store.count(status="won") + store.count(status="lost"), total)
+
+    def test_state_etag_short_circuits_with_304_and_invalidates_on_mutations(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+        app.include_router(self.api.router, prefix="/api/plugins/stoa")
+        client = TestClient(app)
+
+        r1 = client.get("/api/plugins/stoa/state")
+        self.assertEqual(r1.status_code, 200)
+        etag = r1.headers.get("etag")
+        self.assertTrue(etag and etag.startswith('"') and etag.endswith('"'))
+        self.assertEqual(r1.headers.get("cache-control"), "private, no-cache")
+
+        # Matching If-None-Match short-circuits before _state(d) with 304 and zero body bytes
+        with mock.patch.object(self.api, "_state", side_effect=AssertionError("_state must not run on 304")):
+            r304 = client.get("/api/plugins/stoa/state", headers={"If-None-Match": etag})
+            self.assertEqual(r304.status_code, 304)
+            self.assertEqual(r304.content, b"")
+            self.assertEqual(r304.headers.get("etag"), etag)
+            self.assertEqual(r304.headers.get("cache-control"), "private, no-cache")
+            # Weak ETag and wildcard also match
+            self.assertEqual(client.get("/api/plugins/stoa/state", headers={"If-None-Match": "W/" + etag}).status_code, 304)
+            self.assertEqual(client.get("/api/plugins/stoa/state", headers={"If-None-Match": "*"}).status_code, 304)
+
+        def assert_mutated(label):
+            nonlocal etag
+            resp = client.get("/api/plugins/stoa/state", headers={"If-None-Match": etag})
+            self.assertEqual(resp.status_code, 200, label)
+            new_etag = resp.headers.get("etag")
+            self.assertNotEqual(new_etag, etag, label)
+            etag = new_etag
+            return resp.json()
+
+        # 1. Deal mutation
+        made = self.api.add_deal({"name": "Etag Deal", "company": "EtagCo"})
+        assert_mutated("deal add")
+
+        # 2. Contact mutation
+        self.desk.store.person_add(made["deal"]["id"], "Pat Contact", title="VP")
+        assert_mutated("contact add")
+
+        # 3. Sibling pipeline mutation
+        self.assertTrue(self.desk.pipeline_add("Second Pipe", playbook="b2b-sales")["ok"])
+        assert_mutated("sibling pipeline add")
+        sib_id = self.desk.pipelines()[-1]["id"]
+        with self.desk.on(sib_id):
+            self.desk.store.add("Sibling Deal", "qualified", company="SibCo")
+        state_after_sib = assert_mutated("sibling pipeline deal write")
+        self.assertEqual(next(p for p in state_after_sib["pipelines"] if p["id"] == sib_id)["open"], 1)
+
+        # 4. Market map mutation (rename, rows, limits)
+        mid = self.desk.markets.list_markets()[0]["id"]
+        self.api.market_rename(mid, {"name": "Renamed Freight"})
+        assert_mutated("market rename")
+        self.api.market_rows(mid, {"rows": "people"})
+        assert_mutated("market rows")
+        self.desk.markets.set_limits(mid, {"companies": 50})
+        assert_mutated("market limits")
+
+        # 5. Target mutation (dismiss & restore)
+        target = self.desk.markets.targets(mid)[0]
+        self.api.target(target["id"], "dismiss", {"reason": "Not a fit"})
+        assert_mutated("target dismiss")
+        self.api.targets({"verb": "restore", "ids": [target["id"]]})
+        assert_mutated("target restore")
+
+        # 6. Intake mutation
+        self.desk.store.intake_put("in-11223344", "test.csv", [{"name": "Row 1"}])
+        assert_mutated("intake put")
+        self.desk.store.intake_finish("in-11223344", "dismissed", {})
+        assert_mutated("intake finish")
+
+        # 7. Pending metadata mutation
+        self.desk.store.meta_set("pending:" + made["deal"]["id"], "Write follow-up")
+        assert_mutated("pending meta")
+
+        # 8. Desk sign mutation
+        self.desk.set_sign(text="NORTH STAR")
+        assert_mutated("desk sign")
+
+        # 9. Tour mode start and leave
+        self.api.tour({"action": "start", "example": "saas"})
+        assert_mutated("tour start")
+        self.api.tour({"action": "leave"})
+        assert_mutated("tour leave")
+
+        # 10. Local calendar day rollover
+        tomorrow = dt.date.today() + dt.timedelta(days=1)
+
+        class _FakeDate(dt.date):
+            @classmethod
+            def today(cls):
+                return tomorrow
+
+        with mock.patch.object(self.api.datetime, "date", _FakeDate):
+            assert_mutated("midnight day rollover")
+
+    def test_state_slims_markets_and_counts_sibling_pipelines_without_store_list(self):
+        self.assertTrue(self.desk.pipeline_add("Sibling Count Pipe", playbook="b2b-sales")["ok"])
+        sib_id = self.desk.pipelines()[-1]["id"]
+        with self.desk.on(sib_id):
+            self.desk.store.add("Sib Open", "qualified", company="SibCo")
+            sib_store = self.desk.store
+
+        with mock.patch.object(sib_store, "list", side_effect=AssertionError("sibling pipeline must use Store.count, not Store.list")):
+            state = self.api.state()
+
+        self.assertEqual(next(p for p in state["pipelines"] if p["id"] == sib_id)["open"], 1)
+        self.assertTrue(state["markets"])
+        m = state["markets"][0]
+        for required in ("id", "name", "brief", "updated", "numbers", "counts", "first_calls", "rows", "search", "segments"):
+            self.assertIn(required, m)
+        for excluded in ("dismissed", "buyer_titles", "room", "defined_segments", "rates", "holds", "regions", "sizes", "bridges"):
+            self.assertNotIn(excluded, m)
+        for seg in m["segments"]:
+            self.assertNotIn("companies", seg)
+            self.assertIn("count", seg)
+
+    def test_market_detail_endpoint_returns_full_market_with_single_market_read(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+        app.include_router(self.api.router, prefix="/api/plugins/stoa")
+        client = TestClient(app)
+
+        mid = self.desk.markets.list_markets()[0]["id"]
+        with mock.patch.object(self.desk.markets, "_market", wraps=self.desk.markets._market) as read_market:
+            resp = client.get(f"/api/plugins/stoa/market/{mid}")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(read_market.call_count, 1)
+        data = resp.json()
+        for key in ("id", "name", "brief", "updated", "segments", "defined_segments", "dismissed",
+                    "buyer_titles", "room", "lookups", "rates", "holds", "first_calls", "numbers", "counts"):
+            self.assertIn(key, data)
+        self.assertTrue(data["segments"] and data["segments"][0]["companies"])
+        self.assertEqual(client.get("/api/plugins/stoa/market/no-such-market").status_code, 404)
 
 
 class MapOnThePageTests(unittest.TestCase):

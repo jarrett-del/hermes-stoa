@@ -22,8 +22,8 @@ function mapCompanies(market, weights, seenAt) {
   // "New" is a company that arrived since you last had this map open: what Hermes has just found, not the whole of a map you are seeing for the first time.
   const isFresh = c => { const at = Date.parse(c.added_at || '') || 0; return Boolean(at) && Boolean(seenAt) && at > seenAt }
   const out = []
-  for (const segment of market.segments) {
-    for (const c of segment.companies) {
+  for (const segment of market.segments || []) {
+    for (const c of segment.companies || []) {
       let score = Math.max(1, Math.min(5, Number(c.fit) || 3)) * 20, weighed = false
       const reqs = c.requirements || []
       if (own && reqs.length) {
@@ -709,8 +709,28 @@ function MapBriefingBar({ step, setStep, chapters, onExit }) {
       h('span', { className: 'sd-brief-kbd' }, step === 4 ? '← → chapters · 1–5 calls · Esc exit' : '← → step chapters · Esc exit')))
 }
 
+/** The market map on the page: fetches full market details on demand, then draws MarketMapView. */
+function MarketMap(props) {
+  const pipe = useContext(InPipe)
+  const summary = props.market
+  const detail = useMarket(summary ? summary.id : '', pipe)
+  const summaryKey = summary ? [summary.name, summary.brief, summary.updated, summary.rows, summary.search,
+    summary.counts && summary.counts.mapped, summary.counts && summary.counts.tracked, summary.counts && summary.counts.dismissed].join('|') : ''
+  const prevKey = useRef(summaryKey)
+  useEffect(() => {
+    if (prevKey.current !== summaryKey) {
+      prevKey.current = summaryKey
+      if (summary && summary.id) queryClient.invalidateQueries({ queryKey: ['stoa', 'market', summary.id] })
+    }
+  }, [summary && summary.id, summaryKey])
+  if (!summary) return null
+  if (detail.error) return h('div', { className: 'stoa-box stoa-sub' }, 'That market map is no longer on the desk.')
+  if (!detail.data) return h('div', { className: 'stoa-box stoa-sub' }, 'Loading…')
+  return h(MarketMapView, { ...props, market: detail.data })
+}
+
 /** The market map on the page: the picture, what is picked beside it, the brief you can weigh, and every company in a table. */
-function MarketMap({ market, markets, onMarket, shape, openRecord }) {
+function MarketMapView({ market, markets, onMarket, shape, openRecord }) {
   const pipe = useContext(InPipe)
   const kept = key => { try { return storage ? storage.get(key + ':' + market.id, null) : null } catch { return null } }
   const keep = (key, value) => { try { if (storage) storage.set(key + ':' + market.id, value) } catch { /* no storage: it lasts as long as the page */ } }
