@@ -246,6 +246,7 @@ GTM_MARKET = {
             "reason": {"type": "string", "description": "dismiss: why it is not a fit."},
             "channel": {"type": "string", "description": "post: Slack channel id. Default: the current conversation."},
             "share": {"type": "boolean", "description": "export: leave out buyers' names and pipeline status, for sending outside the team."},
+            "format": {"type": "string", "enum": ["html", "csv"], "description": "export: 'html' (default) for a standalone web page, or 'csv' for a spreadsheet-safe CSV."},
             "limit": {"type": "integer", "description": "search: results (max 15). people: people (max 5, one credit each)."},
         },
         "required": ["action"],

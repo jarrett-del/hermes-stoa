@@ -73,13 +73,402 @@ function Menu({ label, title, kind, up, right, children }) {
 const MenuItem = ({ title, sub, on, danger, onClick }) => h('button', { type: 'button', role: 'menuitem', className: 'stoa-menuitem', 'data-on': on ? '1' : '0', 'data-danger': danger ? '1' : '0', onClick },
   h('span', null, title), sub ? h('small', null, sub) : null)
 
-/** Starting a map is Hermes's work: it has to go and find the companies. This takes what you sell and who to, and hands it over. */
-function NewMap({ first, onClose, shape }) {
+/** Save a map as an RFC 4180 formula-safe CSV. With `share`, buyers' names/titles and pipeline status are omitted. */
+function saveCsv(market, share, pipe) {
+  return rest('/market/' + encodeURIComponent(market.id) + '/csv?share=' + (share ? 1 : 0), pipe ? inPipe(pipe) : undefined)
+    .then(file => {
+      download(file.filename, file.csv, 'text/csv;charset=utf-8')
+      host.notify({ kind: 'success', message: share ? 'Exported shareable CSV (' + plural(file.rows || 0, 'row', 'rows') + '): no buyers\' names or pipeline status.' : 'Exported CSV (' + plural(file.rows || 0, 'row', 'rows') + ').' })
+    })
+    .catch(error => host.notifyError(error, 'Stoa could not export the CSV'))
+}
+
+const MAP_CSV_MAX_BYTES = 2_000_000
+const MAP_CSV_BATCH = 60
+
+/** Minimal RFC 4180 CSV parser supporting quoted fields, embedded commas, escaped quotes, and CRLF/LF newlines. */
+function parseCsvText(raw) {
+  const text = String(raw || '').replace(/^\ufeff/, '')
+  const rows = []
+  let row = [], cell = '', inQuotes = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++ }
+        else inQuotes = false
+      } else cell += ch
+    } else if (ch === '"') {
+      inQuotes = true
+    } else if (ch === ',') {
+      row.push(cell); cell = ''
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i++
+      row.push(cell); cell = ''
+      if (row.some(v => v.trim() !== '')) rows.push(row)
+      row = []
+    } else {
+      cell += ch
+    }
+  }
+  row.push(cell)
+  if (row.some(v => v.trim() !== '')) rows.push(row)
+  return rows
+}
+
+const MAP_CSV_ALIASES = {
+  company: ['company', 'name', 'company name', 'account', 'account name', 'organization', 'org', 'candidate', 'candidate name', 'person', 'full name'],
+  domain: ['domain', 'website', 'website domain', 'url', 'company domain', 'web', 'site'],
+  segment: ['segment', 'pool', 'category', 'vertical', 'sector', 'tier', 'group'],
+  size: ['size', 'headcount', 'employees', 'employee count', 'people', 'company size', 'title', 'current title', 'role', 'job title'],
+  location: ['location', 'city', 'hq', 'headquarters', 'region', 'geography', 'country'],
+  uses: ['uses', 'uses today', 'incumbent', 'incumbent tool', 'current tool', 'tool', 'vendor', 'stack', 'employer', 'current employer', 'works at', 'current company'],
+  signal: ['signal', 'buying signal', 'why now', 'trigger', 'reason to move'],
+  signal_date: ['signal date', 'date'],
+  why: ['why', 'why fit', 'notes', 'note', 'reason', 'summary'],
+  source: ['source', 'source url', 'link'],
+  fit: ['fit', 'fit score', 'score'],
+  buyer_name: ['buyer', 'buyer name', 'contact', 'contact name'],
+  buyer_title: ['buyer title', 'contact title']
+}
+
+/** Parse CSV text into Market Map target rows and report recognized vs ignored columns. */
+function parseMapCsv(text, peopleMap) {
+  const grid = parseCsvText(text)
+  if (grid.length < 2) return { error: 'The CSV needs a header row and at least one data row.' }
+  const headers = grid[0].map(h => h.trim())
+  const norm = s => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const colFor = {}
+  const matched = []
+  const ignored = []
+  headers.forEach((rawHeader, idx) => {
+    const key = norm(rawHeader)
+    let found = ''
+    for (const [field, aliases] of Object.entries(MAP_CSV_ALIASES)) {
+      if (colFor[field] !== undefined) continue
+      if (aliases.includes(key)) { found = field; break }
+    }
+    if (found) {
+      colFor[found] = idx
+      matched.push({ field: found, header: rawHeader })
+    } else if (rawHeader) {
+      ignored.push(rawHeader)
+    }
+  })
+  if (colFor.company === undefined) {
+    return { error: 'No “company” or “name” column was found. Include a column named company or name.' }
+  }
+  const rows = []
+  let skipped = 0
+  for (let i = 1; i < grid.length; i++) {
+    const line = grid[i]
+    const get = field => (colFor[field] !== undefined ? String(line[colFor[field]] || '').trim() : '')
+    const company = get('company')
+    if (!company) { skipped++; continue }
+    const entry = { company }
+    const domain = get('domain')
+    if (domain && !peopleMap) entry.domain = domain
+    const segment = get('segment')
+    if (segment) entry.segment = segment
+    const size = get('size')
+    if (size) entry.size = size
+    const location = get('location')
+    if (location) entry.location = location
+    const uses = get('uses')
+    if (uses) entry.uses = uses
+    const signal = get('signal')
+    if (signal) entry.signal = signal
+    const signalDate = get('signal_date')
+    if (signalDate) entry.signal_date = signalDate
+    const why = get('why')
+    if (why) entry.why = why
+    const source = get('source')
+    if (source) entry.source = source
+    const rawFit = get('fit')
+    if (rawFit) {
+      const n = Number(rawFit)
+      if (!isNaN(n) && n > 0) entry.fit = n > 5 ? Math.max(1, Math.min(5, Math.round(n / 20))) : Math.max(1, Math.min(5, Math.round(n)))
+    }
+    const bName = get('buyer_name'), bTitle = get('buyer_title')
+    if (!peopleMap && (bName || bTitle)) entry.people = [{ name: bName, title: bTitle }]
+    rows.push(entry)
+  }
+  if (!rows.length) return { error: 'Every row in that CSV had an empty company name.' }
+  return { headers, matched, ignored, rows, skipped }
+}
+
+/** Upload parsed rows to POST /market/{id}/targets in sequential batches of 60. */
+async function uploadMapTargetsBatched(marketId, rows, pipe, onProgress) {
+  const totalBatches = Math.max(1, Math.ceil(rows.length / MAP_CSV_BATCH))
+  const acc = { added: [], updated: [], held: [], problems: [], limit: '', total: 0 }
+  for (let b = 0; b < totalBatches; b++) {
+    if (onProgress) onProgress(b + 1, totalBatches)
+    const chunk = rows.slice(b * MAP_CSV_BATCH, (b + 1) * MAP_CSV_BATCH)
+    const res = await rest('/market/' + encodeURIComponent(marketId) + '/targets', {
+      method: 'POST', body: { companies: chunk }, ...(pipe ? inPipe(pipe) : {})
+    })
+    acc.added.push(...(res.added || []))
+    acc.updated.push(...(res.updated || []))
+    acc.held.push(...(res.held || res.not_added || []))
+    acc.problems.push(...(res.problems || []))
+    if (res.limit) acc.limit = res.limit
+    if (res.total !== undefined) acc.total = res.total
+  }
+  return acc
+}
+
+function enrichImportedPrompt(marketName, names, peopleMap) {
+  const sample = names.length <= 20 ? names.join(', ') : names.slice(0, 20).join(', ') + ' and ' + (names.length - 20) + ' more'
+  if (peopleMap) {
+    return 'Enrich the ' + names.length + ' newly imported candidates on my candidate map “' + marketName + '” (' + sample
+      + '): check each against the role requirements with evidence and source links, and fill in missing current title, current employer, location, and any reason to move with its date where public sources show them. Keep what is already recorded.'
+  }
+  return 'Enrich the ' + names.length + ' newly imported companies on my market map “' + marketName + '” (' + sample
+    + '): check each against the map\'s requirements with evidence and source links, and fill in missing headcount, what each uses today, buying signals with dates, and likely buyers where public sources show them. Keep what is already recorded.'
+}
+
+/** Shared CSV confirmation preview + import result + Enrich imported rows component. */
+function MapCsvPreview({ parsed, fileName, peopleMap, busy, progress, result, onConfirm, onCancel, onEnrich, confirmLabel }) {
+  const fieldLabels = peopleMap
+    ? { company: 'Candidate', segment: 'Pool', size: 'Current title', uses: 'Current employer', location: 'Location', signal: 'Reason to move', signal_date: 'Signal date', why: 'Why', source: 'Source', fit: 'Fit' }
+    : { company: 'Company', domain: 'Domain', segment: 'Segment', size: 'Headcount', uses: 'Uses today', location: 'Location', signal: 'Buying signal', signal_date: 'Signal date', why: 'Why', source: 'Source', fit: 'Fit', buyer_name: 'Buyer', buyer_title: 'Buyer title' }
+  if (result) {
+    const imported = result.added.concat(result.updated)
+    return h('div', { className: 'sd-csv-done' },
+      h('div', { className: 'sd-csv-stats' },
+        h('span', { className: 'stoa-chip', 'data-tone': 'good' }, result.added.length + ' added'),
+        result.updated.length ? h('span', { className: 'stoa-chip' }, result.updated.length + ' updated') : null,
+        result.held.length ? h('span', { className: 'stoa-chip', 'data-tone': 'warn' }, result.held.length + ' held') : null),
+      result.limit ? h('p', { className: 'stoa-sub', style: { margin: '8px 0 0' } }, result.limit) : null,
+      h('div', { className: 'stoa-btns', style: { marginTop: 10 } },
+        imported.length && onEnrich ? h(Btn, { kind: 'primary', onClick: () => onEnrich(imported) }, 'Enrich imported rows') : null,
+        h(Btn, { kind: imported.length ? 'quiet' : 'primary', onClick: onCancel }, 'Done')))
+  }
+  const batches = Math.max(1, Math.ceil(parsed.rows.length / MAP_CSV_BATCH))
+  const sample = parsed.rows.slice(0, 5)
+  return h('div', { className: 'sd-csv-preview' },
+    h('div', { className: 'sd-csv-summary' },
+      h('b', null, fileName),
+      h('span', { className: 'stoa-sub' },
+        plural(parsed.rows.length, 'row', 'rows') + ' ready · ' + plural(batches, 'batch', 'batches') + ' of up to ' + MAP_CSV_BATCH
+        + (parsed.skipped ? ' · ' + plural(parsed.skipped, 'blank row', 'blank rows') + ' skipped' : ''))),
+    h('div', { className: 'sd-csv-cols' },
+      parsed.matched.map(m => h('span', { key: m.field, className: 'sd-csv-col' },
+        h('b', null, fieldLabels[m.field] || m.field), ' ← ', m.header)),
+      parsed.ignored.length ? h('span', { className: 'stoa-sub' }, 'Ignored: ' + parsed.ignored.slice(0, 6).join(', ') + (parsed.ignored.length > 6 ? ' +' + (parsed.ignored.length - 6) : '')) : null),
+    h('div', { className: 'sd-csv-tablewrap' },
+      h('table', { className: 'sd-csv-table' },
+        h('thead', null, h('tr', null,
+          h('th', null, peopleMap ? 'Candidate' : 'Company'),
+          !peopleMap ? h('th', null, 'Domain') : null,
+          h('th', null, peopleMap ? 'Pool' : 'Segment'),
+          h('th', null, peopleMap ? 'Current title' : 'Headcount'),
+          h('th', null, peopleMap ? 'Current employer' : 'Uses today'),
+          h('th', null, peopleMap ? 'Reason to move' : 'Buying signal'))),
+        h('tbody', null, sample.map((r, i) => h('tr', { key: i },
+          h('td', null, h('b', null, r.company)),
+          !peopleMap ? h('td', null, r.domain || '—') : null,
+          h('td', null, r.segment || '—'),
+          h('td', null, r.size || '—'),
+          h('td', null, r.uses || '—'),
+          h('td', null, r.signal || '—')))))),
+    parsed.rows.length > 5 ? h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'Showing first 5 of ' + parsed.rows.length + ' rows.') : null,
+    h('div', { className: 'stoa-btns', style: { marginTop: 10 } },
+      h(Btn, { kind: 'primary', disabled: busy, onClick: onConfirm },
+        busy ? (progress || 'Importing…') : (confirmLabel || ('Import ' + plural(parsed.rows.length, 'row', 'rows')))),
+      h(Btn, { kind: 'quiet', disabled: busy, onClick: onCancel }, 'Cancel')))
+}
+
+/** Inline CSV import panel inside an existing Market Map. */
+function MapCsvImport({ market, pipe, peopleMap, onClose }) {
+  const [fileName, setFileName] = useState('')
+  const [parsed, setParsed] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState('')
+  const [result, setResult] = useState(null)
+  const inputRef = useRef(null)
+
+  const pickFile = event => {
+    const file = event.target.files && event.target.files[0]
+    if (!file) return
+    setResult(null); setError('')
+    if (file.size > MAP_CSV_MAX_BYTES) {
+      setParsed(null)
+      setError('That file is over 2 MB (' + (file.size / 1e6).toFixed(1) + ' MB). Split it into smaller parts.')
+      return
+    }
+    setFileName(file.name)
+    file.text().then(text => {
+      const out = parseMapCsv(text, peopleMap)
+      if (out.error) { setParsed(null); setError(out.error) }
+      else { setParsed(out); setError('') }
+    }).catch(() => { setParsed(null); setError('Stoa could not read that file.') })
+  }
+
+  const runImport = async () => {
+    if (!parsed || busy) return
+    setBusy(true); setError('')
+    try {
+      const acc = await uploadMapTargetsBatched(market.id, parsed.rows, pipe, (cur, tot) => {
+        setProgress(tot > 1 ? 'Importing batch ' + cur + ' of ' + tot + '…' : 'Importing…')
+      })
+      refresh()
+      setResult(acc)
+      host.notify({
+        kind: acc.held.length && !acc.added.length && !acc.updated.length ? 'info' : 'success',
+        message: 'Imported into ' + market.name + ': ' + acc.added.length + ' added'
+          + (acc.updated.length ? ', ' + acc.updated.length + ' updated' : '')
+          + (acc.held.length ? ', ' + acc.held.length + ' held by map limit' : '') + '.'
+      })
+    } catch (err) {
+      setError(why(err) || 'Stoa could not import that CSV.')
+      host.notifyError(err, 'CSV import failed')
+    }
+    setBusy(false); setProgress('')
+  }
+
+  const enrich = names => {
+    const sent = toChat(enrichImportedPrompt(market.name, names, peopleMap), null, 'maps')
+    if (sent) {
+      host.notify({ kind: 'info', message: 'Hermes is enriching the imported rows on ' + market.name + '.' })
+      onClose()
+    }
+  }
+
+  return h('div', { className: 'stoa-box stoa-mapform sd-csv-panel' },
+    h('div', { className: 'sd-csv-head' },
+      h('div', null,
+        h('div', { className: 'stoa-eyebrow' }, 'Import CSV'),
+        h('div', { className: 'stoa-name' }, 'Add ' + (peopleMap ? 'candidates' : 'companies') + ' to “' + market.name + '”')),
+      h(Btn, { kind: 'quiet', onClick: onClose }, 'Close')),
+    !parsed && !result ? h('div', { style: { marginTop: 8 } },
+      h('p', { className: 'stoa-sub', style: { margin: '0 0 10px' } },
+        peopleMap
+          ? 'Upload a CSV up to 2 MB with a candidate or name column (plus optional pool, title, employer, location, reason to move). Rows are uploaded in batches of 60.'
+          : 'Upload a CSV up to 2 MB with a company or name column (plus optional domain, website, segment, headcount, location, uses, signal). Rows are uploaded in batches of 60.'),
+      h('input', { ref: inputRef, type: 'file', accept: '.csv,text/csv', style: { display: 'none' }, onChange: pickFile }),
+      h('div', { className: 'stoa-btns', style: { marginTop: 0 } },
+        h(Btn, { kind: 'primary', onClick: () => inputRef.current && inputRef.current.click() }, 'Choose CSV file…'),
+        h(Btn, { kind: 'quiet', onClick: onClose }, 'Cancel'))) : null,
+    error ? h('p', { className: 'sd-csv-err' }, error) : null,
+    parsed || result ? h(MapCsvPreview, {
+      parsed, fileName, peopleMap, busy, progress, result,
+      onConfirm: runImport, onCancel: onClose, onEnrich: enrich
+    }) : null)
+}
+
+/** Side-rail drawer form to manually add a single company (or candidate) to a Market Map via POST /market/{id}/targets. */
+function TargetAddForm({ market, shape, pipe, peopleMap, onDone, onImportCsv }) {
+  const segList = []
+  const seenSeg = new Set()
+  for (const s of (market.defined_segments || market.segments || [])) {
+    if (s.name && !seenSeg.has(s.name)) { seenSeg.add(s.name); segList.push(s.name) }
+  }
+  const [v, setV] = useState({
+    company: '',
+    domain: '',
+    segment: segList[0] || '',
+    size: '',
+    location: '',
+    uses: '',
+    signal: '',
+    fitVal: 'auto'
+  })
+  const [busy, setBusy] = useState(false)
+  const set = key => ev => setV(now => ({ ...now, [key]: ev.target.value }))
+
+  const submit = async ev => {
+    ev.preventDefault()
+    if (!v.company.trim() || busy) return
+    setBusy(true)
+    const body = {
+      company: v.company.trim(),
+      segment: v.segment.trim(),
+      size: v.size.trim(),
+      location: v.location.trim(),
+      uses: v.uses.trim(),
+      signal: v.signal.trim(),
+      ...(v.fitVal !== 'auto' ? { fit: Number(v.fitVal) } : {})
+    }
+    if (!peopleMap && v.domain.trim()) body.domain = v.domain.trim()
+    try {
+      const res = await rest('/market/' + encodeURIComponent(market.id) + '/targets', { method: 'POST', body, ...(pipe ? inPipe(pipe) : {}) })
+      refresh()
+      if ((res.held || res.not_added || []).length && !(res.added || []).length && !(res.updated || []).length) {
+        host.notify({ kind: 'info', message: res.limit || 'This map is at its company limit. Raise it under Map facts to add more.' })
+      } else {
+        const verb = (res.updated || []).length && !(res.added || []).length ? 'Updated ' : 'Added '
+        host.notify({ kind: 'success', message: verb + v.company.trim() + ' on ' + market.name + '.' })
+        onDone()
+      }
+    } catch (error) {
+      host.notifyError(error, 'Could not add ' + (peopleMap ? 'candidate' : 'company'))
+    }
+    setBusy(false)
+  }
+
+  return h('div', { className: 'sd-target-add' },
+    h('div', { className: 'stoa-eyebrow' }, peopleMap ? 'NEW CANDIDATE' : 'NEW TARGET'),
+    h('div', { className: 'stoa-maph', style: { marginBottom: 10 } }, peopleMap ? 'Add candidate to map' : 'Add company to map'),
+    h('form', { className: 'stoa-form sd-target-edit', onSubmit: submit },
+      h('label', { 'data-wide': '1' },
+        h('small', { className: 'stoa-eyebrow' }, peopleMap ? 'Candidate name' : 'Company name'),
+        h('input', { className: 'stoa-field', autoFocus: true, required: true, value: v.company, placeholder: peopleMap ? 'Dana Whitfield' : 'Synctera', onChange: set('company') })),
+      !peopleMap ? h('label', { 'data-wide': '1' },
+        h('small', { className: 'stoa-eyebrow' }, 'Website domain'),
+        h('input', { className: 'stoa-field', value: v.domain, placeholder: 'synctera.com', onChange: set('domain') })) : null,
+      h('label', { 'data-wide': '1' },
+        h('small', { className: 'stoa-eyebrow' }, peopleMap ? 'Pool' : 'Segment'),
+        segList.length
+          ? h('select', { className: 'stoa-field', value: v.segment, onChange: set('segment') },
+              segList.map(name => h('option', { key: name, value: name }, name)))
+          : h('input', { className: 'stoa-field', value: v.segment, placeholder: peopleMap ? 'Pool name' : 'Segment name', onChange: set('segment') })),
+      h('label', null,
+        h('small', { className: 'stoa-eyebrow' }, peopleMap ? 'Current title' : 'Headcount'),
+        h('input', { className: 'stoa-field', value: v.size, placeholder: peopleMap ? 'VP Risk' : '180', onChange: set('size') })),
+      h('label', null,
+        h('small', { className: 'stoa-eyebrow' }, 'Location'),
+        h('input', { className: 'stoa-field', value: v.location, placeholder: 'City, State', onChange: set('location') })),
+      h('label', { 'data-wide': '1' },
+        h('small', { className: 'stoa-eyebrow' }, peopleMap ? 'Current employer' : (shape === 'roles' ? 'Works with' : 'Uses today')),
+        h('input', { className: 'stoa-field', value: v.uses, placeholder: peopleMap ? 'Current company' : 'Sardine', onChange: set('uses') })),
+      h('label', { 'data-wide': '1' },
+        h('small', { className: 'stoa-eyebrow' }, peopleMap ? 'Reason to move' : 'Buying signal'),
+        h('input', { className: 'stoa-field', value: v.signal, placeholder: peopleMap ? 'Team reorg, open to VP roles' : 'Hiring Head of Risk Ops', onChange: set('signal') })),
+      h('label', { 'data-wide': '1' },
+        h('small', { className: 'stoa-eyebrow' }, 'Fit (optional)'),
+        h('select', { className: 'stoa-field', value: v.fitVal, onChange: set('fitVal') },
+          h('option', { value: 'auto' }, 'Default (3 · Okay)'),
+          h('option', { value: '5' }, '5 · Strong (100)'),
+          h('option', { value: '4' }, '4 · Good (80)'),
+          h('option', { value: '3' }, '3 · Okay (60)'),
+          h('option', { value: '2' }, '2 · Weak (40)'),
+          h('option', { value: '1' }, '1 · Poor (20)'))),
+      h('div', { className: 'stoa-btns', style: { gridColumn: '1 / -1', marginTop: 6 } },
+        h(Btn, { type: 'submit', kind: 'primary', disabled: busy || !v.company.trim() }, busy ? 'Saving…' : (peopleMap ? 'Save candidate' : 'Save company')),
+        h(Btn, { kind: 'quiet', onClick: onDone }, 'Cancel'))),
+    onImportCsv ? h('div', { className: 'sd-target-addfoot' },
+      h('button', { type: 'button', className: 'sd-strat-link', onClick: onImportCsv }, 'Or import a CSV list')) : null)
+}
+
+/** Starting a map: either describe the market for Hermes, or start directly from a CSV without an AI chat turn. */
+function NewMap({ first, onClose, shape, onCreated }) {
   const role = shape === 'roles'
   const mapPipe = useContext(InPipe) || $pipe.get()        // on the page itself nothing names a pipeline but the one it is showing
+  const [tab, setTab] = useState('prompt')                 // 'prompt' | 'csv'
   const [goes, setGoes] = useState(() => (role ? $filter.get().group || '' : ''))       // the search it is for: the one the pipeline is narrowed to, to begin with
   const [findMore, setFindMore] = useState(true)        // look on the web for candidates, or keep to the people named in the request
   const [text, setText] = useState('')
+  const [mapName, setMapName] = useState('')
+  const [fileName, setFileName] = useState('')
+  const [parsed, setParsed] = useState(null)
+  const [csvErr, setCsvErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState('')
+  const [csvResult, setCsvResult] = useState(null)
+  const [createdMap, setCreatedMap] = useState(null)
+  const fileRef = useRef(null)
   // What is sent is what the form shows: a search remembered from the board's filter that is done, closed or another
   // pipeline's is not one of the choices, so the map is for a new search.
   const searches = ((useDesk().data || {}).groups || []).filter(row => row.status === 'open' || row.status === 'hold')
@@ -94,12 +483,99 @@ function NewMap({ first, onClose, shape }) {
     setText('')
     if (onClose) onClose()
   }
+  const pickCsv = event => {
+    const file = event.target.files && event.target.files[0]
+    if (!file) return
+    setCsvResult(null); setCsvErr('')
+    if (file.size > MAP_CSV_MAX_BYTES) {
+      setParsed(null)
+      setCsvErr('That file is over 2 MB (' + (file.size / 1e6).toFixed(1) + ' MB). Split it into smaller parts.')
+      return
+    }
+    setFileName(file.name)
+    if (!mapName.trim()) setMapName(file.name.replace(/\.csv$/i, '').replace(/[_-]+/g, ' ').trim())
+    file.text().then(raw => {
+      const out = parseMapCsv(raw, role)
+      if (out.error) { setParsed(null); setCsvErr(out.error) }
+      else { setParsed(out); setCsvErr('') }
+    }).catch(() => { setParsed(null); setCsvErr('Stoa could not read that file.') })
+  }
+  const createFromCsv = async () => {
+    const name = mapName.trim()
+    if (!name || !parsed || busy) return
+    setBusy(true); setCsvErr('')
+    try {
+      const segs = [...new Set(parsed.rows.map(r => r.segment).filter(Boolean))].slice(0, 12).map(s => ({ name: s }))
+      const defineBody = { name, segments: segs }
+      if (role) {
+        defineBody.rows = 'people'
+        if (search) defineBody.search = search
+      }
+      setProgress('Creating map…')
+      const created = await rest('/market/create', { method: 'POST', body: defineBody, ...(mapPipe ? inPipe(mapPipe) : {}) })
+      const marketId = created.market && created.market.id
+      if (!marketId) throw new Error('Map was not created')
+      setCreatedMap({ id: marketId, name: (created.market && created.market.name) || name })
+      const acc = await uploadMapTargetsBatched(marketId, parsed.rows, mapPipe, (cur, tot) => {
+        setProgress(tot > 1 ? 'Importing batch ' + cur + ' of ' + tot + '…' : 'Importing rows…')
+      })
+      refresh()
+      setCsvResult(acc)
+      if (onCreated) onCreated(marketId)
+      host.notify({
+        kind: 'success',
+        message: 'Created “' + name + '” with ' + plural(acc.added.length, role ? 'candidate' : 'company', role ? 'candidates' : 'companies') + '.'
+      })
+    } catch (err) {
+      setCsvErr(why(err) || 'Could not create map from CSV.')
+      host.notifyError(err, 'Could not create map from CSV')
+    }
+    setBusy(false); setProgress('')
+  }
+  const enrichNew = names => {
+    const name = (createdMap && createdMap.name) || mapName.trim()
+    const sent = toChat(enrichImportedPrompt(name, names, role), null, 'maps')
+    if (sent) {
+      host.notify({ kind: 'info', message: 'Hermes is enriching the imported rows on ' + name + '.' })
+      if (onClose) onClose()
+    }
+  }
   return h('div', { className: 'stoa-box stoa-mapform' },
-    h('label', { className: 'stoa-name', htmlFor: 'stoa-newmap' }, role ? (first ? 'Map the candidates for a role' : 'A new candidate map') : first ? 'Map your first market' : 'A new map'),
-    h('p', { className: 'stoa-sub', style: { margin: '4px 0 8px' } }, role ? 'Describe the role and who would fit it. Hermes splits the candidates into pools, finds people who could fill the role from public sources, each with their own fit and the evidence for it, and saves them as a map of its own. It takes a few minutes, and you can keep working while it does.' : 'Say what you sell and who you are after. Hermes names the market, splits it into segments, researches companies and saves it as a map of its own. It takes a few minutes, and you can keep working while it does.'),
-    h('textarea', { id: 'stoa-newmap', className: 'stoa-field stoa-maptext', rows: 3, autoFocus: !first, value: text, placeholder: role ? 'A Head of Events for a 40-person trade association in Columbus. Has run a 3,000-person annual show end to end. $130–150k, hybrid.' : 'We sell a fraud prevention tool to fintechs and marketplaces in the US with a small risk team.', onChange: event => setText(event.target.value) }),
-    role ? h(MapFor, { pipe: mapPipe, value: search, onChange: setGoes, web: findMore, onWeb: setFindMore }) : null,
-    h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: !text.trim(), onClick: go }, 'Have Hermes map it'), onClose ? h(Btn, { kind: 'quiet', onClick: onClose }, 'Cancel') : null))
+    h('div', { className: 'sd-newmap-head' },
+      h('label', { className: 'stoa-name', htmlFor: tab === 'prompt' ? 'stoa-newmap' : 'stoa-newmap-csvname' },
+        role ? (first ? 'Map the candidates for a role' : 'A new candidate map') : first ? 'Map your first market' : 'A new map'),
+      h('div', { className: 'stoa-tabs', style: { margin: 0 }, role: 'tablist', 'aria-label': 'How to start this map' },
+        h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'prompt', className: 'stoa-tab', 'data-on': tab === 'prompt' ? '1' : '0', onClick: () => setTab('prompt') }, 'Ask Hermes'),
+        h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'csv', className: 'stoa-tab', 'data-on': tab === 'csv' ? '1' : '0', onClick: () => setTab('csv') }, 'Start from CSV'))),
+    tab === 'prompt'
+      ? [
+        h('p', { key: 'p', className: 'stoa-sub', style: { margin: '6px 0 8px' } }, role ? 'Describe the role and who would fit it. Hermes splits the candidates into pools, finds people who could fill the role from public sources, each with their own fit and the evidence for it, and saves them as a map of its own. It takes a few minutes, and you can keep working while it does.' : 'Say what you sell and who you are after. Hermes names the market, splits it into segments, researches companies and saves it as a map of its own. It takes a few minutes, and you can keep working while it does.'),
+        h('textarea', { key: 'ta', id: 'stoa-newmap', className: 'stoa-field stoa-maptext', rows: 3, autoFocus: !first, value: text, placeholder: role ? 'A Head of Events for a 40-person trade association in Columbus. Has run a 3,000-person annual show end to end. $130–150k, hybrid.' : 'We sell a fraud prevention tool to fintechs and marketplaces in the US with a small risk team.', onChange: event => setText(event.target.value) }),
+        role ? h(MapFor, { key: 'mf', pipe: mapPipe, value: search, onChange: setGoes, web: findMore, onWeb: setFindMore }) : null,
+        h('div', { key: 'btns', className: 'stoa-btns' },
+          h(Btn, { kind: 'primary', disabled: !text.trim(), onClick: go }, 'Have Hermes map it'),
+          h(Btn, { onClick: () => setTab('csv') }, 'Start from CSV'),
+          onClose ? h(Btn, { kind: 'quiet', onClick: onClose }, 'Cancel') : null)
+      ]
+      : [
+        h('p', { key: 'cp', className: 'stoa-sub', style: { margin: '6px 0 8px' } },
+          role ? 'Upload a CSV of candidates to create a map right away without waiting for Hermes. You can enrich missing fields afterward.' : 'Upload a CSV of target companies to create a map right away without waiting for Hermes. You can enrich missing fields afterward.'),
+        h('label', { key: 'cn', style: { display: 'block', marginBottom: 8 } },
+          h('small', { className: 'stoa-eyebrow' }, 'Map name'),
+          h('input', { id: 'stoa-newmap-csvname', className: 'stoa-field', value: mapName, maxLength: 120, placeholder: role ? 'VP Engineering Candidates' : 'US Fintech Fraud Prevention', onChange: event => setMapName(event.target.value) })),
+        h('input', { key: 'fi', ref: fileRef, type: 'file', accept: '.csv,text/csv', style: { display: 'none' }, onChange: pickCsv }),
+        !parsed && !csvResult ? h('div', { key: 'cbtns', className: 'stoa-btns', style: { marginTop: 4 } },
+          h(Btn, { kind: 'primary', onClick: () => fileRef.current && fileRef.current.click() }, 'Choose CSV file…'),
+          onClose ? h(Btn, { kind: 'quiet', onClick: onClose }, 'Cancel') : null) : null,
+        csvErr ? h('p', { key: 'ce', className: 'sd-csv-err' }, csvErr) : null,
+        parsed || csvResult ? h(MapCsvPreview, {
+          key: 'cprev', parsed, fileName, peopleMap: role, busy, progress, result: csvResult,
+          confirmLabel: 'Create map & import ' + plural((parsed && parsed.rows.length) || 0, 'row', 'rows'),
+          onConfirm: createFromCsv,
+          onCancel: () => { setParsed(null); setCsvResult(null); setFileName(''); if (onClose) onClose() },
+          onEnrich: enrichNew
+        }) : null
+      ])
 }
 
 /** A map by the numbers, in a window over the page: what is on it and how complete it is, where it came from, what it
@@ -717,9 +1193,10 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
   const [lens, setLens] = useState('seg')
   const [pictureMode, setPictureMode] = useState(() => kept('mapview') || 'dial')
   const setViewMode = m => { setPictureMode(m); keep('mapview', m) }
-  const [mode, setMode] = useState('')      // a form open under the map's name: new | rename | delete
+  const [mode, setMode] = useState('')      // a form open under the map's name: new | rename | delete | facts | import
   const [draft, setDraft] = useState('')
   const [editingTarget, setEditingTarget] = useState('')
+  const [addingTarget, setAddingTarget] = useState(false)
   const [proofEdit, setProofEdit] = useState(false)
   const [busyCell, setBusyCell] = useState('')
   const [briefStep, setBriefStep] = useState(null)
@@ -750,7 +1227,7 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
     setSizeNow(kept('mapsize') || (shape === 'roles' ? 'named' : 'people'))
     setPictureMode(kept('mapview') || 'dial')
     setStratOpen(!((market.segments || []).some(s => (s.companies || []).length)) || Boolean(kept('mapstrat')))
-    setPicked([]); setFacet(null); setFind(''); setQuick('all'); setMode(''); setThesisOpen(false); setEditingTarget(''); setProofEdit(false); setBriefStep(null); preBriefRef.current = null
+    setPicked([]); setFacet(null); setFind(''); setQuick('all'); setMode(''); setThesisOpen(false); setEditingTarget(''); setAddingTarget(false); setProofEdit(false); setBriefStep(null); preBriefRef.current = null
   }, [market.id])
   const setWeights = next => { setWeightsNow(next); keep('mapweights', next) }
   const setSize = next => { setSizeNow(next); keep('mapsize', next) }
@@ -801,7 +1278,7 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
     }
     return true
   }
-  const pick = (id, many) => setPicked(now => (many ? (now.includes(id) ? now.filter(x => x !== id) : now.concat(id)) : now.length === 1 && now[0] === id ? [] : [id]))
+  const pick = (id, many) => { setAddingTarget(false); setPicked(now => (many ? (now.includes(id) ? now.filter(x => x !== id) : now.concat(id)) : now.length === 1 && now[0] === id ? [] : [id])) }
   const send = (verb, companies, extra, said) => {
     if (!companies.length || busy) return Promise.resolve(null)
     setBusy(verb)
@@ -866,6 +1343,13 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
       .catch(error => host.notifyError(error, 'Not reset'))
   }
   const save = share => { setSaving(share ? 'share' : 'own'); savePage(market, share, pipe).then(() => setSaving('')) }
+  const exportCsv = share => { setSaving(share ? 'csv-share' : 'csv'); saveCsv(market, share, pipe).then(() => setSaving('')) }
+  const openAddDrawer = () => {
+    setPicked([])
+    setEditingTarget('')
+    setAddingTarget(true)
+    requestAnimationFrame(() => { const panel = rail.current; if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) })
+  }
   const facetBtn = (kind, value, label, big, pct, text, small) => {
     const on = Boolean(facet) && facet.kind === kind && facet.value === value
     return h('button', { type: 'button', key: kind + value, className: 'stoa-mapfacet', 'aria-pressed': on, title: on ? 'Show every company again' : 'Light up these companies on the map',
@@ -1008,7 +1492,13 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
   const label = text => h('div', { className: 'stoa-sechead', style: { padding: '0 0 6px' } }, h('span', { className: 'stoa-eyebrow' }, text))
 
   let side
-  if (chosen.length === 1 && mapSay.people) {
+  if (addingTarget) {
+    side = h(TargetAddForm, {
+      market, shape, pipe, peopleMap: Boolean(mapSay.people),
+      onDone: () => setAddingTarget(false),
+      onImportCsv: () => { setAddingTarget(false); setMode('import') }
+    })
+  } else if (chosen.length === 1 && mapSay.people) {
     const c = chosen[0]
     side = h(MapPerson, { c, market, pipe, busy: Boolean(busy), actions: actions([c]), open: c.status === 'tracked' && c.deal ? () => openRecord(c.deal, c.deal_pipeline) : null, move: segment => act.move(c, segment), close: () => setPicked([]), onVerifyCell: act.verifyCell, onResetFit: () => act.resetFit(c) })
   } else if (chosen.length === 1) {
@@ -1108,11 +1598,16 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
           title: 'Step through this map chapter by chapter: territory, incumbent turf, proof, timing, and first calls',
           onClick: () => (briefStep !== null ? exitBriefing() : startBriefing()) }, briefStep !== null ? 'Exit briefing' : 'Briefing'),
         h(Btn, { title: 'This map by the numbers: what is on it, where it came from, what it has cost, and its limits', onClick: () => setMode('facts') }, 'Map facts'),
+        h(Btn, { title: 'Upload a CSV of ' + (mapSay.people ? 'candidates' : 'companies') + ' directly into this map', onClick: () => setMode(mode === 'import' ? '' : 'import') }, 'Import CSV'),
+        h(Btn, { disabled: Boolean(saving), title: 'Download this map as a spreadsheet-safe CSV', onClick: () => exportCsv(false) }, saving === 'csv' ? 'Exporting…' : 'Export CSV'),
         SDK.onPreview ? h(Btn, { title: 'Preview the shareable map page inside Stoa', onClick: () => SDK.onPreview({ kind: 'map', id: market.id, name: market.name, pipeline: $pipe.get() || '' }) }, 'Preview') : null,
         h(Btn, { disabled: Boolean(saving), title: 'The whole map as one web page, with buyers\' names and what is in your pipeline', onClick: () => save(false) }, saving === 'own' ? 'Saving…' : 'Download page'),
-        h(Btn, { disabled: Boolean(saving), title: 'The same page without buyers\' names or your pipeline: the one to host or send to a client', onClick: () => save(true) }, saving === 'share' ? 'Saving…' : 'Download a copy to share'))),
+        h(Menu, { label: 'Share', right: true, title: 'Download a client-ready copy without buyers\' names or pipeline status' },
+          h(MenuItem, { title: 'Export shareable CSV', sub: 'Omits buyer names, titles, and pipeline status', onClick: () => exportCsv(true) }),
+          h(MenuItem, { title: 'Download a copy to share', sub: 'Standalone HTML page without buyers\' names or pipeline status', onClick: () => save(true) })))),
     mode === 'facts' ? h(MapFacts, { market, onClose: () => setMode(''), onFill: act.fill }) : null,
-    mode === 'new' ? h(NewMap, { shape, onClose: () => setMode('') }) : null,
+    mode === 'import' ? h(MapCsvImport, { market, pipe, peopleMap: Boolean(mapSay.people), onClose: () => setMode('') }) : null,
+    mode === 'new' ? h(NewMap, { shape, onClose: () => setMode(''), onCreated: id => { if (onMarket) onMarket(id); setMode('') } }) : null,
     mode === 'rename' ? h('form', { className: 'stoa-box stoa-mapform', onSubmit: event => { event.preventDefault(); if (draft.trim() && draft.trim() !== market.name) manage('rename', { name: draft.trim() }, result => 'The map is now called ' + result.name + '.') } },
       h('label', { className: 'stoa-name', htmlFor: 'stoa-mapname' }, 'What this map is called'),
       h('div', { className: 'stoa-pathrow', style: { marginTop: 8 } },
@@ -1213,7 +1708,10 @@ function MarketMap({ market, markets, onMarket, shape, openRecord }) {
               MAP_BANDS.map(name => { const group = list.filter(c => c.band === name); if (!group.length) return null
                 return facetBtn('size', name, name + ' people', Math.round(100 * group.length / list.length) + '%', Math.round(100 * group.length / list.length), name + ' people', group.length + ' · fit ' + Math.round(group.reduce((sum, c) => sum + c.score, 0) / group.length)) })]
               : h('p', { className: 'stoa-sub stoa-mapnote' }, 'No headcounts recorded yet. Ask Hermes to add each company\'s size.'))),
-        h('div', { className: 'stoa-sechead', style: { padding: '0 0 6px', marginTop: 22 } }, h('span', { className: 'stoa-eyebrow' }, 'The ' + (mapSay.things || 'companies')), h('span', { className: 'stoa-sub' }, showing.length + ' of ' + list.length + ' showing')),
+        h('div', { className: 'stoa-sechead', style: { padding: '0 0 8px', marginTop: 22 } },
+          h('span', { className: 'stoa-eyebrow' }, 'The ' + (mapSay.things || 'companies')),
+          h('span', { className: 'stoa-sub' }, showing.length + ' of ' + list.length + ' showing'),
+          h(Btn, { kind: 'primary', style: { marginLeft: 'auto' }, onClick: openAddDrawer }, '+ Add ' + (mapSay.people ? 'candidate' : 'company'))),
         h('div', { className: 'stoa-maptablewrap' }, h('table', { className: 'stoa-maptable' },
           h('colgroup', null, h('col', { style: { width: 36 } }), cols.map(col => h('col', { key: col[0], style: col[2] ? { width: col[2] } : undefined }))),
           h('thead', null, h('tr', null, h('th', null), cols.map(col =>
@@ -1246,12 +1744,15 @@ function Market({ market, sessionId, compact }) {
   const numbers = market.numbers
   const [saving, setSaving] = useState('')
   const save = share => { setSaving(share ? 'share' : 'own'); savePage(market, share, pipe).then(() => setSaving('')) }
+  const exportCsv = share => { setSaving(share ? 'csv-share' : 'csv'); saveCsv(market, share, pipe).then(() => setSaving('')) }
   return h('div', null,
     h('div', { className: 'stoa-name', style: { fontSize: compact ? 14 : 16 } }, market.name),
     h('div', { className: 'stoa-sub' }, [plural(numbers.companies, 'company', 'companies'), numbers.in_pipeline + ' in the pipeline',
       numbers.with_signal ? numbers.with_signal + ' with a signal' : '', numbers.buyers_named ? plural(numbers.buyers_named, 'buyer named', 'buyers named') : '']
       .filter(Boolean).join(' · ')),
     compact ? null : h('div', { className: 'stoa-btns', style: { margin: '8px 0 4px' } },
+      h(Btn, { disabled: Boolean(saving), title: 'Download this map as a spreadsheet-safe CSV', onClick: () => exportCsv(false) }, saving === 'csv' ? 'Exporting…' : 'Export CSV'),
+      h(Btn, { disabled: Boolean(saving), title: 'Download a shareable CSV without buyers\' names or pipeline status', onClick: () => exportCsv(true) }, saving === 'csv-share' ? 'Exporting…' : 'Share CSV'),
       h(Btn, { disabled: Boolean(saving), title: 'The whole map as one web page, with buyers\' names and what is in your pipeline', onClick: () => save(false) }, saving === 'own' ? 'Saving…' : 'Download page'),
       h(Btn, { disabled: Boolean(saving), title: 'The same page without buyers\' names or your pipeline: the one to host or send to a client', onClick: () => save(true) }, saving === 'share' ? 'Saving…' : 'Download a copy to share')),
     market.reading && !compact ? h('p', { className: 'stoa-reading' }, market.reading) : null,

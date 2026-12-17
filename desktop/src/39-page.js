@@ -945,7 +945,7 @@ function Page() {
         ? h(MarketMap, { market, markets: state.markets, onMarket: setMarketId, shape: state.playbook.shape,
           // a company added as a lead may be in the lead pipeline, not this one: show that one, then open it
           openRecord: (id, pipe) => { if (pipe && pipe !== state.pipeline && (state.pipelines || []).some(one => one.id === pipe)) showPipe(pipe); openRecord(id) } })
-        : h('div', { style: { maxWidth: 720 } }, h(NewMap, { first: true, shape: state.playbook.shape }))) : null,
+        : h('div', { style: { maxWidth: 720 } }, h(NewMap, { first: true, shape: state.playbook.shape, onCreated: setMarketId }))) : null,
       !paged && tab === 'reports' ? h(Reports, { state, openRecord }) : null,
     tab === 'setup' ? (window.__stoaOpenSetup ? h(SetupElsewhere, { back: () => setTab('today') }) : h(Setup, { state, go: what => { if (what === 'add') add() } })) : null),
     activeInspect ? h('div', { key: 'insp-scrim', className: 'stoa-insp-scrim', onClick: closeInspect }) : null,

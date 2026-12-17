@@ -1631,19 +1631,115 @@ class Markets:
         return {"ok": True, "posted": True, "note": "The map is posted with an Add to pipeline button on each company. "
                                                     "Do not repeat it; one line is enough."}
 
+    def csv_rows(self, market_id: str, share: bool = False) -> tuple:
+        """``(header, rows)`` for a formula-safe CSV of a market map. ``share`` omits buyer names/titles and pipeline status."""
+        market = self._market(market_id)
+        if market is None:
+            return [], []
+        criteria = market["detail"].get("criteria") or []
+        people_map = self.rows_of(market) == PEOPLE
+        everything = self.targets(market["id"])
+        rows = [r for r in everything if r["status"] != "dismissed"]
+        ordered = [r for _, group in by_segment(market, rows) for r in group]
+        if people_map:
+            header = ["Candidate", "Pool", "Fit", "Current title", "Current employer", "Location",
+                      "Reason to move", "Signal date", "Why", "Source"]
+            if not share:
+                header.append("Pipeline status")
+        else:
+            header = ["Company", "Domain", "Segment", "Fit", "Headcount", "Location", "Uses today",
+                      "Buying signal", "Signal date", "Why", "Source"]
+            if not share:
+                header.extend(["Buyer", "Buyer title", "Pipeline status"])
+        header.extend(c["label"] for c in criteria)
+        out_rows = []
+        for r in ordered:
+            detail = r.get("detail") or {}
+            fit_score = max(1, min(int(r.get("fit") or 3), 5)) * 20
+            signal_dt = detail.get("signal_date", "") if r.get("signal") else ""
+            status_text = "in the pipeline" if r.get("status") == "tracked" else r.get("status") or "new"
+            if people_map:
+                line = [
+                    r.get("company") or "",
+                    r.get("segment") or "Unsorted",
+                    str(fit_score),
+                    r.get("size") or "",
+                    detail.get("uses") or "",
+                    r.get("location") or "",
+                    r.get("signal") or "",
+                    signal_dt,
+                    r.get("why") or "",
+                    r.get("source") or "",
+                ]
+                if not share:
+                    line.append(status_text)
+            else:
+                hc = headcount(r.get("size") or "")
+                buyer = (detail.get("people") or [{}])[0] if detail.get("people") else {}
+                line = [
+                    r.get("company") or "",
+                    r.get("domain") or "",
+                    r.get("segment") or "Unsorted",
+                    str(fit_score),
+                    str(hc) if hc else (r.get("size") or ""),
+                    r.get("location") or "",
+                    detail.get("uses") or "",
+                    r.get("signal") or "",
+                    signal_dt,
+                    r.get("why") or "",
+                    r.get("source") or "",
+                ]
+                if not share:
+                    line.extend([buyer.get("name") or "", buyer.get("title") or "", status_text])
+            checked = detail.get("criteria") or {}
+            for c in criteria:
+                if c["key"] not in checked:
+                    line.append("")
+                else:
+                    val = checked.get(c["key"])
+                    if isinstance(val, str) and val.strip():
+                        line.append("Yes: " + val.strip())
+                    elif val:
+                        line.append("Yes")
+                    else:
+                        line.append("No")
+            out_rows.append(line)
+        return header, out_rows
+
+    def export_csv_text(self, market_id: str, share: bool = False) -> tuple:
+        """Render the market map as an RFC 4180 formula-safe CSV string, returning ``(csv_text, row_count)``."""
+        import csv
+        import io
+        header, rows = self.csv_rows(market_id, share=share)
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\r\n")
+        writer.writerow([st.spreadsheet_safe(cell) for cell in header])
+        writer.writerows([st.spreadsheet_safe(cell) for cell in row] for row in rows)
+        return out.getvalue(), len(rows)
+
     def export(self, args: dict) -> dict:
-        """Write the map as one self-contained web page: the thing to send to a colleague or a client."""
+        """Write the map as one self-contained web page (default) or CSV (`format='csv'`)."""
         market = self._market(args.get("market"))
         if market is None:
             return self._missing(args.get("market"))
-        from . import page
         share = bool(args.get("share"))
-        html = page.render(self.summary(market["id"]), self.desk.playbook().terms, share=share)
+        fmt = str(args.get("format") or "html").strip().lower()
         folder = self.desk.data_dir / "exports"
         folder.mkdir(parents=True, exist_ok=True)
+        if fmt == "csv":
+            csv_text, row_count = self.export_csv_text(market["id"], share=share)
+            path = folder / ("%s%s-%s.csv" % (market["id"], "-share" if share else "", st.today()))
+            path.write_text(csv_text, encoding="utf-8")
+            return {"ok": True, "path": str(path), "bytes": len(csv_text.encode("utf-8")), "rows": row_count, "format": "csv",
+                    "note": "CSV file with %d rows. %s" % (
+                        row_count,
+                        "This version leaves out buyers' names and pipeline status." if share
+                        else "This version names buyers and shows what is in the pipeline; pass share=true for one that does not.")}
+        from . import page
+        html = page.render(self.summary(market["id"]), self.desk.playbook().terms, share=share)
         path = folder / ("%s%s-%s.html" % (market["id"], "-share" if share else "", st.today()))
         path.write_text(html, encoding="utf-8")
-        return {"ok": True, "path": str(path), "bytes": len(html.encode("utf-8")),
+        return {"ok": True, "path": str(path), "bytes": len(html.encode("utf-8")), "format": "html",
                 "note": "One file, no outside requests. %s" % (
                     "This version leaves out buyers' names and pipeline status." if share
                     else "This version names buyers and shows what is in the pipeline; pass share=true for one that does not.")}
