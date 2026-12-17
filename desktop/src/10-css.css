@@ -1268,7 +1268,7 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-triage-pri, .stoa-triage-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .stoa-triage-zero { padding: 42px 24px; text-align: center; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-xl); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
 .stoa-triage-zero-ico { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-bottom: 10px; border-radius: 50%; background: color-mix(in srgb, var(--ui-green-bright, #34C759) 14%, transparent); color: var(--ui-green, #248A3D); font-size: 20px; font-weight: 700; }
-/* Live Call Mode (Pre-Call Brief -> Live Scratchpad -> Atomic Wrap-Up · ⇧⌘C) */
+/* Live Call Mode (Pre-Call Brief -> Live Scratchpad -> Atomic Wrap-Up · ⇧⌘L) */
 .stoa-insp[data-call="1"] { width: min(580px, 95vw); }
 @media (min-width: 980px) { .stoa-page:has(.stoa-insp[data-call="1"]) .stoa-dockzone { padding-right: 600px; } }
 @media (min-width: 1180px) {
