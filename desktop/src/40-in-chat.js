@@ -42,7 +42,13 @@ function SetupElsewhere({ back }) {
   useEffect(() => { window.__stoaOpenSetup(); back() }, [])
   return null
 }
-if (STANDALONE) window.__stoaSetup = SetupAlone
+function CsvMapperAlone({ job, onClose }) {
+  return h('div', { className: 'stoa', style: { margin: '8px 0' } }, h(Style), h(CsvMapper, { job, onClose }))
+}
+if (STANDALONE) {
+  window.__stoaSetup = SetupAlone
+  window.__stoaCsvMapper = CsvMapperAlone
+}
 
 function TodayInChat({ attrs, sessionId }) {
   const pipe = pipeAttr(attrs)

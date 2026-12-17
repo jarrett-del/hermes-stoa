@@ -199,6 +199,7 @@ function Page() {
   const boardViewsAll = useValue($savedViews)
   const triageOn = useValue($triage)
   const callModeId = useValue($callMode)
+  const csvMap = useValue($csvMap)
   const tab = rawTab === 'activity' ? 'today' : rawTab === 'database' ? 'pipeline' : rawTab
   // What is open on a page of its own: a record, a group or a company, in the order they were opened, so Back
   // goes to the one before. Empty: the tab's own list is on screen.
@@ -885,7 +886,7 @@ function Page() {
       pipes.length > 1 ? h('div', { className: 'stoa-pipes', role: 'tablist', 'aria-label': 'Pipelines' }, pipes.map(item =>
         h('button', { type: 'button', key: item.id, role: 'tab', 'aria-selected': item.id === state.pipeline, className: 'stoa-pipe', 'data-on': item.id === state.pipeline ? '1' : '0',
           title: item.title + ': its own ' + 'records and its own playbook', onClick: () => showPipe(item.id) }, item.name, h('small', null, String(item.open))))) : null,
-      !paged && !(welcome && (tab === 'today' || tab === 'pipeline') && !waiting) ? h('header', { className: 'stoa-vhead' },
+      !paged && !(welcome && (tab === 'today' || tab === 'pipeline') && !waiting && !csvMap) ? h('header', { className: 'stoa-vhead' },
         h('div', { className: 'stoa-vhead-left' },
           !HOST_NAV ? h('button', { type: 'button', className: 'stoa-vhead-railbtn', title: railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-label': railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-pressed': railOpen, onClick: toggleRail }, h(RailGlyph, { name: 'sidebar', size: 15 })) : null,
           h('h1', { className: 'stoa-vhead-title', 'data-calm': calmHead ? '1' : '0' }, vheadTitle),
@@ -908,9 +909,9 @@ function Page() {
             : null,
           welcome || HOST_SEARCH ? null : h(Search, { go, terms: pb.terms }),
           tab === 'pipeline' && !welcome ? h(Btn, { kind: 'primary', onClick: add }, '+  New ' + pb.terms.deal) : null)) : null,
-      (tab === 'today' || tab === 'pipeline') && welcome && !waiting ? h(Welcome, { skip, ink }) : null,
+      (tab === 'today' || tab === 'pipeline') && welcome && !waiting && !csvMap ? h(Welcome, { skip, ink }) : null,
       paged ? h('div', { ref: split }, sheet) : null,
-      !paged && tab === 'today' && (!welcome || waiting) ? (
+      !paged && tab === 'today' && (!welcome || waiting || csvMap) ? (
         todaySub === 'activity'
           ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
               h(ActivityLog, { state, openRecord }), side)
@@ -918,7 +919,9 @@ function Page() {
             ? h('div', { ref: split },
                 h(TriageView, { state, inspectId, setOpenId: openRecord, openCall: startCall, onExit: () => $triage.set(false), setTab }))
             : h('div', { className: 'stoa-split', ref: split, 'data-side': side || state.deals.length ? '1' : '0' },
-                state.deals.length || waiting || (day.to_bill || []).length ? h(Today, { state, openId: inspectId, setOpenId: openRecord, openClient, setTab, cashShown }) : nothing,
+                h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+                  csvMap ? h(CsvMapper, { job: csvMap, onClose: () => $csvMap.set(null) }) : null,
+                  state.deals.length || waiting || (day.to_bill || []).length ? h(Today, { state, openId: inspectId, setOpenId: openRecord, openClient, setTab, cashShown }) : (csvMap ? null : nothing)),
                 side || (state.deals.length ? h(Ahead, { state, setOpenId: openRecord }) : null))
       ) : null,
       !paged && tab === 'pipeline' && (!welcome || waiting) ? (
