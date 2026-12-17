@@ -209,10 +209,14 @@ function DbFilter({ filter, columns, rows, change, remove }) {
 
 /** What changing a cell saves, or null where the cell only shows something worked out from elsewhere.
  *  Every save goes the way the record's own page saves it, so it is logged there and can be taken back. */
-function dbEditor(thing, row, col, pb) {
+function dbEditor(thing, row, col, pb, onConflict) {
   const key = col.key
   const send = (path, body) => rest(path, { method: 'POST', body }).then(result => { refresh(); if (result && result.last) offerUndo(result.last); return result || true })
-    .catch(error => { host.notifyError(error, 'Stoa could not save that'); return null })
+    .catch(error => {
+      const conflict = error && ((error.body && error.body.conflict) || error.conflict)
+      if (conflict && onConflict) { onConflict(conflict); return null }
+      host.notifyError(error, 'Stoa could not save that'); return null
+    })
   const update = body => act(row.id, { verb: 'update', ...body })
   if (thing === 'deals') {
     if (key === 'stage') return row.state === 'open' ? { kind: 'choice', options: pb.stages.map(stage => [stage.id, stage.label]), value: row.stage_id, save: value => act(row.id, { verb: 'move', stage: value }) } : null
@@ -298,7 +302,7 @@ function DbCell({ row, col, thing, pb, currency, open, editor, editing, patched,
 }
 
 /** What can be done to the rows that are ticked: the same change to each, said once. */
-function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exportRows, copyEmails, emails }) {
+function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exportRows, copyEmails, emails, onMerge }) {
   const [doing, setDoing] = useState(null)      // { kind, value, due } while a change is being filled in
   const [busy, setBusy] = useState(false)
   const n = picked.length
@@ -383,6 +387,7 @@ function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exp
           start('lost', 'Close ' + pb.lost.label.toLowerCase())
         ] : [])
         .concat(targets.length ? [h(Btn, { key: 'track', kind: 'go', disabled: busy, title: 'Open a ' + pb.terms.deal + ' for each company that is on a map and not yet in the pipeline', onClick: track }, busy ? 'Adding…' : 'Add ' + targets.length + ' to the pipeline')] : [])
+        .concat(n === 2 && onMerge ? [h(Btn, { key: 'merge', kind: 'primary', disabled: busy, title: 'Merge these 2 duplicate ' + noun[1], onClick: () => onMerge(picked) }, 'Merge 2')] : [])
         .concat([
           h(Btn, { key: 'ask', kind: 'go', disabled: busy, onClick: () => prefillBulkPrompt(noun[1], picked) }, '✦  Ask Stoa'),
           h('span', { key: 'gap', className: 'stoa-grow' }),
@@ -401,6 +406,7 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
   const [editing, setEditing] = useState(null)          // the cell being changed: { row, col }
   const [patches, setPatches] = useState({})            // what was just saved, shown until the desk answers with it
   const [picked, setPicked] = useState(() => new Set()) // the rows ticked
+  const [collision, setCollision] = useState(null)      // contact email collision: { source, target, name, email }
   const lastPick = useRef(null)
   // Where you were (accounts, deals or people; the view, its filters and columns) is there when you come back.
   useEffect(() => {
@@ -550,7 +556,7 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
       return h('tr', { key, 'data-on': on ? '1' : '0' },
         [h('td', { key: '@tick', className: 'stoa-dbtick' }, h('input', { type: 'checkbox', checked: on, 'aria-label': (on ? 'Untick ' : 'Tick ') + (row.name || 'this row'),
           onChange: () => {}, onClick: event => tick(row, event) }))].concat(cols.map(col => {
-          const editor = dbEditor(thing, row, col, pb), here = Boolean(editing) && editing.row === key && editing.col === col.key
+          const editor = dbEditor(thing, row, col, pb, setCollision), here = Boolean(editing) && editing.row === key && editing.col === col.key
           return h(DbCell, { key: col.key, row, col, thing, pb, currency: data.currency, open: { ...open, row: opener(row) }, editor, editing: here,
             patched: (patches[key] || {})[col.key], suggestions: suggestions[col.key],
             edit: () => setEditing({ row: key, col: col.key }),
@@ -603,13 +609,24 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
       look.filters.map((filter, index) => h(DbFilter, { key: index + ':' + filter.field, filter, columns, rows,
         change: next => set({ filters: look.filters.map((item, at) => (at === index ? next : item)) }), remove: () => set({ filters: look.filters.filter((item, at) => at !== index) }) })),
       h(Btn, { kind: 'quiet', onClick: () => set({ filters: [] }) }, 'Clear filters')) : null,
+    collision ? h('div', { className: 'stoa-collision-bar', role: 'alert' },
+      h('span', null, h('b', null, collision.email || 'That email'), ' already belongs to ', h('b', null, collision.name || 'another contact'), ' on the desk.'),
+      h('span', { className: 'stoa-collision-acts' },
+        h(Btn, { kind: 'primary', onClick: () => openMergeModal({ kind: 'person', primaryId: collision.target, duplicateId: collision.source, onDone: () => setCollision(null) }) }, 'Merge contacts'),
+        h(Btn, { kind: 'quiet', onClick: () => setCollision(null) }, 'Dismiss'))) : null,
     rows.length === 0
       ? h('div', { className: 'stoa-box stoa-sub' }, thing === 'people' ? 'Nobody is on the desk yet. People appear here as they are added to a ' + pb.terms.deal + '.' : 'Nothing here yet. It fills in as ' + pb.terms.deals + ' are added.')
       : shown.length === 0
         ? h('div', { className: 'stoa-box stoa-sub' }, 'No ' + noun[1] + ' match what you are looking for.  ',
           h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => set({ filters: [], search: '' }) }, 'Show them all'))
         : [h('div', { key: 'table', className: 'stoa-dbwrap' }, h('table', { className: 'stoa-db' }, head, h('tbody', null, body))),
-          ticked.length ? h(DbBulk, { key: 'bulk', thing, picked: ticked, pb, data, noun, suggestions, emails, onDone: () => {}, clear: () => setPicked(new Set()), exportRows: csv, copyEmails }) : null],
+          ticked.length ? h(DbBulk, { key: 'bulk', thing, picked: ticked, pb, data, noun, suggestions, emails, onDone: () => {}, clear: () => setPicked(new Set()), exportRows: csv, copyEmails,
+            onMerge: pair => {
+              const mergeKind = thing === 'deals' ? 'deal' : thing === 'people' ? 'person' : 'org'
+              const pId = mergeKind === 'org' ? pair[0].name : keyOf(pair[0])
+              const dId = mergeKind === 'org' ? pair[1].name : keyOf(pair[1])
+              openMergeModal({ kind: mergeKind, primaryId: pId, duplicateId: dId, onDone: () => setPicked(new Set()) })
+            } }) : null],
     h('div', { className: 'stoa-dbfoot' }, h('span', { className: 'stoa-num' }, figure),
       h('span', { className: 'stoa-sub' }, look.sort ? 'Sorted by ' + (columns.find(col => col.key === look.sort.field) || { label: '' }).label.toLowerCase() + (look.sort.dir === 'asc' ? ', lowest first' : ', highest first') + '. Press a heading to change it.' : 'Press a heading to sort by it.')))
 }

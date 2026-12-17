@@ -564,6 +564,7 @@ function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRe
           'aria-label': 'Where the work stands', title: 'Where the work stands', onChange: event => run({ verb: 'update', delivery: event.target.value }) },
         deal.delivery_stages.map(stage => h('option', { key: stage.id, value: stage.id }, stage.label))) : null,
         !open ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => run({ verb: 'reopen' }) }, 'Reopen') : null,
+        h(Btn, { kind: 'quiet', disabled: busy, title: 'Merge this record with a duplicate', onClick: () => openMergeModal({ kind: 'deal', primaryId: deal.id, onDone: result => { if (result && result.deal && result.deal.id !== deal.id && openRecord) openRecord(result.deal.id) } }) }, 'Merge'),
         (SDK.RecordRemove ? h(SDK.RecordRemove, { deal, pipeline: (shown && shown.pipeline) || '', close: gone || back }) : h(RemoveRecord, { deal, after: gone || back })))),
     !inCall && nextForm && active ? h('div', { className: 'stoa-box', style: { marginTop: 10 } }, h(NextStep, { deal, mode: nextForm === 'done' && deal.next_step ? 'done' : 'plan',
       lead: justWon ? pb.won.label + ', and now in ' + phase + '. What is the first ' + phase + ' step?' + (deal.next_step ? ' It replaces “' + deal.next_step + '”.' : '') : '',

@@ -78,6 +78,8 @@ const $activeDeal = atom(null) // deal currently inspected in drawer or open ful
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
+const $mergeModal = atom(null) // side-by-side record merge modal: null | { kind: 'deal' | 'person' | 'org', primaryId, duplicateId, onDone }
+const openMergeModal = opts => $mergeModal.set(opts && typeof opts === 'object' ? { kind: opts.kind || 'deal', primaryId: opts.primaryId || '', duplicateId: opts.duplicateId || '', onDone: opts.onDone || null } : null)
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
@@ -5049,6 +5051,47 @@ button.stoa-replabel { cursor: pointer; } button.stoa-replabel:hover { color: va
 .sd-brief-pill em { font-style: normal; opacity: .7; font-variant-numeric: tabular-nums; }
 .sd-brief-kbd { font: 500 11px var(--stoa-mono); color: var(--ui-text-tertiary); white-space: nowrap; }
 @container sdgtm (max-width: 720px) { .sd-brief-body { grid-template-columns: minmax(0, 1fr); } .sd-brief-kbd { display: none; } }
+/* Side-by-side Merge Modal (aligned with approved Stitch design) */
+.stoa-mmodal-back { position: fixed; inset: 0; z-index: var(--stoa-z-top); display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--sd-backdrop, rgba(15, 23, 42, .35)); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); animation: stoa-fade .14s ease both; }
+.stoa-mmodal { width: min(780px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r-lg); background: var(--ui-bg-elevated, var(--stoa-page)); box-shadow: 0 20px 48px rgba(0, 0, 0, .18), 0 4px 12px rgba(0, 0, 0, .08); animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-mmodal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 20px 24px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-mmodal-title { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.015em; line-height: 24px; color: var(--ui-text-primary); }
+.stoa-mmodal-sub { margin: 4px 0 0; font-size: 13px; line-height: 18px; color: var(--ui-text-secondary); }
+.stoa-mmodal-body { flex: 1; min-height: 0; overflow-y: auto; }
+.stoa-mmodal-cols { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--ui-stroke-secondary); background: color-mix(in srgb, var(--ui-bg-card) 65%, transparent); }
+.stoa-mmodal-col { padding: 16px 24px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.stoa-mmodal-col + .stoa-mmodal-col { border-left: 1px solid var(--ui-stroke-secondary); }
+.stoa-mmodal-coltop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stoa-mmodal-colname { font-size: 15px; font-weight: 600; letter-spacing: -.01em; color: var(--ui-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-mmodal-colmeta { font-size: 12px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-mmodal-badge { flex: none; padding: 2px 8px; border-radius: var(--stoa-r-xs); font-size: 12px; font-weight: 500; line-height: 16px; white-space: nowrap; }
+.stoa-mmodal-badge[data-role="primary"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-mmodal-badge[data-role="archive"] { background: var(--ui-control-hover-background); border: 1px solid var(--ui-stroke-secondary); color: var(--ui-text-secondary); }
+.stoa-mmodal-row { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-mmodal-row:last-child { border-bottom: 0; }
+.stoa-mmodal-opt { display: flex; align-items: center; gap: 12px; padding: 12px 24px; cursor: pointer; min-width: 0; transition: background-color .14s ease; }
+.stoa-mmodal-opt + .stoa-mmodal-opt { border-left: 1px solid var(--ui-stroke-secondary); }
+.stoa-mmodal-opt:hover { background: var(--ui-row-hover-background); }
+.stoa-mmodal-opt input[type="radio"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--stoa-accent); cursor: pointer; }
+.stoa-mmodal-opttext { display: flex; flex-direction: column; min-width: 0; }
+.stoa-mmodal-optlabel { font-size: 11px; font-weight: 500; line-height: 14px; color: var(--ui-text-tertiary); }
+.stoa-mmodal-optval { font-size: 13px; line-height: 18px; color: var(--ui-text-primary); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.stoa-mmodal-optval[data-empty="1"] { color: var(--ui-text-tertiary); }
+.stoa-mmodal-summary { padding: 14px 24px; border-top: 1px solid var(--ui-stroke-secondary); background: var(--ui-bg-elevated, var(--stoa-page)); }
+.stoa-mmodal-pill { padding: 8px 14px; border-radius: var(--stoa-r-sm); background: var(--ui-bg-card); border: 1px solid var(--ui-stroke-secondary); font-size: 12px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.stoa-mmodal-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; border-top: 1px solid var(--ui-stroke-secondary); background: color-mix(in srgb, var(--ui-bg-card) 45%, transparent); }
+.stoa-mmodal-acts { display: flex; align-items: center; gap: 10px; }
+.stoa-mmodal-pick { padding: 18px 24px; display: flex; flex-direction: column; gap: 12px; }
+.stoa-mmodal-list { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-sm); }
+.stoa-mmodal-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border: 0; border-bottom: 1px solid var(--ui-stroke-tertiary); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stoa-mmodal-item:last-child { border-bottom: 0; }
+.stoa-mmodal-item:hover { background: var(--ui-row-hover-background); }
+.stoa-collision-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 10px; padding: 9px 14px; border: 1px solid var(--stoa-accent-line); border-radius: var(--stoa-r-sm); background: var(--stoa-accent-soft); font-size: 12px; color: var(--ui-text-primary); }
+.stoa-collision-acts { display: flex; align-items: center; gap: 8px; flex: none; }
+@media (max-width: 640px) {
+  .stoa-mmodal-cols, .stoa-mmodal-row { grid-template-columns: 1fr; }
+  .stoa-mmodal-col + .stoa-mmodal-col, .stoa-mmodal-opt + .stoa-mmodal-opt { border-left: 0; border-top: 1px solid var(--ui-stroke-tertiary); }
+}
 `
 
 const CSS_RECRUITING = `
@@ -6229,6 +6272,248 @@ function CreateModal({ state, openRecord, openGroup }) {
           h(Btn, { kind: 'quiet', disabled: busy, onClick: close }, 'Cancel'),
           h(Btn, { kind: 'primary', disabled: busy || !canSubmit, onClick: submitNow },
             busy ? 'Saving…' : kind === 'deal' ? 'Create ' + terms.deal : kind === 'account' ? 'Create ' + terms.group : kind === 'person' ? 'Add person' : 'Log ' + lv.kind)))))
+}
+
+// -- side-by-side record merge modal -----------------------------------------------------------------
+function MergeModal({ state, openRecord }) {
+  const modal = useValue($mergeModal)
+  const [duplicateId, setDuplicateId] = useState('')
+  const [search, setSearch] = useState('')
+  const [swapped, setSwapped] = useState(false)
+  const [picks, setPicks] = useState({})
+  const [preview, setPreview] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const close = () => {
+    if (busy) return
+    $mergeModal.set(null)
+  }
+
+  useEffect(() => {
+    if (!modal) return
+    setDuplicateId(modal.duplicateId || '')
+    setSearch('')
+    setSwapped(false)
+    setPicks({})
+    setPreview(null)
+    setError('')
+  }, [modal])
+
+  useEffect(() => {
+    if (!modal) return undefined
+    const onKey = event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [Boolean(modal), busy])
+
+  const kind = (modal && modal.kind) || 'deal'
+  const leftId = (modal && modal.primaryId) || ''
+  const rightId = duplicateId
+
+  useEffect(() => {
+    if (!modal || !leftId || !rightId) { setPreview(null); return }
+    let cancelled = false
+    setLoading(true)
+    setError('')
+    rest('/merge/preview', { method: 'POST', body: { kind, primary: leftId, duplicate: rightId } })
+      .then(res => {
+        if (cancelled) return
+        setPreview(res)
+        setLoading(false)
+      })
+      .catch(err => {
+        if (cancelled) return
+        setError(String((err && (err.detail || err.message)) || err || 'Could not load records to merge.'))
+        setLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [modal, kind, leftId, rightId])
+
+  if (!modal) return null
+
+  const pb = (state && state.playbook) || { terms: { deal: 'deal', deals: 'deals' }, currency: 'USD' }
+  const cur = (preview && preview.currency) || pb.currency || 'USD'
+  const fmtMoney = v => (typeof exact === 'function' ? exact(Number(v) || 0, cur) : moneyOrZero(Number(v) || 0, cur))
+
+  const left = preview && preview.primary
+  const right = preview && preview.duplicate
+  const primarySide = swapped ? 'right' : 'left'
+  const surviving = swapped ? right : left
+  const archived = swapped ? left : right
+
+  const fields = (() => {
+    if (!left || !right) return []
+    if (kind === 'deal') {
+      const base = [
+        { key: 'company', label: 'Company', left: left.company || '', right: right.company || '' },
+        { key: 'stage', label: 'Stage', left: left.stage_label || left.stage || '', right: right.stage_label || right.stage || '', rawLeft: left.stage, rawRight: right.stage },
+        { key: 'value', label: 'Value', left: fmtMoney(left.value), right: fmtMoney(right.value), rawLeft: left.value, rawRight: right.value },
+        { key: 'next_step', label: 'Next step', left: left.next_step || '', right: right.next_step || '' },
+        { key: 'main_contact', label: 'Main contact', left: left.main_contact || left.email || '', right: right.main_contact || right.email || '', rawLeft: left.email, rawRight: right.email }
+      ]
+      if ((left.owner || '') !== (right.owner || '')) base.push({ key: 'owner', label: 'Owner', left: left.owner || '', right: right.owner || '' })
+      return base
+    }
+    if (kind === 'person') {
+      return [
+        { key: 'name', label: 'Name', left: left.name || '', right: right.name || '' },
+        { key: 'email', label: 'Email', left: left.email || '', right: right.email || '' },
+        { key: 'title', label: 'Title', left: left.title || '', right: right.title || '' },
+        { key: 'phone', label: 'Phone', left: left.phone || '', right: right.phone || '' },
+        { key: 'linkedin', label: 'LinkedIn', left: left.linkedin || '', right: right.linkedin || '' }
+      ]
+    }
+    return [
+      { key: 'name', label: 'Account name', left: left.name || '', right: right.name || '' },
+      { key: 'domain', label: 'Domain', left: left.domain || '', right: right.domain || '' },
+      { key: 'note', label: 'Note', left: left.note || '', right: right.note || '' }
+    ]
+  })()
+
+  const choiceFor = key => picks[key] || primarySide
+
+  const swapPrimary = () => {
+    setSwapped(prev => !prev)
+    setPicks({})
+  }
+
+  const submit = async () => {
+    if (!left || !right || busy) return
+    setBusy(true)
+    setError('')
+    const primaryKey = swapped ? rightId : leftId
+    const dupKey = swapped ? leftId : rightId
+    const overrides = {}
+    for (const f of fields) {
+      const side = choiceFor(f.key)
+      const val = side === 'left' ? (f.rawLeft !== undefined ? f.rawLeft : f.left) : (f.rawRight !== undefined ? f.rawRight : f.right)
+      if (f.key === 'main_contact') {
+        const chosenRec = side === 'left' ? left : right
+        if (chosenRec.email) overrides.email = chosenRec.email
+        if (chosenRec.phone) overrides.phone = chosenRec.phone
+        if (chosenRec.linkedin) overrides.linkedin = chosenRec.linkedin
+      } else if (val !== undefined && val !== '') {
+        overrides[f.key] = val
+      }
+    }
+    try {
+      let result
+      if (kind === 'deal') {
+        result = await rest('/deal/' + encodeURIComponent(primaryKey) + '/merge', { method: 'POST', body: { duplicate: dupKey, overrides } })
+      } else if (kind === 'person') {
+        result = await rest('/person/merge', { method: 'POST', body: { primary: primaryKey, duplicate: dupKey, overrides } })
+      } else {
+        result = await rest('/org/merge', { method: 'POST', body: { primary: surviving.name, duplicate: archived.name, overrides } })
+      }
+      refresh()
+      const label = surviving.company || surviving.name || 'the surviving record'
+      host.notify({ kind: 'success', message: 'Merged ' + (archived.name || 'duplicate') + ' into ' + label + '.' })
+      const cb = modal.onDone
+      $mergeModal.set(null)
+      if (cb) cb(result)
+      else if (kind === 'deal' && result && result.deal && openRecord) openRecord(result.deal.id)
+    } catch (err) {
+      setError(String((err && (err.detail || err.message)) || err || 'Could not complete merge.'))
+    }
+    setBusy(false)
+  }
+
+  const title = kind === 'deal' ? 'Merge duplicate ' + pb.terms.deals : kind === 'person' ? 'Merge duplicate people' : 'Merge duplicate accounts'
+  const subtitle = kind === 'deal'
+    ? 'Choose which record stays on the desk. All activities, people, and invoices from both records will combine on the surviving ' + pb.terms.deal + '.'
+    : kind === 'person'
+      ? 'Choose which person stays on the desk. Linked records, groups, and non-empty contact details will combine on the surviving person.'
+      : 'Choose which account name stays on the desk. All deals, targets, and notes from both accounts will group under one account.'
+
+  const metaLine = rec => {
+    if (!rec) return ''
+    if (kind === 'deal') return [fmtMoney(rec.value), rec.stage_label || rec.status, rec.owner].filter(Boolean).join(' · ')
+    if (kind === 'person') return [rec.title, rec.company, rec.email].filter(Boolean).join(' · ')
+    return [plural(rec.deals || 0, 'deal', 'deals'), plural(rec.people || 0, 'person', 'people'), rec.open_value ? fmtMoney(rec.open_value) : ''].filter(Boolean).join(' · ')
+  }
+
+  const summaryText = (() => {
+    if (!preview || !preview.counts) return ''
+    const c = preview.counts
+    if (kind === 'deal') {
+      return 'Combined on surviving record: ' + plural(c.activities || 0, 'activity', 'activities') + ' · ' +
+        plural(c.people || 0, 'person', 'people') + ' · ' + plural(c.invoices || 0, 'invoice', 'invoices') + ' · All notes appended'
+    }
+    if (kind === 'person') {
+      return 'Combined on surviving person: ' + plural(c.records || 0, 'linked record', 'linked records') + ' · Non-empty contact details preserved'
+    }
+    return 'Combined on surviving account: ' + plural(c.deals || 0, 'deal', 'deals') + ' · ' +
+      plural(c.people || 0, 'person', 'people') + (c.open_value ? ' · ' + fmtMoney(c.open_value) + ' open value' : '')
+  })()
+
+  const candidates = (() => {
+    if (rightId || kind !== 'deal') return []
+    const q = search.trim().toLowerCase()
+    return (state && state.deals ? state.deals : [])
+      .filter(d => d.id !== leftId)
+      .filter(d => !q || (d.name + ' ' + (d.company || '') + ' ' + (d.owner || '')).toLowerCase().includes(q))
+      .slice(0, 30)
+  })()
+
+  const shortSurviving = surviving ? (kind === 'deal' && surviving.company ? surviving.company : surviving.name) : ''
+
+  return h('div', { className: 'stoa-mmodal-back', onMouseDown: event => { if (event.target === event.currentTarget) close() } },
+    h('div', { className: 'stoa-mmodal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'stoa-merge-modal-title' },
+      h('div', { className: 'stoa-mmodal-head' },
+        h('div', { className: 'stoa-grow' },
+          h('h2', { id: 'stoa-merge-modal-title', className: 'stoa-mmodal-title' }, title),
+          h('p', { className: 'stoa-mmodal-sub' }, subtitle)),
+        left && right ? h(Btn, { onClick: swapPrimary, disabled: busy }, '⇄  Swap primary') : null),
+      h('div', { className: 'stoa-mmodal-body' },
+        error ? h('div', { style: { padding: '12px 24px', color: 'var(--ui-red-text, var(--ui-red))', fontSize: 12 } }, error) : null,
+        !rightId && kind === 'deal'
+          ? h('div', { className: 'stoa-mmodal-pick' },
+              h('input', { className: 'stoa-input', autoFocus: true, value: search, placeholder: 'Search for the duplicate ' + pb.terms.deal + ' to merge…', 'aria-label': 'Search duplicate record', onChange: event => setSearch(event.target.value) }),
+              candidates.length
+                ? h('div', { className: 'stoa-mmodal-list' }, candidates.map(d =>
+                    h('button', { key: d.id, type: 'button', className: 'stoa-mmodal-item', onClick: () => setDuplicateId(d.id) },
+                      h('span', { className: 'stoa-grow' },
+                        h('div', { className: 'stoa-name' }, d.name),
+                        h('div', { className: 'stoa-sub' }, [d.company, d.stage_label || d.status, d.owner].filter(Boolean).join(' · '))),
+                      d.value ? h('span', { className: 'stoa-num' }, fmtMoney(d.value)) : null)))
+                : h('div', { className: 'stoa-sub' }, 'No other ' + pb.terms.deals + ' found.'))
+          : loading
+            ? h('div', { style: { padding: '32px 24px', textAlign: 'center' }, className: 'stoa-sub' }, 'Loading comparison…')
+            : left && right
+              ? [
+                  h('div', { key: 'cols', className: 'stoa-mmodal-cols' },
+                    h('div', { className: 'stoa-mmodal-col' },
+                      h('div', { className: 'stoa-mmodal-coltop' },
+                        h('span', { className: 'stoa-mmodal-colname', title: left.name }, left.name),
+                        h('span', { className: 'stoa-mmodal-badge', 'data-role': swapped ? 'archive' : 'primary' }, swapped ? 'Will archive' : 'Primary (keeps ID)')),
+                      h('div', { className: 'stoa-mmodal-colmeta' }, metaLine(left))),
+                    h('div', { className: 'stoa-mmodal-col' },
+                      h('div', { className: 'stoa-mmodal-coltop' },
+                        h('span', { className: 'stoa-mmodal-colname', title: right.name }, right.name),
+                        h('span', { className: 'stoa-mmodal-badge', 'data-role': swapped ? 'primary' : 'archive' }, swapped ? 'Primary (keeps ID)' : 'Will archive')),
+                      h('div', { className: 'stoa-mmodal-colmeta' }, metaLine(right)))),
+                  h('div', { key: 'rows' }, fields.map(f =>
+                    h('div', { key: f.key, className: 'stoa-mmodal-row' },
+                      h('label', { className: 'stoa-mmodal-opt' },
+                        h('input', { type: 'radio', name: 'stoa_merge_' + f.key, value: 'left', checked: choiceFor(f.key) === 'left', onChange: () => setPicks({ ...picks, [f.key]: 'left' }) }),
+                        h('span', { className: 'stoa-mmodal-opttext' },
+                          h('span', { className: 'stoa-mmodal-optlabel' }, f.label),
+                          h('span', { className: 'stoa-mmodal-optval', 'data-empty': f.left ? '0' : '1' }, f.left || '—'))),
+                      h('label', { className: 'stoa-mmodal-opt' },
+                        h('input', { type: 'radio', name: 'stoa_merge_' + f.key, value: 'right', checked: choiceFor(f.key) === 'right', onChange: () => setPicks({ ...picks, [f.key]: 'right' }) }),
+                        h('span', { className: 'stoa-mmodal-opttext' },
+                          h('span', { className: 'stoa-mmodal-optlabel' }, f.label),
+                          h('span', { className: 'stoa-mmodal-optval', 'data-empty': f.right ? '0' : '1' }, f.right || '—'))))))
+                ]
+              : null),
+      summaryText ? h('div', { className: 'stoa-mmodal-summary' }, h('div', { className: 'stoa-mmodal-pill' }, summaryText)) : null,
+      h('div', { className: 'stoa-mmodal-foot' },
+        h('span', { className: 'stoa-sub' }, 'The duplicate is archived and logged in the ledger.'),
+        h('div', { className: 'stoa-mmodal-acts' },
+          h(Btn, { onClick: close, disabled: busy }, 'Cancel'),
+          left && right ? h(Btn, { kind: 'primary', disabled: busy, onClick: submit }, busy ? 'Merging…' : 'Merge into ' + shortSurviving) : null))))
 }
 
 // -- one record: what it is, what is next, and the buttons ---------------------------------------
@@ -8927,12 +9212,17 @@ function People({ deal, term, title, whole }) {
   const [editRoleId, setEditRoleId] = useState(null)
   const [v, setV] = useState(blank)
   const [busy, setBusy] = useState(false)
+  const [collision, setCollision] = useState(null)
   const set = key => event => setV({ ...v, [key]: event.target.value })
   const send = body => {
     setBusy(true)
     return rest('/deal/' + encodeURIComponent(deal.id) + '/person', { method: 'POST', body, ...inPipe(pipe) })
-      .then(result => { refresh(); if (result.last) offerUndo(result.last); return result })
-      .catch(error => { host.notifyError(error, 'Stoa could not save that'); return null })
+      .then(result => { setCollision(null); refresh(); if (result.last) offerUndo(result.last); return result })
+      .catch(error => {
+        const conflict = error && ((error.body && error.body.conflict) || error.conflict)
+        if (conflict) { setCollision(conflict); return null }
+        host.notifyError(error, 'Stoa could not save that'); return null
+      })
       .then(result => { setBusy(false); return result })
   }
   const add = () => {
@@ -8959,6 +9249,11 @@ function People({ deal, term, title, whole }) {
     h('div', { className: 'stoa-sechead', style: { padding: 0, alignItems: 'center' } },
       h('small', { className: 'stoa-eyebrow', title: 'Email, calls and messages from these people are filed on this record too' }, title || 'Also on this ' + term),
       h(Btn, { kind: 'quiet', onClick: () => setAdding(!adding) }, adding ? 'Close' : '+  Person')),
+    collision ? h('div', { className: 'stoa-collision-bar', role: 'alert', style: { marginTop: 8 } },
+      h('span', null, h('b', null, collision.email || 'That email'), ' already belongs to ', h('b', null, collision.name || 'another contact'), '.'),
+      h('span', { className: 'stoa-collision-acts' },
+        h(Btn, { kind: 'primary', onClick: () => openMergeModal({ kind: 'person', primaryId: collision.target, duplicateId: collision.source, onDone: () => setCollision(null) }) }, 'Merge contacts'),
+        h(Btn, { kind: 'quiet', onClick: () => setCollision(null) }, 'Dismiss'))) : null,
     whole && (singleThreaded || people.length > 0) && !adding ? h('div', { className: 'stoa-committee', 'data-warn': singleThreaded || needsBuyerWarn ? '1' : '0' },
       singleThreaded
         ? [
@@ -10176,6 +10471,7 @@ function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRe
           'aria-label': 'Where the work stands', title: 'Where the work stands', onChange: event => run({ verb: 'update', delivery: event.target.value }) },
         deal.delivery_stages.map(stage => h('option', { key: stage.id, value: stage.id }, stage.label))) : null,
         !open ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => run({ verb: 'reopen' }) }, 'Reopen') : null,
+        h(Btn, { kind: 'quiet', disabled: busy, title: 'Merge this record with a duplicate', onClick: () => openMergeModal({ kind: 'deal', primaryId: deal.id, onDone: result => { if (result && result.deal && result.deal.id !== deal.id && openRecord) openRecord(result.deal.id) } }) }, 'Merge'),
         (SDK.RecordRemove ? h(SDK.RecordRemove, { deal, pipeline: (shown && shown.pipeline) || '', close: gone || back }) : h(RemoveRecord, { deal, after: gone || back })))),
     !inCall && nextForm && active ? h('div', { className: 'stoa-box', style: { marginTop: 10 } }, h(NextStep, { deal, mode: nextForm === 'done' && deal.next_step ? 'done' : 'plan',
       lead: justWon ? pb.won.label + ', and now in ' + phase + '. What is the first ' + phase + ' step?' + (deal.next_step ? ' It replaces “' + deal.next_step + '”.' : '') : '',
@@ -13454,10 +13750,14 @@ function DbFilter({ filter, columns, rows, change, remove }) {
 
 /** What changing a cell saves, or null where the cell only shows something worked out from elsewhere.
  *  Every save goes the way the record's own page saves it, so it is logged there and can be taken back. */
-function dbEditor(thing, row, col, pb) {
+function dbEditor(thing, row, col, pb, onConflict) {
   const key = col.key
   const send = (path, body) => rest(path, { method: 'POST', body }).then(result => { refresh(); if (result && result.last) offerUndo(result.last); return result || true })
-    .catch(error => { host.notifyError(error, 'Stoa could not save that'); return null })
+    .catch(error => {
+      const conflict = error && ((error.body && error.body.conflict) || error.conflict)
+      if (conflict && onConflict) { onConflict(conflict); return null }
+      host.notifyError(error, 'Stoa could not save that'); return null
+    })
   const update = body => act(row.id, { verb: 'update', ...body })
   if (thing === 'deals') {
     if (key === 'stage') return row.state === 'open' ? { kind: 'choice', options: pb.stages.map(stage => [stage.id, stage.label]), value: row.stage_id, save: value => act(row.id, { verb: 'move', stage: value }) } : null
@@ -13543,7 +13843,7 @@ function DbCell({ row, col, thing, pb, currency, open, editor, editing, patched,
 }
 
 /** What can be done to the rows that are ticked: the same change to each, said once. */
-function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exportRows, copyEmails, emails }) {
+function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exportRows, copyEmails, emails, onMerge }) {
   const [doing, setDoing] = useState(null)      // { kind, value, due } while a change is being filled in
   const [busy, setBusy] = useState(false)
   const n = picked.length
@@ -13628,6 +13928,7 @@ function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exp
           start('lost', 'Close ' + pb.lost.label.toLowerCase())
         ] : [])
         .concat(targets.length ? [h(Btn, { key: 'track', kind: 'go', disabled: busy, title: 'Open a ' + pb.terms.deal + ' for each company that is on a map and not yet in the pipeline', onClick: track }, busy ? 'Adding…' : 'Add ' + targets.length + ' to the pipeline')] : [])
+        .concat(n === 2 && onMerge ? [h(Btn, { key: 'merge', kind: 'primary', disabled: busy, title: 'Merge these 2 duplicate ' + noun[1], onClick: () => onMerge(picked) }, 'Merge 2')] : [])
         .concat([
           h(Btn, { key: 'ask', kind: 'go', disabled: busy, onClick: () => prefillBulkPrompt(noun[1], picked) }, '✦  Ask Stoa'),
           h('span', { key: 'gap', className: 'stoa-grow' }),
@@ -13646,6 +13947,7 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
   const [editing, setEditing] = useState(null)          // the cell being changed: { row, col }
   const [patches, setPatches] = useState({})            // what was just saved, shown until the desk answers with it
   const [picked, setPicked] = useState(() => new Set()) // the rows ticked
+  const [collision, setCollision] = useState(null)      // contact email collision: { source, target, name, email }
   const lastPick = useRef(null)
   // Where you were (accounts, deals or people; the view, its filters and columns) is there when you come back.
   useEffect(() => {
@@ -13795,7 +14097,7 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
       return h('tr', { key, 'data-on': on ? '1' : '0' },
         [h('td', { key: '@tick', className: 'stoa-dbtick' }, h('input', { type: 'checkbox', checked: on, 'aria-label': (on ? 'Untick ' : 'Tick ') + (row.name || 'this row'),
           onChange: () => {}, onClick: event => tick(row, event) }))].concat(cols.map(col => {
-          const editor = dbEditor(thing, row, col, pb), here = Boolean(editing) && editing.row === key && editing.col === col.key
+          const editor = dbEditor(thing, row, col, pb, setCollision), here = Boolean(editing) && editing.row === key && editing.col === col.key
           return h(DbCell, { key: col.key, row, col, thing, pb, currency: data.currency, open: { ...open, row: opener(row) }, editor, editing: here,
             patched: (patches[key] || {})[col.key], suggestions: suggestions[col.key],
             edit: () => setEditing({ row: key, col: col.key }),
@@ -13848,13 +14150,24 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
       look.filters.map((filter, index) => h(DbFilter, { key: index + ':' + filter.field, filter, columns, rows,
         change: next => set({ filters: look.filters.map((item, at) => (at === index ? next : item)) }), remove: () => set({ filters: look.filters.filter((item, at) => at !== index) }) })),
       h(Btn, { kind: 'quiet', onClick: () => set({ filters: [] }) }, 'Clear filters')) : null,
+    collision ? h('div', { className: 'stoa-collision-bar', role: 'alert' },
+      h('span', null, h('b', null, collision.email || 'That email'), ' already belongs to ', h('b', null, collision.name || 'another contact'), ' on the desk.'),
+      h('span', { className: 'stoa-collision-acts' },
+        h(Btn, { kind: 'primary', onClick: () => openMergeModal({ kind: 'person', primaryId: collision.target, duplicateId: collision.source, onDone: () => setCollision(null) }) }, 'Merge contacts'),
+        h(Btn, { kind: 'quiet', onClick: () => setCollision(null) }, 'Dismiss'))) : null,
     rows.length === 0
       ? h('div', { className: 'stoa-box stoa-sub' }, thing === 'people' ? 'Nobody is on the desk yet. People appear here as they are added to a ' + pb.terms.deal + '.' : 'Nothing here yet. It fills in as ' + pb.terms.deals + ' are added.')
       : shown.length === 0
         ? h('div', { className: 'stoa-box stoa-sub' }, 'No ' + noun[1] + ' match what you are looking for.  ',
           h('button', { type: 'button', className: 'stoa-proplink stoa-name', onClick: () => set({ filters: [], search: '' }) }, 'Show them all'))
         : [h('div', { key: 'table', className: 'stoa-dbwrap' }, h('table', { className: 'stoa-db' }, head, h('tbody', null, body))),
-          ticked.length ? h(DbBulk, { key: 'bulk', thing, picked: ticked, pb, data, noun, suggestions, emails, onDone: () => {}, clear: () => setPicked(new Set()), exportRows: csv, copyEmails }) : null],
+          ticked.length ? h(DbBulk, { key: 'bulk', thing, picked: ticked, pb, data, noun, suggestions, emails, onDone: () => {}, clear: () => setPicked(new Set()), exportRows: csv, copyEmails,
+            onMerge: pair => {
+              const mergeKind = thing === 'deals' ? 'deal' : thing === 'people' ? 'person' : 'org'
+              const pId = mergeKind === 'org' ? pair[0].name : keyOf(pair[0])
+              const dId = mergeKind === 'org' ? pair[1].name : keyOf(pair[1])
+              openMergeModal({ kind: mergeKind, primaryId: pId, duplicateId: dId, onDone: () => setPicked(new Set()) })
+            } }) : null],
     h('div', { className: 'stoa-dbfoot' }, h('span', { className: 'stoa-num' }, figure),
       h('span', { className: 'stoa-sub' }, look.sort ? 'Sorted by ' + (columns.find(col => col.key === look.sort.field) || { label: '' }).label.toLowerCase() + (look.sort.dir === 'asc' ? ', lowest first' : ', highest first') + '. Press a heading to change it.' : 'Press a heading to sort by it.')))
 }
@@ -14856,6 +15169,7 @@ function Page() {
                 ? h(ClientPage, { key: 'icl:' + activeInspect.id, name: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openGroup: inspectGroup, drawer: true })
                 : h(PersonInspector, { key: 'ip:' + activeInspect.id, personKey: activeInspect.id, state, dbData, openRecord, openAccount: inspectAccountByName, startCall }))) : null,
     h(CreateModal, { key: 'cmodal', state, openRecord, openGroup }),
+    h(MergeModal, { key: 'mmodal', state, openRecord }),
     h(Dock, { key: 'dock', state }),
     h(SetupFlow, { key: 'flow' })
   ]
