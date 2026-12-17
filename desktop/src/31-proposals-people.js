@@ -160,9 +160,13 @@ function Approvals({ state, setOpenId, openKey, setOpenKey, sectionRef, alsoFor,
 function UndoBar() {
   const last = useValue($last)
   if (!last) return null
+  const run = () => {
+    if (typeof last.run === 'function') { $last.set(null); last.run() }
+    else undo(last.deal, last.op)
+  }
   return h('div', { className: 'stoa-undobar', role: 'status' },
-    h('span', { className: 'stoa-clip' }, h('b', null, last.name), '  ' + last.text),
-    h(Btn, { onClick: () => undo(last.deal, last.op) }, 'Undo'),
+    h('span', { className: 'stoa-clip' }, h('b', null, last.name), last.text ? '  ' + last.text : ''),
+    h(Btn, { onClick: run }, 'Undo'),
     h('button', { type: 'button', className: 'stoa-icon', style: { width: 24, height: 24 }, 'aria-label': 'Dismiss', onClick: () => $last.set(null) }, h(Icon, { name: 'x', size: 12 })))
 }
 

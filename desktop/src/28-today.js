@@ -270,7 +270,8 @@ function TriageView({ state, inspectId, setOpenId, openCall, onExit, setTab }) {
     const l = $last.get()
     if (!l || busy) return
     setBusy(true)
-    await undo(l.deal, l.op)
+    if (typeof l.run === 'function') { $last.set(null); await l.run() }
+    else await undo(l.deal, l.op)
     setBusy(false)
     setCleared(c => Math.max(0, c - 1))
   }
