@@ -433,3 +433,24 @@ p.sd-p-note .stoa-btn { margin: 0 0 0 8px; }
 .sd-p-newrow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; margin-top: 10px; }
 .sd-p-newrow .stoa-field { margin-top: 0; }
 @media (max-width: 900px) { .sd-p-kinds { grid-template-columns: minmax(0, 1fr); } }
+
+/* -- Market Map CSV import & manual target drawer ------------------------------------------------------------ */
+.sd-newmap-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.sd-csv-panel { max-width: 820px; }
+.sd-csv-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.sd-csv-err { margin: 8px 0 0; font-size: 12px; color: var(--ui-red); }
+.sd-csv-preview { margin-top: 10px; }
+.sd-csv-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.sd-csv-cols { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 10px; }
+.sd-csv-col { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-pill); background: var(--stoa-card-bg); font-size: 11px; color: var(--ui-text-secondary); }
+.sd-csv-col b { color: var(--ui-text-primary); font-weight: 600; }
+.sd-csv-tablewrap { overflow-x: auto; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-sm); }
+.sd-csv-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.sd-csv-table th { padding: 6px 8px; border-bottom: 1px solid var(--ui-stroke-secondary); background: var(--ui-bg-card); font: 600 10px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); text-align: left; white-space: nowrap; }
+.sd-csv-table td { padding: 6px 8px; border-bottom: 1px solid var(--ui-stroke-tertiary); color: var(--ui-text-secondary); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-csv-table td b { color: var(--ui-text-primary); font-weight: 600; }
+.sd-csv-table tr:last-child td { border-bottom: 0; }
+.sd-csv-done { margin-top: 10px; }
+.sd-csv-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.sd-target-addfoot { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--ui-stroke-secondary); text-align: center; }
+.sd-target-addfoot .sd-strat-link { display: inline-block; margin-top: 0; }

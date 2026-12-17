@@ -1131,6 +1131,86 @@ def market_page(market_id: str, share: int = 0) -> dict:
     return {"filename": "%s%s.html" % (market["id"], "-share" if share else ""), "html": html}     # the id is the map's name as a slug
 
 
+@router.get("/market/{market_id}/csv")
+def market_csv(market_id: str, share: int = 0) -> dict:
+    """The market map as a formula-safe RFC 4180 CSV, for the page to hand to the browser as a download.
+    ``share=1`` omits buyer names/titles and pipeline status."""
+    d = desk()
+    market = d.markets._market(market_id)
+    if market is None:
+        raise HTTPException(404, "no such market map")
+    csv_text, rows = d.markets.export_csv_text(market["id"], share=bool(share))
+    return {"filename": "%s%s.csv" % (market["id"], "-share" if share else ""), "csv": csv_text, "rows": rows, "share": bool(share)}
+
+
+@router.post("/market/create")
+def market_create(body: dict = Body(...)) -> dict:
+    """Create a market map directly without an AI chat turn, backed by ``Markets.define``."""
+    d = desk()
+    payload = body if isinstance(body, dict) else {}
+    result = d.markets.define(payload)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error") or "could not create market map")
+    d.announce()
+    return result
+
+
+@router.post("/market/{market_id}/targets")
+def market_targets_add(market_id: str, body: dict = Body(...)) -> dict:
+    """Insert or update one or more targets on a market map directly, backed by ``Markets.add`` in batches of 60."""
+    d = desk()
+    market = d.markets._market(market_id)
+    if market is None:
+        raise HTTPException(404, "no such market map")
+    payload = body if isinstance(body, dict) else {}
+    raw_list = payload.get("companies")
+    if raw_list is None:
+        raw_list = payload.get("targets")
+    if raw_list is None:
+        single = payload.get("target") if isinstance(payload.get("target"), dict) else payload
+        raw_list = [single] if isinstance(single, dict) and (single.get("company") or single.get("name")) else []
+    if isinstance(raw_list, dict):
+        raw_list = [raw_list]
+    if not isinstance(raw_list, list) or not raw_list:
+        raise HTTPException(400, "provide at least one company to add")
+    normalized = []
+    for item in raw_list:
+        if isinstance(item, str):
+            normalized.append({"company": item})
+        elif isinstance(item, dict):
+            entry = dict(item)
+            buyer = entry.get("buyer")
+            if isinstance(buyer, dict) and (buyer.get("name") or buyer.get("title")) and not entry.get("people"):
+                entry["people"] = [{"name": str(buyer.get("name") or "").strip(), "title": str(buyer.get("title") or "").strip()}]
+            normalized.append(entry)
+    added, updated, held, problems = [], [], [], []
+    limit_msg, uses_msg = "", ""
+    total = 0
+    for start in range(0, len(normalized), 60):
+        res = d.markets.add({"market": market["id"], "companies": normalized[start:start + 60]})
+        if not res.get("ok"):
+            raise HTTPException(400, res.get("error") or "could not add targets")
+        added.extend(res.get("added") or [])
+        updated.extend(res.get("updated") or [])
+        held.extend(res.get("not_added") or [])
+        problems.extend(res.get("problems") or [])
+        if res.get("limit"):
+            limit_msg = res["limit"]
+        if res.get("uses_not_saved"):
+            uses_msg = res["uses_not_saved"]
+        total = res.get("total", total)
+    d.announce()
+    out = {"ok": True, "market": market["name"], "market_id": market["id"],
+           "added": added, "updated": updated, "held": held, "not_added": held, "total": total}
+    if problems:
+        out["problems"] = problems[:20]
+    if limit_msg:
+        out["limit"] = limit_msg
+    if uses_msg:
+        out["uses_not_saved"] = uses_msg
+    return out
+
+
 # What the map's page may do when it is shown inside the app. It draws itself with script of its own and is made of
 # what the desk holds, other people's words among it. So it is shown as a stranger to whatever shows it (``sandbox``:
 # its script runs, with no way to the desk's own pages or routes), it may fetch nothing at all, and only the same

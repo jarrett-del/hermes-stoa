@@ -8174,5 +8174,196 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(api.search()["found"], [])
 
 
+class MarketMapCsvAndManualAddTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.desk = make_desk(self.tmp.name, playbook="b2b-sales")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _api(self, desk=None):
+        try:
+            import fastapi  # noqa: F401
+        except ImportError:
+            self.skipTest("fastapi is not installed here; Hermes provides it")
+        spec = importlib.util.spec_from_file_location("stoa_dash_api_market_csv", ROOT / "dashboard" / "plugin_api.py")
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+        api._profile_desk = lambda: (desk or self.desk)
+        return api
+
+    def test_market_csv_export_formula_safe_and_share_mode(self):
+        import csv
+        import io
+        api = self._api()
+        self.desk.markets.define({
+            "name": "US Fintech Fraud",
+            "brief": "Fintechs with risk teams.",
+            "segments": [{"name": "Corporate Cards", "description": "Card issuers"}],
+            "requirements": ["Real-time auth", "=DangerousReq"],
+        })
+        self.desk.markets.add({
+            "market": "US Fintech Fraud",
+            "companies": [
+                {
+                    "company": "=CMD|' /C calc'!A0",
+                    "website": "ramp.com",
+                    "segment": "Corporate Cards",
+                    "fit": 5,
+                    "size": "940 people",
+                    "location": "New York",
+                    "uses": "+Sift",
+                    "signal": "@Hiring Fraud ML",
+                    "signal_date": "2026-12-01",
+                    "why": "Strong fit",
+                    "source": "https://ramp.com",
+                    "people": [{"name": "Alex Rivera", "title": "VP Risk"}],
+                    "requirements": {"Real-time auth": "Uses real-time scoring", "=DangerousReq": ""},
+                },
+                {
+                    "company": "Dismissed Co",
+                    "segment": "Corporate Cards",
+                    "fit": 2,
+                },
+            ],
+        })
+        targets = self.desk.markets.targets("us-fintech-fraud")
+        by_co = {t["company"]: t for t in targets}
+        self.desk.markets.track({"targets": [by_co["=CMD|' /C calc'!A0"]["id"]]})
+        self.desk.markets.dismiss({"targets": [by_co["Dismissed Co"]["id"]]})
+
+        full = api.market_csv("us-fintech-fraud", share=0)
+        self.assertEqual(full["filename"], "us-fintech-fraud.csv")
+        self.assertEqual(full["rows"], 1)
+        self.assertFalse(full["share"])
+        parsed = list(csv.reader(io.StringIO(full["csv"])))
+        header, row = parsed[0], parsed[1]
+        self.assertIn("Buyer", header)
+        self.assertIn("Buyer title", header)
+        self.assertIn("Pipeline status", header)
+        self.assertIn("Real-time auth", header)
+        self.assertIn("'=DangerousReq", header)
+        rec = dict(zip(header, row))
+        self.assertEqual(rec["Company"], "'=CMD|' /C calc'!A0")
+        self.assertEqual(rec["Domain"], "ramp.com")
+        self.assertEqual(rec["Fit"], "100")
+        self.assertEqual(rec["Headcount"], "940")
+        self.assertEqual(rec["Uses today"], "'+Sift")
+        self.assertEqual(rec["Buying signal"], "'@Hiring Fraud ML")
+        self.assertEqual(rec["Buyer"], "Alex Rivera")
+        self.assertEqual(rec["Buyer title"], "VP Risk")
+        self.assertEqual(rec["Pipeline status"], "in the pipeline")
+        self.assertEqual(rec["Real-time auth"], "Yes: Uses real-time scoring")
+        self.assertEqual(rec["'=DangerousReq"], "No")
+
+        shared = api.market_csv("us-fintech-fraud", share=1)
+        self.assertEqual(shared["filename"], "us-fintech-fraud-share.csv")
+        self.assertTrue(shared["share"])
+        s_header = next(csv.reader(io.StringIO(shared["csv"])))
+        self.assertNotIn("Buyer", s_header)
+        self.assertNotIn("Buyer title", s_header)
+        self.assertNotIn("Pipeline status", s_header)
+
+        # Markets.export with format='csv'
+        exported = self.desk.markets.export({"market": "us-fintech-fraud", "format": "csv", "share": True})
+        self.assertTrue(exported["ok"])
+        self.assertEqual(exported["format"], "csv")
+        self.assertEqual(exported["rows"], 1)
+        self.assertTrue(exported["path"].endswith(".csv"))
+        self.assertTrue(Path(exported["path"]).exists())
+
+        # Unknown map returns 404
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as ctx:
+            api.market_csv("does-not-exist", share=0)
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_candidate_map_csv_export_headers(self):
+        import csv
+        import io
+        rec_desk = make_desk(tempfile.mkdtemp(dir=self.tmp.name), playbook="recruiting")
+        api = self._api(rec_desk)
+        created = api.market_create({"name": "Staff Backend", "rows": "people", "segments": [{"name": "Fintech"}]})
+        mid = created["market"]["id"]
+        api.market_targets_add(mid, {
+            "company": "Dana Whitfield",
+            "segment": "Fintech",
+            "size": "Staff Engineer",
+            "uses": "Stripe",
+            "location": "New York",
+            "signal": "Reorg in payments",
+        })
+        full = api.market_csv(mid, share=0)
+        header = next(csv.reader(io.StringIO(full["csv"])))
+        self.assertEqual(header[:6], ["Candidate", "Pool", "Fit", "Current title", "Current employer", "Location"])
+        self.assertIn("Pipeline status", header)
+        shared = api.market_csv(mid, share=1)
+        s_header = next(csv.reader(io.StringIO(shared["csv"])))
+        self.assertNotIn("Pipeline status", s_header)
+
+    def test_market_create_and_direct_targets_batch_dedupe_and_limits(self):
+        from fastapi import HTTPException
+        api = self._api()
+        with self.assertRaises(HTTPException) as bad:
+            api.market_create({"name": ""})
+        self.assertEqual(bad.exception.status_code, 400)
+
+        created = api.market_create({
+            "name": "Conference Exhibitors",
+            "segments": [{"name": "Banking-as-a-Service"}],
+        })
+        self.assertTrue(created["ok"])
+        mid = created["market"]["id"]
+
+        # Single target creation with buyer normalization
+        one = api.market_targets_add(mid, {
+            "company": "Synctera",
+            "domain": "synctera.com",
+            "segment": "Banking-as-a-Service",
+            "size": "180",
+            "uses": "Sardine",
+            "signal": "Hiring Head of Risk Ops",
+            "fit": 4,
+            "buyer": {"name": "Jordan Lee", "title": "VP Risk"},
+        })
+        self.assertEqual(one["added"], ["Synctera"])
+        self.assertEqual(one["updated"], [])
+        self.assertEqual(one["held"], [])
+
+        # Deduplication via target_id updates existing target instead of duplicating
+        dup = api.market_targets_add(mid, {"company": "Synctera Inc.", "location": "San Francisco"})
+        self.assertEqual(dup["added"], [])
+        self.assertEqual(dup["updated"], ["Synctera Inc."])
+        self.assertEqual(dup["total"], 1)
+
+        # Batch upload > 60 rows chunks cleanly across Markets.add 60-company limit
+        batch = [{"company": "Exhibitor %03d" % i, "segment": "Banking-as-a-Service"} for i in range(75)]
+        bulk = api.market_targets_add(mid, {"companies": batch})
+        self.assertEqual(len(bulk["added"]), 75)
+        self.assertEqual(bulk["total"], 76)
+
+        # Respects limits.companies and reports held counts
+        self.desk.markets.set_limits(mid, {"companies": 77})
+        capped = api.market_targets_add(mid, {"companies": [
+            {"company": "Allowed One"},
+            {"company": "Held One"},
+            {"company": "Held Two"},
+        ]})
+        self.assertEqual(capped["added"], ["Allowed One"])
+        self.assertEqual(capped["held"], ["Held One", "Held Two"])
+        self.assertEqual(capped["not_added"], ["Held One", "Held Two"])
+        self.assertIn("limit", capped)
+
+        with self.assertRaises(HTTPException) as missing:
+            api.market_targets_add("no-such-map", {"company": "Acme"})
+        self.assertEqual(missing.exception.status_code, 404)
+
+    def test_plugin_bundle_has_market_csv_and_manual_add_ui(self):
+        bundle = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        for token in ("Import CSV", "Export CSV", "Start from CSV", "Add company to map", "Enrich imported rows", "/market/create"):
+            self.assertIn(token, bundle)
+
+
 if __name__ == "__main__":
     unittest.main()
