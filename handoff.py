@@ -378,6 +378,16 @@ class Handoffs:
         pipeline's id and a record's id, ``p2:dana-whitfield``. Motions use it so a lead and its deal count once."""
         return {"%s:%s" % (row["lead_pipeline"], row["lead"]): "%s:%s" % (row["deal_pipeline"], row["deal"]) for row in self._all("SELECT * FROM handoffs WHERE deal != ''")}
 
+    def stamp(self) -> tuple:
+        """A revision key for completed hand-overs, checked before reusing a cached cross-pipeline reading."""
+        with closing(self._open()) as db:
+            row = db.execute(
+                "SELECT COUNT(*), COALESCE(MAX(at), ''), "
+                "COALESCE(GROUP_CONCAT(lead_pipeline || char(31) || lead || char(31) || deal_pipeline || char(31) || deal, char(30)), '') "
+                "FROM (SELECT lead_pipeline, lead, deal_pipeline, deal, at FROM handoffs WHERE deal != '' ORDER BY lead_pipeline, lead)"
+            ).fetchone()
+        return tuple(row)
+
     def says_where(self, source: Any) -> bool:
         """Whether a Source names where a record came from (see motions.Motions.says_where: the same rule)."""
         low = " ".join(str(source or "").casefold().split())

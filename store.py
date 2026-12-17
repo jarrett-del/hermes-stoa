@@ -748,6 +748,22 @@ class Store:
         with self._conn() as conn:
             return int(conn.execute("SELECT MAX(seq) FROM ledger").fetchone()[0] or 0)
 
+    def market_stamp(self) -> tuple:
+        """A revision key for market maps and their targets, which are edited outside the ledger."""
+        with self._conn() as conn:
+            markets = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), "
+                "COALESCE(GROUP_CONCAT(id || char(31) || name || char(31) || segments || char(31) || detail, char(30)), '') "
+                "FROM (SELECT id, name, segments, detail, updated_at FROM markets ORDER BY id)"
+            ).fetchone()
+            targets = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), "
+                "COALESCE(GROUP_CONCAT(id || char(31) || market_id || char(31) || company || char(31) || domain || char(31) || "
+                "segment || char(31) || status || char(31) || fit || char(31) || signal, char(30)), '') "
+                "FROM (SELECT id, market_id, company, domain, segment, status, fit, signal, updated_at FROM targets ORDER BY id)"
+            ).fetchone()
+        return (tuple(markets), tuple(targets))
+
     def _fees(self) -> tuple:
         """The records and the groups with an amount in the file that contract work would not show (or does not)."""
         with self._conn() as conn:
@@ -1284,6 +1300,15 @@ class Store:
         For counting a stretch of days: all of them, however busy it was."""
         with self._conn() as conn:
             return [dict(row) for row in conn.execute("SELECT at, kind FROM activities WHERE at >= ? AND undone = '' AND kind != 'undo'", (since,)).fetchall()]
+
+    def touch_activities(self, kinds: tuple) -> list:
+        """Every standing activity of the given kinds, oldest first, as ``(deal_id, at, kind, text)`` tuples."""
+        if not kinds:
+            return []
+        sql = ("SELECT deal_id, at, kind, text FROM activities WHERE undone = '' AND kind IN (%s) ORDER BY at ASC, id ASC"
+               % ", ".join("?" for _ in kinds))
+        with self._conn() as conn:
+            return [(row[0], str(row[1]), str(row[2]), str(row[3] or "")) for row in conn.execute(sql, kinds).fetchall()]
 
     def last_touch(self, deal_id: str) -> str:
         """Latest thing a person or the agent did on the deal (bookkeeping rows don't count)."""

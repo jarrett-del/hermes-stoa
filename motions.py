@@ -49,6 +49,7 @@ import json
 import re
 import sqlite3
 import uuid
+from bisect import bisect_left
 from contextlib import closing, contextmanager
 from typing import Any, Optional
 
@@ -167,6 +168,7 @@ class Motions:
     def __init__(self, desk):
         self.desk = desk
         self.path = desk.data_dir / "motions.db"
+        self._reading_cache: Optional[tuple] = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._open()) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
@@ -617,38 +619,133 @@ class Motions:
     def results(self, motion_id: str) -> list:
         return self._all("SELECT id, on_date, metric, value, note FROM results WHERE motion = ? ORDER BY on_date DESC, id DESC", (motion_id,))
 
+    def _motions_stamp(self, scope: str) -> tuple:
+        """A revision key for motions.db tables that feed reading() (motions, links, members)."""
+        with closing(self._open()) as db:
+            motions = db.execute(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), "
+                "COALESCE(GROUP_CONCAT(id || char(31) || name || char(31) || kind || char(31) || status || char(31) || goal || char(31) || "
+                "market || char(31) || market_pipeline || char(31) || segments || char(31) || owner || char(31) || start_on || char(31) || "
+                "end_on || char(31) || budget || char(31) || tags || char(31) || updated_at || char(31) || removed, char(30)), '') "
+                "FROM (SELECT id, name, kind, status, goal, market, market_pipeline, segments, owner, start_on, end_on, budget, tags, "
+                "updated_at, removed FROM motions WHERE scope = ? ORDER BY id)",
+                (scope,),
+            ).fetchone()
+            links = db.execute(
+                "SELECT COUNT(*), COALESCE(GROUP_CONCAT(motion || char(31) || deal || char(31) || how, char(30)), '') "
+                "FROM (SELECT motion, deal, how FROM links ORDER BY motion, deal)"
+            ).fetchone()
+            members = db.execute(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), "
+                "COALESCE(GROUP_CONCAT(motion || char(31) || deal || char(31) || person || char(31) || status || char(31) || "
+                "via || char(31) || added_at || char(31) || updated_at, char(30)), '') "
+                "FROM (SELECT motion, deal, person, status, via, added_at, updated_at FROM members ORDER BY motion, deal)"
+            ).fetchone()
+        return (tuple(motions), tuple(links), tuple(members))
+
+    def _reading_stamp(self) -> tuple:
+        """Composite cross-pipeline revision key for memoizing reading()."""
+        scope = self.scope()
+        books = tuple(self.books())
+        tour = bool(self.desk.tour())
+        pipe_stamps = []
+        for pid, _name in books:
+            with self.desk.on(pid):
+                store = self.desk.store
+                playbook = self.desk.playbook()
+                with store._conn():
+                    pipe_stamps.append((pid, str(store.path), store.stamp(), store.market_stamp(), playbook.shape, playbook.currency))
+        handoffs_stamp = () if tour else self.desk.handoffs.stamp()
+        return (scope, books, tuple(pipe_stamps), self._motions_stamp(scope), handoffs_stamp)
+
     def reading(self) -> dict:
         """Everything the tracking reads, fetched once: every record in every pipeline, what was logged on each, the
         motions, who each is for, which lead became which deal, and what people have said by hand."""
-        books, deals, logged = {}, [], {}
+        stamp = self._reading_stamp()
+        cached = self._reading_cache
+        if cached is not None and cached[0] == stamp:
+            return dict(cached[1], worked={})
+        books, deals, by_key, logged, spoken = {}, [], {}, {}, {}
+        company_keys: set = set()
+        record_at: dict = {}
+        company_touch_days: dict = {}
         for pid, name in self.books():
             with self.desk.on(pid):
                 playbook = self.desk.playbook()
                 for deal in self.desk.store.list(status="all"):
-                    deals.append(dict(deal, _pid=pid, _key="%s:%s" % (pid, deal["id"])))
-                for row in self.desk.store.activities("", limit=500000):
-                    if not row.get("undone"):
-                        logged.setdefault("%s:%s" % (pid, row["deal_id"]), []).append({"at": str(row["at"]), "kind": str(row["kind"]), "text": str(row["text"] or "")})
+                    key = "%s:%s" % (pid, deal["id"])
+                    src_raw = deal["source"]
+                    ck = company_key(deal["company"] or deal["grp"])
+                    item = dict(
+                        deal,
+                        _pid=pid,
+                        _key=key,
+                        _source_folded=fold(src_raw) if src_raw else "",
+                        _company_key=ck,
+                        _created_day=str(deal["created_at"])[:10],
+                    )
+                    deals.append(item)
+                    by_key[key] = item
+                    if ck:
+                        company_keys.add(ck)
+                    record_at.setdefault(ck, {"id": deal["id"], "pipeline": pid})
+                    notes_raw = deal.get("notes")
+                    if notes_raw:
+                        notes_folded = fold(notes_raw)
+                        if notes_folded:
+                            spoken[key] = [("note", notes_folded, "")]
+                for deal_id, at, kind, text in self.desk.store.touch_activities(TOUCH_KINDS):
+                    key = "%s:%s" % (pid, deal_id)
+                    deal_item = by_key.get(key)
+                    if deal_item is None:
+                        continue
+                    logged.setdefault(key, []).append({"at": at, "kind": kind, "text": text})
+                    day = at[:10]
+                    if text:
+                        folded_text = fold(text)
+                        if folded_text:
+                            spoken.setdefault(key, []).append((kind, folded_text, day))
+                    if kind in ("meeting", "call", "email"):
+                        ck = deal_item["_company_key"]
+                        if ck:
+                            company_touch_days.setdefault(ck, []).append(day)
             books[pid] = {"name": name, "kind": "lead" if playbook.shape == "leads" else "deal", "playbook": playbook}
-        for entries in logged.values():
-            entries.sort(key=lambda entry: entry["at"])
+        for days in company_touch_days.values():
+            days.sort()
         motions = self.rows()
         first = next(iter(books), "")
         said: dict = {}
         for row in self._all("SELECT motion, deal, how FROM links"):
             key = row["deal"] if ":" in row["deal"] else "%s:%s" % (first, row["deal"])        # a link from before records were named by pipeline
             said.setdefault(row["motion"], {})[key] = row["how"]
-        by_key = {deal["_key"]: deal for deal in deals}
         members: dict = {}
         for row in self._all("SELECT motion, deal, person, status, via, added_at FROM members"):
             members.setdefault(row["motion"], {})[row["deal"]] = row
         pairs = {} if self.desk.tour() else {lead: deal for lead, deal in dict(self.pairs()).items() if lead in by_key and deal in by_key}
-        reading = {"deals": deals, "by_key": by_key, "logged": logged, "motions": motions, "books": books, "pairs": pairs,
-                   "audience": {motion["id"]: self.audience(motion) for motion in motions}, "said": said, "members": members,
+        audience: dict = {}
+        audience_keys: dict = {}
+        audience_company_keys: dict = {}
+        windows: dict = {}
+        watched: dict = {}
+        for motion in motions:
+            mid = motion["id"]
+            aud = self.audience(motion)
+            audience[mid] = aud
+            ck_list = [company_key(company["company"]) for company in aud["companies"]]
+            audience_company_keys[mid] = ck_list
+            audience_keys[mid] = {ck for ck in ck_list if ck}
+            windows[mid] = self.window(motion)
+            watched[mid] = self.watched(motion)
+        reading = {"deals": deals, "by_key": by_key, "logged": logged, "spoken": spoken, "motions": motions, "books": books, "pairs": pairs,
+                   "maps": self.maps(), "audience": audience, "audience_keys": audience_keys, "audience_company_keys": audience_company_keys,
+                   "windows": windows, "watched": watched, "company_keys": company_keys, "record_at": record_at,
+                   "company_touch_days": company_touch_days, "said": said, "members": members,
+                   "_impact_cache": {},
                    "currency": next((book["playbook"].currency for book in books.values() if book["kind"] == "deal"), next(iter(books.values()))["playbook"].currency),
                    "terms": next((book["playbook"].terms for book in books.values() if book["kind"] == "deal"), next(iter(books.values()))["playbook"].terms)}
         reading["claims"] = self._claims(reading)
-        return reading
+        self._reading_cache = (stamp, reading)
+        return dict(reading, worked={})
 
     @staticmethod
     def window(motion: dict) -> tuple:
@@ -673,9 +770,13 @@ class Motions:
         """The words that mean this motion when they turn up in a record's Source or in a note: its name, and any it was given."""
         return [word for word in dict.fromkeys([fold(motion["name"])] + [fold(tag) for tag in motion["tags"]]) if len(word) >= WATCH_MIN]
 
-    def _judge(self, motion: dict, deal: dict, reading: dict) -> Optional[dict]:
+    def _judge(self, motion: dict, deal: dict, reading: dict, *,
+               members: Optional[dict] = None, window: Optional[tuple] = None,
+               words: Optional[list] = None, motion_source: Optional[str] = None,
+               motion_created: Optional[str] = None) -> Optional[dict]:
         """What this record owes this motion, on the evidence, or None. ``rule`` says which kind of evidence it was."""
-        member = reading["members"].get(motion["id"], {}).get(deal["_key"])
+        key = deal["_key"]
+        member = (members if members is not None else reading["members"].get(motion["id"], {})).get(key)
         if member is not None:
             # On the list: sourced if being put on it is what brought it into the pipeline (from the map, or as a new
             # lead); influenced if it was in a pipeline already.
@@ -685,21 +786,29 @@ class Motions:
             return {"how": "sourced" if came else "influenced", "rule": 1,
                     "why": "On this motion's list since %s%s%s." % (added[:10], " (%s)" % how if how else "",
                                                                     "" if came else "; it was already in the pipeline then")}
-        start, end = self.window(motion)
-        created = str(deal["created_at"])[:10]
-        inside = lambda day: bool(start) and day >= start and (not end or day <= end)        # noqa: E731
-        words = self.watched(motion)
-        source = fold(deal["source"])
-        if source and (source == fold("motion: " + motion["name"]) or any(word in source for word in words)):
-            return {"how": "sourced", "rule": 2, "why": "Its Source reads “%s”." % str(deal["source"]).strip()[:80]}
-        entries = reading["logged"].get(deal["_key"], [])
-        spoken = [("note", str(deal.get("notes") or ""), "")] + [(entry["kind"], entry["text"], entry["at"][:10]) for entry in entries if entry["kind"] in TOUCH_KINDS]
-        for kind, text, day in spoken:
-            hit = next((word for word in words if word in fold(text)), "")
-            if hit:
-                came_in = inside(created) if start else created >= str(motion["created_at"])[:10]
-                return {"how": "sourced" if came_in else "influenced", "rule": 3,
-                        "why": "A %s on it%s mentions “%s”." % (kind, " on " + day if day else "", hit)}
+        words = self.watched(motion) if words is None else words
+        source = deal["_source_folded"] if "_source_folded" in deal else fold(deal["source"])
+        if source:
+            expected_source = fold("motion: " + motion["name"]) if motion_source is None else motion_source
+            if source == expected_source or any(word in source for word in words):
+                return {"how": "sourced", "rule": 2, "why": "Its Source reads “%s”." % str(deal["source"]).strip()[:80]}
+        if not words:
+            return None
+        spoken = reading["spoken"].get(key, ()) if "spoken" in reading else (
+            [("note", fold(deal.get("notes") or ""), "")] +
+            [(entry["kind"], fold(entry["text"]), entry["at"][:10]) for entry in reading["logged"].get(key, []) if entry["kind"] in TOUCH_KINDS]
+        )
+        for kind, folded_text, day in spoken:
+            for word in words:
+                if word in folded_text:
+                    start, end = self.window(motion) if window is None else window
+                    created = deal["_created_day"] if "_created_day" in deal else str(deal["created_at"])[:10]
+                    if start:
+                        came_in = created >= start and (not end or created <= end)
+                    else:
+                        came_in = created >= (str(motion["created_at"])[:10] if motion_created is None else motion_created)
+                    return {"how": "sourced" if came_in else "influenced", "rule": 3,
+                            "why": "A %s on it%s mentions “%s”." % (kind, " on " + day if day else "", word)}
         return None
 
     def _claims(self, reading: dict) -> dict:
@@ -711,14 +820,25 @@ class Motions:
         before the record came in. The other is marked as having influenced it."""
         found: dict = {}
         by_key = reading["by_key"]
+        windows = reading.get("windows") or {}
+        watched_map = reading.get("watched") or {}
+        started_on: dict = {}
         for motion in reading["motions"]:
-            said = reading["said"].get(motion["id"], {})
+            mid = motion["id"]
+            said = reading["said"].get(mid, {})
+            members = reading["members"].get(mid, {})
+            win = windows.get(mid) or self.window(motion)
+            words = watched_map[mid] if mid in watched_map else self.watched(motion)
+            motion_source = fold("motion: " + motion["name"])
+            motion_created = str(motion["created_at"])[:10]
+            started_on[mid] = win[0] or motion_created
             mine: dict = {}
             for deal in reading["deals"]:
                 key = deal["_key"]
                 if said.get(key) == "none":
                     continue
-                verdict = self._judge(motion, deal, reading)
+                verdict = self._judge(motion, deal, reading, members=members, window=win, words=words,
+                                      motion_source=motion_source, motion_created=motion_created)
                 if key in said:
                     mine[key] = {"how": said[key], "rule": 0, "auto": False, "why": "Confirmed by hand." + (" Stoa had found: " + verdict["why"] if verdict else "")}
                 elif verdict:
@@ -728,16 +848,15 @@ class Motions:
                     book = reading["books"].get(by_key[lead]["_pid"], {})
                     mine[deal] = {"how": mine[lead]["how"], "rule": 6, "auto": True,
                                   "why": "It was handed over from the lead %s in %s, which this motion %s." % (by_key[lead]["name"], book.get("name", "a lead pipeline"), mine[lead]["how"])}
-            found[motion["id"]] = mine
+            found[mid] = mine
         motions = {motion["id"]: motion for motion in reading["motions"]}
         for deal in reading["deals"]:
             key = deal["_key"]
             rivals = [motion_id for motion_id, mine in found.items() if mine.get(key, {}).get("how") == "sourced" and mine[key]["auto"]]
             if len(rivals) < 2:
                 continue
-            created = str(deal["created_at"])[:10]
-            started = lambda motion_id: self.window(motions[motion_id])[0] or str(motions[motion_id]["created_at"])[:10]      # noqa: E731
-            winner = max(rivals, key=lambda motion_id: (found[motion_id][key]["rule"] == 1, started(motion_id) <= created, started(motion_id)))
+            created = deal["_created_day"] if "_created_day" in deal else str(deal["created_at"])[:10]
+            winner = max(rivals, key=lambda motion_id: (found[motion_id][key]["rule"] == 1, started_on[motion_id] <= created, started_on[motion_id]))
             for motion_id in rivals:
                 if motion_id != winner:
                     found[motion_id][key] = {"how": "influenced", "rule": found[motion_id][key]["rule"], "auto": True,
@@ -746,9 +865,46 @@ class Motions:
 
     def impact(self, motion: dict, reading: Optional[dict] = None, detail: bool = False) -> dict:
         reading = reading or self.reading()
+        mid = motion["id"]
         by_key, books = reading["by_key"], reading["books"]
-        claims = reading["claims"].get(motion["id"], {})
-        audience = reading["audience"].get(motion["id"]) or self.audience(motion)
+        claims = reading["claims"].get(mid, {})
+        audience = reading["audience"].get(mid) or self.audience(motion)
+        totals: dict = {}
+        prefetched_results = reading.get("_results")
+        logged = prefetched_results.get(mid, []) if prefetched_results is not None else self.results(mid)
+        for row in logged:
+            totals[row["metric"]] = totals.get(row["metric"], 0.0) + float(row["value"])
+        spend = totals.get("spend", 0.0)
+
+        impact_cache = reading.get("_impact_cache")
+        cached_base = impact_cache.get(mid) if (impact_cache is not None and not detail) else None
+        if cached_base is not None:
+            reading.setdefault("worked", {})[mid] = {"open": dict(cached_base["worked_open"]), "won": dict(cached_base["worked_won"])}
+            sourced_n = cached_base["sourced"]
+            won_n = cached_base["won"]
+            pipeline_value = cached_base["pipeline_value"]
+            won_value = cached_base["won_value"]
+            return {
+                "sourced": sourced_n, "influenced": cached_base["influenced"],
+                "leads": cached_base["leads"], "leads_closed": cached_base["leads_closed"],
+                "handed_over": cached_base["handed_over"], "open": cached_base["open"], "won": won_n, "lost": cached_base["lost"],
+                "found": cached_base["found"], "confirmed": cached_base["confirmed"],
+                "set_aside": cached_base["set_aside"],
+                "pipeline_value": pipeline_value, "won_value": won_value, "influenced_value": cached_base["influenced_value"],
+                "from_list": cached_base["from_list"],
+                "win_rate": cached_base["win_rate"],
+                "spend": spend, "budget": float(motion["budget"] or 0), "totals": totals, "counted": dict(cached_base["counted"]),
+                "response_rate": round(totals["responses"] / totals["reach"], 4) if totals.get("reach") and "responses" in totals else None,
+                "cost_per_record": round(spend / sourced_n, 2) if spend and sourced_n else None,
+                "cost_per_win": round(spend / won_n, 2) if spend and won_n else None,
+                "return": round(won_value / spend, 2) if spend and won_value else None,
+                "pipeline_return": round((pipeline_value + won_value) / spend, 2) if spend and (pipeline_value or won_value) else None,
+                "audience": cached_base["audience"], "audience_in_pipeline": cached_base["audience_in_pipeline"],
+                "list": dict(cached_base["list"]),
+                "funnel": [dict(f, stages=[dict(s) for s in f["stages"]]) for f in cached_base["funnel"]],
+                "currency": reading["currency"], "tracking": cached_base["tracking"],
+            }
+
         # A lead and the deal it became are one piece of business: where both are credited, the deal stands for it.
         became = {lead: deal for lead, deal in reading["pairs"].items() if lead in claims and deal in claims}
         counted_keys = [key for key in claims if key not in became]
@@ -761,38 +917,61 @@ class Motions:
 
         # What it is worked for: what it sourced, and everyone on its list, though some were in a pipeline already (a
         # motion run on people you have, an email offer to leads, is judged by what they do). A mention alone is not.
-        on_it = {key for key in counted_keys if claims[key]["how"] == "influenced" and key in reading["members"].get(motion["id"], {})}
+        on_it = {key for key in counted_keys if claims[key]["how"] == "influenced" and key in reading["members"].get(mid, {})}
         worked = sourced + [by_key[key] for key in counted_keys if key in on_it]
         deals = [deal for deal in worked if kind(deal) == "deal"]
         leads = [deal for deal in sourced if kind(deal) == "lead"]
         open_, won, lost = ([deal for deal in deals if deal["status"] == status] for status in ("open", "won", "lost"))
-        totals: dict = {}
-        logged = self.results(motion["id"])
-        for row in logged:
-            totals[row["metric"]] = totals.get(row["metric"], 0.0) + float(row["value"])
-        spend = totals.get("spend", 0.0)
         pipeline_value, won_value = money(open_), money(won)
+        worked_open = {deal["_key"]: int(deal["value_cents"] or 0) for deal in open_}
+        worked_won = {deal["_key"]: int(deal["value_cents"] or 0) for deal in won}
         # Kept for the totals across motions, which count a record on two motions' lists once.
-        reading.setdefault("worked", {})[motion["id"]] = {"open": {deal["_key"]: int(deal["value_cents"] or 0) for deal in open_},
-                                                           "won": {deal["_key"]: int(deal["value_cents"] or 0) for deal in won}}
+        reading.setdefault("worked", {})[mid] = {"open": worked_open, "won": worked_won}
 
         # What the desk itself shows was done while the motion ran: nobody has to log these.
-        start, end = self.window(motion)
-        inside = lambda day: bool(start) and day >= start and (not end or day <= end)        # noqa: E731
-        names = {company_key(company["company"]) for company in audience["companies"]} - {""}
+        start, end = reading["windows"][mid] if mid in reading.get("windows", {}) else self.window(motion)
+        watched_words = reading["watched"][mid] if mid in reading.get("watched", {}) else self.watched(motion)
+        audience_ck_list = reading.get("audience_company_keys", {}).get(mid)
+        if audience_ck_list is None:
+            audience_ck_list = [company_key(company["company"]) for company in audience["companies"]]
+        names = reading["audience_keys"][mid] if mid in reading.get("audience_keys", {}) else ({ck for ck in audience_ck_list if ck})
         counted = {"meetings": 0, "calls": 0, "emails": 0, "companies_reached": 0}
-        reached: set = set()
-        for deal in reading["deals"]:
-            company = company_key(deal["company"] or deal["grp"])
-            for entry in reading["logged"].get(deal["_key"], []):
-                if entry["kind"] not in ("meeting", "call", "email") or not inside(entry["at"][:10]):
-                    continue
-                if deal["_key"] in claims:
-                    counted[entry["kind"] + "s"] += 1
-                if company in names:
-                    reached.add(company)
-        counted["companies_reached"] = len(reached)
-        in_pipeline = {company_key(deal["company"] or deal["grp"]) for deal in reading["deals"]} & names
+        if start:
+            logged_map = reading["logged"]
+            for key in claims:
+                for entry in logged_map.get(key, ()):
+                    ekind = entry["kind"]
+                    if ekind in ("meeting", "call", "email"):
+                        day = entry["at"][:10]
+                        if day >= start and (not end or day <= end):
+                            counted[ekind + "s"] += 1
+            touch_days = reading.get("company_touch_days")
+            if touch_days is not None:
+                reached_count = 0
+                for company in names:
+                    days = touch_days.get(company)
+                    if days:
+                        idx = bisect_left(days, start)
+                        if idx < len(days) and (not end or days[idx] <= end):
+                            reached_count += 1
+                counted["companies_reached"] = reached_count
+            else:
+                reached: set = set()
+                for deal in reading["deals"]:
+                    company = deal["_company_key"] if "_company_key" in deal else company_key(deal["company"] or deal["grp"])
+                    if company not in names:
+                        continue
+                    for entry in logged_map.get(deal["_key"], ()):
+                        if entry["kind"] in ("meeting", "call", "email"):
+                            day = entry["at"][:10]
+                            if day >= start and (not end or day <= end):
+                                reached.add(company)
+                                break
+                counted["companies_reached"] = len(reached)
+        company_keys = reading.get("company_keys")
+        if company_keys is None:
+            company_keys = {deal["_company_key"] if "_company_key" in deal else company_key(deal["company"] or deal["grp"]) for deal in reading["deals"]}
+        in_pipeline = company_keys & names
         listed = self.listed(motion, reading)
         on_list = {stage: sum(1 for row in listed if STAGE_ORDER[row["status"]] >= STAGE_ORDER[stage]) for stage in STAGES}
 
@@ -800,12 +979,15 @@ class Motions:
             mine = [deal for deal in sourced if deal["_pid"] == pid and deal["status"] == "open"]
             return [{"id": stage["id"], "label": stage["label"], "count": sum(1 for deal in mine if deal["stage"] == stage["id"])} for stage in books[pid]["playbook"].stages]
 
+        list_summary = dict(on_list, total=len(listed), won=sum(1 for row in listed if row["record_status"] == "won"))
+        funnel = [{"pipeline": pid, "name": books[pid]["name"], "kind": books[pid]["kind"], "stages": stages(pid)}
+                  for pid in books if any(deal["_pid"] == pid and deal["status"] == "open" for deal in sourced)]
         out = {
             "sourced": len(sourced), "influenced": len(influenced),
             "leads": sum(1 for deal in leads if deal["status"] == "open"), "leads_closed": sum(1 for deal in leads if deal["status"] != "open"),
             "handed_over": len(became), "open": len(open_), "won": len(won), "lost": len(lost),
             "found": sum(1 for key in counted_keys if claims[key]["auto"]), "confirmed": sum(1 for key in counted_keys if not claims[key]["auto"]),
-            "set_aside": sum(1 for how in reading["said"].get(motion["id"], {}).values() if how == "none"),
+            "set_aside": sum(1 for how in reading["said"].get(mid, {}).values() if how == "none"),
             "pipeline_value": pipeline_value, "won_value": won_value, "influenced_value": money([deal for deal in influenced if kind(deal) == "deal"]),
             "from_list": len(on_it),            # influenced, on its list, and counted in what it won
             "win_rate": round(len(won) / (len(won) + len(lost)), 3) if won or lost else None,
@@ -817,11 +999,22 @@ class Motions:
             "pipeline_return": round((pipeline_value + won_value) / spend, 2) if spend and (pipeline_value or won_value) else None,
             "audience": len(audience["companies"]), "audience_in_pipeline": len(in_pipeline),
             # The list: how many are on it, and how many have got at least that far (reached counts those who replied too).
-            "list": dict(on_list, total=len(listed), won=sum(1 for row in listed if row["record_status"] == "won")),
-            "funnel": [{"pipeline": pid, "name": books[pid]["name"], "kind": books[pid]["kind"], "stages": stages(pid)}
-                       for pid in books if any(deal["_pid"] == pid and deal["status"] == "open" for deal in sourced)],
-            "currency": reading["currency"], "tracking": bool(start) or bool(self.watched(motion)),
+            "list": list_summary,
+            "funnel": funnel,
+            "currency": reading["currency"], "tracking": bool(start) or bool(watched_words),
         }
+        if impact_cache is not None:
+            impact_cache[mid] = {
+                "sourced": out["sourced"], "influenced": out["influenced"],
+                "leads": out["leads"], "leads_closed": out["leads_closed"],
+                "handed_over": out["handed_over"], "open": out["open"], "won": out["won"], "lost": out["lost"],
+                "found": out["found"], "confirmed": out["confirmed"], "set_aside": out["set_aside"],
+                "pipeline_value": pipeline_value, "won_value": won_value, "influenced_value": out["influenced_value"],
+                "from_list": out["from_list"], "win_rate": out["win_rate"],
+                "counted": dict(counted), "audience": out["audience"], "audience_in_pipeline": out["audience_in_pipeline"],
+                "list": dict(list_summary), "funnel": [dict(f, stages=[dict(s) for s in f["stages"]]) for f in funnel],
+                "tracking": out["tracking"], "worked_open": dict(worked_open), "worked_won": dict(worked_won),
+            }
         if detail:
             order = {"won": 0, "open": 1, "lost": 2}
             came_from = {deal: lead for lead, deal in became.items()}
@@ -836,11 +1029,15 @@ class Motions:
                         "how": claim["how"], "why": claim["why"], "auto": claim["auto"], "from_lead": lead["name"] if lead else ""}
             out["records"] = sorted([row(deal) for deal in sourced + influenced],
                                     key=lambda item: (item["how"] != "sourced", item["kind"] != "deal", order.get(item["status"], 3), -item["value"]))
-            record_at: dict = {}
-            for deal in reading["deals"]:
-                record_at.setdefault(company_key(deal["company"] or deal["grp"]), {"id": deal["id"], "pipeline": deal["_pid"]})
-            out["companies"] = [dict(company, record=record_at.get(company_key(company["company"]), {}).get("id", ""),
-                                     record_pipeline=record_at.get(company_key(company["company"]), {}).get("pipeline", "")) for company in audience["companies"]]
+            record_at = reading.get("record_at")
+            if record_at is None:
+                record_at = {}
+                for deal in reading["deals"]:
+                    record_at.setdefault(deal["_company_key"] if "_company_key" in deal else company_key(deal["company"] or deal["grp"]),
+                                         {"id": deal["id"], "pipeline": deal["_pid"]})
+            out["companies"] = [dict(company, record=record_at.get(ck, {}).get("id", ""),
+                                     record_pipeline=record_at.get(ck, {}).get("pipeline", ""))
+                                for company, ck in zip(audience["companies"], audience_ck_list)]
             out["results"] = logged
             out["members"] = listed
             out["aside"] = [{"key": key, "id": by_key[key]["id"], "name": by_key[key]["name"]}
@@ -875,21 +1072,29 @@ class Motions:
 
     def view(self, motion: dict, reading: Optional[dict] = None, detail: bool = False) -> dict:
         reading = reading or self.reading()
-        audience = reading["audience"].get(motion["id"]) or self.audience(motion)
-        start, end = self.window(motion)
-        return {"id": motion["id"], "name": motion["name"], "kind": motion["kind"], "kind_label": KINDS.get(motion["kind"], motion["kind"]),
+        mid = motion["id"]
+        audience = reading["audience"].get(mid) or self.audience(motion)
+        start, end = reading["windows"][mid] if mid in reading.get("windows", {}) else self.window(motion)
+        watched_words = reading["watched"][mid] if mid in reading.get("watched", {}) else self.watched(motion)
+        return {"id": mid, "name": motion["name"], "kind": motion["kind"], "kind_label": KINDS.get(motion["kind"], motion["kind"]),
                 "status": motion["status"], "status_label": STATUSES.get(motion["status"], motion["status"]), "goal": motion["goal"],
                 "market": motion["market"], "market_key": "%s:%s" % (motion.get("market_pipeline") or "", motion["market"]) if motion["market"] else "",
                 "market_name": audience["name"], "segments": motion["segments"], "owner": motion["owner"],
                 "start_on": motion["start_on"], "end_on": motion["end_on"], "budget": float(motion["budget"] or 0), "tags": motion["tags"],
-                "watching": self.watched(motion), "window": {"from": start, "to": end},
+                "watching": watched_words, "window": {"from": start, "to": end},
                 "updated_at": motion["updated_at"], "impact": self.impact(motion, reading, detail)}
 
     def listing(self) -> dict:
         reading = self.reading()
+        results_by_motion: dict = {}
+        for row in self._all("SELECT id, motion, on_date, metric, value, note FROM results ORDER BY on_date DESC, id DESC"):
+            mid = row.pop("motion")
+            results_by_motion.setdefault(mid, []).append(row)
+        reading["_results"] = results_by_motion
         motions = [self.view(motion, reading) for motion in reading["motions"]]
         live = [motion for motion in motions if motion["status"] in ("running", "done")]
-        return {"motions": motions, "maps": self.maps(), "kinds": KINDS, "statuses": STATUSES, "metrics": METRICS, "stages": STAGES,
+        maps = reading["maps"] if "maps" in reading else self.maps()
+        return {"motions": motions, "maps": maps, "kinds": KINDS, "statuses": STATUSES, "metrics": METRICS, "stages": STAGES,
                 "currency": reading["currency"], "terms": reading["terms"],
                 "totals": {"running": sum(1 for motion in motions if motion["status"] == "running"),
                            "spend": sum(motion["impact"]["spend"] for motion in motions),

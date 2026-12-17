@@ -6748,6 +6748,140 @@ class GtmTabTests(unittest.TestCase):
         self.assertEqual(logged["motion"]["impact"]["spend"], 1200.0)
         self.assertIn("scheduled job", json.loads(self._cron("gtm_motion", action="add", name="x"))["error"])
 
+    def test_motion_attribution_matches_reference_for_pre_window_undone_and_non_touch_rows(self):
+        self._deals_map()
+        made = self.call("gtm_motion", action="add", name="Q3 Outbound", kind="outbound", status="running",
+                         market="Neobanks", start_on="2026-07-01", end_on="2026-07-31", tags=["q3push"])
+        self.assertTrue(made["ok"], made)
+        # 1) Pre-window touch activity mentioning the watched word still credits via Rule 3 (influenced because created before window).
+        pre_deal = self.lead("Pre Window", "Kestrel Labs")
+        with self.desk.on("main"):
+            with self.desk.store._conn(write=True) as conn:
+                conn.execute("UPDATE deals SET created_at = '2026-06-15T10:00:00Z' WHERE id = ?", (pre_deal,))
+                conn.execute(
+                    "INSERT INTO activities (deal_id, at, kind, actor, text, ref, op, undone) VALUES (?,?,?,?,?,?,?,?)",
+                    (pre_deal, "2026-06-16T10:00:00Z", "call", "alice", "Discussed q3push early", "", "", ""),
+                )
+                # Touch inside window for Kestrel Labs (on Neobanks map) counts toward companies_reached & calls.
+                conn.execute(
+                    "INSERT INTO activities (deal_id, at, kind, actor, text, ref, op, undone) VALUES (?,?,?,?,?,?,?,?)",
+                    (pre_deal, "2026-07-10T10:00:00Z", "email", "alice", "Follow up inside window", "", "", ""),
+                )
+        # 2) Undone touch row mentioning the watched word MUST NOT credit the deal.
+        undone_deal = self.lead("Undone Mention", "Corvid Health")
+        with self.desk.on("main"):
+            with self.desk.store._conn(write=True) as conn:
+                conn.execute(
+                    "INSERT INTO activities (deal_id, at, kind, actor, text, ref, op, undone) VALUES (?,?,?,?,?,?,?,?)",
+                    (undone_deal, "2026-07-05T10:00:00Z", "note", "alice", "Mentioned q3push then undone", "", "", "2026-07-05T11:00:00Z"),
+                )
+        # 3) Non-touch row (stage/field) mentioning the watched word MUST NOT credit the deal.
+        nontouch_deal = self.lead("Non Touch", "Northstar")
+        with self.desk.on("main"):
+            with self.desk.store._conn(write=True) as conn:
+                conn.execute(
+                    "INSERT INTO activities (deal_id, at, kind, actor, text, ref, op, undone) VALUES (?,?,?,?,?,?,?,?)",
+                    (nontouch_deal, "2026-07-06T10:00:00Z", "stage", "alice", "Moved stage for q3push", "", "", ""),
+                )
+                conn.execute(
+                    "INSERT INTO ledger (at, batch, actor, entity, entity_id, deal_id, op, summary) VALUES (?,?,?,?,?,?,?,?)",
+                    ("2026-07-10T12:00:00Z", "b-seed", "alice", "activity", "1", pre_deal, "insert", "seed"),
+                )
+        # 4) A motion with no window (idea) still advances listed() status from touches after member.added_at.
+        idea = self.call("gtm_motion", action="add", name="Idea Play", kind="outbound", status="idea")
+        self.assertTrue(idea["ok"], idea)
+        self.assertTrue(self.call("gtm_motion", action="enroll", motion="Idea Play", deals=["Non Touch"])["ok"])
+        self.call("gtm_deal", action="log", deal=nontouch_deal, kind="meeting", text="Met about roadmap", pipeline="Client lead desk")
+
+        got = self.call("gtm_motion", action="get", motion="Q3 Outbound")["motion"]["impact"]
+        recs = {r["name"]: r["how"] for r in got["records"]}
+        self.assertEqual(recs, {"Pre Window": "influenced"})
+        self.assertEqual(got["counted"]["emails"], 1)
+        self.assertEqual(got["counted"]["calls"], 0)             # the call was pre-window
+        self.assertEqual(got["counted"]["companies_reached"], 1)  # Kestrel Labs emailed inside window
+        idea_view = self.call("gtm_motion", action="get", motion="Idea Play")["motion"]["impact"]
+        self.assertEqual(idea_view["members"][0]["status"], "meeting")
+
+    def test_motion_reading_cache_reuses_when_idle_and_invalidates_on_every_write(self):
+        self._deals_map()
+        made = self.call("gtm_motion", action="add", name="Cache Play", kind="outbound", status="running",
+                         market="Neobanks", start_on="2026-01-01", end_on="2026-12-31", tags=["cachetag"])
+        self.assertTrue(made["ok"], made)
+        lead = self.lead("Ada Cache", "Kestrel Labs", source="cachetag")
+
+        # Prime cache, then verify warm repeated listing() executes zero Store.activities() / Store.touch_activities() queries.
+        first = self.desk.motions.listing()
+        with mock.patch.object(st.Store, "activities", side_effect=AssertionError("activities() must not run on warm hit")), \
+             mock.patch.object(st.Store, "touch_activities", side_effect=AssertionError("touch_activities() must not run on warm hit")):
+            second = self.desk.motions.listing()
+        self.assertEqual(first["totals"], second["totals"])
+        # Verify reading() returns a fresh 'worked' dict each time and does not mutate shared cached state.
+        r1 = self.desk.motions.reading()
+        r1["worked"]["mutated"] = {"open": {"x": 1}, "won": {}}
+        r2 = self.desk.motions.reading()
+        self.assertEqual(r2["worked"], {})
+
+        # 1) Deal write invalidates cache immediately.
+        lead2 = self.lead("Ben Cache", "Corvid Health", source="cachetag")
+        self.assertEqual(self.desk.motions.listing()["motions"][0]["impact"]["sourced"], 2)
+
+        # 2) Activity write invalidates cache immediately.
+        self.call("gtm_deal", action="log", deal=lead2, kind="call", text="Called Ben", pipeline="Client lead desk")
+        self.assertEqual(self.desk.motions.listing()["motions"][0]["impact"]["counted"]["calls"], 1)
+
+        # 3) Market / target write invalidates cache immediately (even within the same second).
+        before_aud = self.desk.motions.listing()["motions"][0]["impact"]["audience"]
+        with self.desk.on(self.deals):
+            self.assertTrue(self.desk.markets.add({"market": "Neobanks", "companies": [{"company": "Fresh Co", "segment": "Challengers"}]})["ok"])
+        self.assertEqual(self.desk.motions.listing()["motions"][0]["impact"]["audience"], before_aud + 1)
+
+        # 4) Handoff write invalidates cache immediately.
+        self.call("gtm_deal", action="close", deal=lead, outcome="won", pipeline="Client lead desk")
+        self.assertEqual(self.desk.motions.listing()["motions"][0]["impact"]["handed_over"], 1)
+
+        # 5) Motion writes (link ON CONFLICT update, enroll, mark, update, remove) invalidate cache immediately.
+        lead3 = self.lead("Cora Cache", "Other Co")
+        self.desk.motions.link("Cache Play", lead3, "sourced", pipeline="Client lead desk")
+        self.assertEqual(self.desk.motions.listing()["motions"][0]["impact"]["sourced"], 3)
+        self.desk.motions.link("Cache Play", lead3, "influenced", pipeline="Client lead desk")
+        imp = self.desk.motions.listing()["motions"][0]["impact"]
+        self.assertEqual((imp["sourced"], imp["influenced"]), (2, 1))
+        self.desk.motions.enroll("Cache Play", [lead3], pipeline="Client lead desk")
+        self.assertEqual(self.desk.motions.listing()["motions"][0]["impact"]["list"]["total"], 1)
+        self.desk.motions.mark("Cache Play", lead3, "replied", pipeline="Client lead desk")
+        self.assertEqual(self.desk.motions.listing()["motions"][0]["impact"]["list"]["replied"], 1)
+        self.desk.motions.update("Cache Play", {"name": "Cache Play Renamed"})
+        self.assertEqual(self.desk.motions.listing()["motions"][0]["name"], "Cache Play Renamed")
+
+    def test_motion_cold_listing_scales_fold_and_company_key_linearly(self):
+        from stoa import motions as mt
+        self._deals_map()
+        for idx in range(6):
+            self.assertTrue(self.call("gtm_motion", action="add", name="Play %d" % idx, kind="outbound", status="running",
+                                      market="Neobanks", start_on="2026-01-01", end_on="2026-12-31",
+                                      tags=["tag%dalpha" % idx, "tag%dbeta" % idx])["ok"])
+        for idx in range(20):
+            lid = self.lead("Lead %d" % idx, "Company %d" % idx)
+            for j in range(5):
+                self.call("gtm_deal", action="log", deal=lid, kind="note", text="Touch %d-%d" % (idx, j), pipeline="Client lead desk")
+
+        orig_fold, orig_ck = mt.fold, mt.company_key
+        counts = {"fold": 0, "ck": 0}
+        def count_fold(text):
+            counts["fold"] += 1
+            return orig_fold(text)
+        def count_ck(name):
+            counts["ck"] += 1
+            return orig_ck(name)
+
+        self.desk.motions._reading_cache = None
+        with mock.patch.object(mt, "fold", side_effect=count_fold), mock.patch.object(mt, "company_key", side_effect=count_ck):
+            self.desk.motions.listing()
+        # 20 deals, 100 touch notes, 6 motions (3 words each): nested O(M*D*A*W) would exceed 36,000 fold() calls.
+        self.assertLess(counts["fold"], 500)
+        # 20 deals + 6 motions * 2 audience companies = 32 company_key() calls (vs 2 * 6 * 20 = 240+ before).
+        self.assertLessEqual(counts["ck"], 40)
+
     def _cron(self, tool, **args):
         with mock.patch.object(stoa, "_session", lambda: {"platform": "cron"}):
             return self.ctx.tools[tool](args)
