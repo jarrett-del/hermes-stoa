@@ -208,12 +208,14 @@ function MapInChat({ attrs, sessionId }) {
   const pipe = pipeAttr(attrs)
   const query = useDesk(pipe)
   const want = String((attrs && attrs.market) || '').trim().toLowerCase()
-  if (!query.data || want.length > 120) return null
-  const markets = query.data.markets
-  const market = markets.find(item => item.id === want || item.name.toLowerCase() === want) || (want ? null : markets[0])
-  if (!market) return null
+  const markets = query.data && want.length <= 120 ? query.data.markets : []
+  const summary = markets.find(item => item.id === want || item.name.toLowerCase() === want) || (want ? null : markets[0])
+  const detail = useMarket(summary ? summary.id : '', pipe)
+  if (!summary) return null
+  if (detail.error) return h('div', { className: 'stoa stoa-box stoa-sub', style: { margin: '6px 0', maxWidth: 760 } }, h(Style), 'That market map is no longer on the desk.')
+  if (!detail.data) return h('div', { className: 'stoa stoa-box stoa-sub', style: { margin: '6px 0', maxWidth: 760 } }, h(Style), 'Loading…')
   return h(InPipe.Provider, { value: pipe }, h('div', { className: 'stoa stoa-box', style: { margin: '6px 0', maxWidth: 760 } }, h(Style),
-    h(Market, { market, sessionId: sessionId ?? null, compact: true })))
+    h(Market, { market: detail.data, sessionId: sessionId ?? null, compact: true })))
 }
 
 function ReviewInChat({ attrs }) {

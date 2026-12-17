@@ -56,6 +56,19 @@ function useDesk(pipe) {
     refetchInterval: 5000, staleTime: 1500 })
 }
 
+/** One market map in full (segments[].companies, dismissed targets, buyer titles, and limits), fetched on demand. */
+function useMarket(marketId, pipe) {
+  const own = typeof pipe === 'string' && pipe !== ''
+  const pagePipe = useValue($pipe)
+  const activePipe = own ? pipe : (pagePipe || '')
+  return useQuery({
+    queryKey: ['stoa', 'market', marketId || '', activePipe],
+    queryFn: () => rest('/market/' + encodeURIComponent(marketId), own ? inPipe(pipe) : undefined),
+    enabled: Boolean(marketId),
+    staleTime: 1500
+  })
+}
+
 /** Send one line into the chat, as if typed: the conversation the card is in, else the one in focus. */
 function toChat(text, sessionId, lane) {
   if (deskShowing()) {

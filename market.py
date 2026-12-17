@@ -755,15 +755,16 @@ class Markets:
             summary["limits"] = note          # said before the research, not after it
         return dict(summary, ok=True)
 
-    def room(self, ref: Any) -> Optional[dict]:
+    def room(self, ref: Any, rows: Optional[list] = None) -> Optional[dict]:
         """For the page: how many more companies this map may take and why Hermes should not be asked for more, or None with no limit in the way."""
-        market = self._market(ref)
+        market = ref if isinstance(ref, dict) and "detail" in ref else self._market(ref)
         if market is None:
             return None
         cap, stop = self._limits(market)["companies"], self._over_budget(market)
         if not cap and not stop:
             return None
-        held = len([r for r in self.targets(market["id"]) if r["status"] != "dismissed"])
+        everything = rows if rows is not None else self.targets(market["id"])
+        held = len([r for r in everything if r["status"] != "dismissed"])
         return {"companies": max(0, cap - held) if cap else None, "limit": cap, "stop": "budget" if stop else ""}
 
     def _room(self, market: dict) -> str:
@@ -783,10 +784,11 @@ class Markets:
             said.append("%d of %d searches this month used" % (self._count(market["id"], "exa:" + month), limits["searches"]))
         return ("Limits a person set on this map: " + "; ".join(said) + ". Plan inside them, and say so if they stop you.") if said else ""
 
-    def summary(self, market_id: str, segment: str = "", status: str = "", text: bool = True, with_rows: bool = False) -> dict:
+    def summary(self, market_id: str, segment: str = "", status: str = "", text: bool = True, with_rows: bool = False,
+                market: Optional[dict] = None, everything: Optional[list] = None) -> dict:
         """Everything the map says, computed from what has been recorded. Used by the tool, the web tab and the page."""
-        market = self._market(market_id)
-        everything = self.targets(market["id"], "", segment)
+        market = market if market is not None else self._market(market_id)
+        everything = everything if everything is not None else self.targets(market["id"], "", segment)
         rows = [r for r in everything if (r["status"] == status if status in STATUSES else r["status"] != "dismissed")]
         criteria = market["detail"].get("criteria") or []
         total = len(rows)
@@ -1571,12 +1573,12 @@ class Markets:
                 already.append(result["notice"])
         return {"ok": bool(added), "added": added, "skipped": already}
 
-    def buyer_titles(self, market_id: str) -> list:
+    def buyer_titles(self, market_id: str, rows: Optional[list] = None) -> list:
         """What a buyer's title looks like on this map: the words that say what the buyers already named here do
         ("fraud", "risk", "payments"), commonest first. A whole title as someone wrote it ("Manager, Fraud
         Investigations (US & Latam)") matches nobody else; the words in it do. Rank and region words are left out."""
         seen: Counter = Counter()
-        for row in self.targets(market_id):
+        for row in (rows if rows is not None else self.targets(market_id)):
             for person in row["detail"].get("people") or []:
                 for word in set(re.findall(r"[a-z]{4,}", _clean(person.get("title"), 80).lower())):
                     if word not in TITLE_NOISE:

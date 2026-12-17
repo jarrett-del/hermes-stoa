@@ -1233,9 +1233,13 @@ class Store:
         finally:
             self._ops.seen = None
 
-    def count(self) -> int:
+    def count(self, status: Optional[str] = None) -> int:
+        sql, params = "SELECT count(*) FROM deals WHERE archived_at = ''", []
+        if status and status != "all":
+            sql += " AND status = ?"
+            params.append(status)
         with self._conn() as conn:
-            return conn.execute("SELECT count(*) FROM deals WHERE archived_at = ''").fetchone()[0]
+            return conn.execute(sql, params).fetchone()[0]
 
     # -- activity -------------------------------------------------------------------------------
     def log(self, deal_id: str, kind: str, text: str, *, actor: str = "", ref: str = "") -> dict:
@@ -1294,9 +1298,17 @@ class Store:
 
     def touches(self) -> dict:
         """``last_touch`` for every record in one query: ``{deal id: timestamp}``."""
+        seen = getattr(self._ops, "seen", None)
+        key = ("touches",)
+        if seen is not None and key in seen:
+            return dict(seen[key])
         with self._conn() as conn:
-            return {row[0]: row[1] or "" for row in conn.execute(
+            found = {row[0]: row[1] or "" for row in conn.execute(
                 "SELECT deal_id, max(at) FROM activities WHERE undone = '' AND kind NOT IN " + QUIET_KINDS + " GROUP BY deal_id")}
+        if seen is not None:
+            seen[key] = found
+            return dict(found)
+        return found
 
     # -- taking a change back --------------------------------------------------------------------
     # An undo reads the ledger. What one action wrote (a batch) is taken back together, by appending
@@ -1511,12 +1523,20 @@ class Store:
     def people(self, deal_id: str = "") -> list:
         """The other people on one record, or every person-on-a-record there is. (A record's own name
         and email are its first person.) ``id`` is the person, the same on every record they are on."""
+        seen = getattr(self._ops, "seen", None)
+        key = ("people", deal_id)
+        if seen is not None and key in seen:
+            return [dict(row) for row in seen[key]]
         with self._conn() as conn:
             if deal_id:
                 rows = conn.execute(self.PEOPLE + " AND l.deal_id = ? ORDER BY l.id", (deal_id,)).fetchall()
             else:
                 rows = conn.execute(self.PEOPLE + " ORDER BY l.id").fetchall()
-        return [dict(row) for row in rows]
+        found = [dict(row) for row in rows]
+        if seen is not None:
+            seen[key] = found
+            return [dict(row) for row in found]
+        return found
 
     def person(self, person_id: Any, deal_id: str = "") -> Optional[dict]:
         """One person: as they are on ``deal_id``, or on the first record they are on."""
@@ -1645,11 +1665,19 @@ class Store:
     def invoices(self, deal_id: str = "") -> list:
         """The invoices on one record or one client (``client:<key>``), or every invoice on the desk, oldest first.
         Removed ones are left out, and so are those of a record taken off the desk."""
+        seen = getattr(self._ops, "seen", None)
+        key = ("invoices", deal_id)
+        if seen is not None and key in seen:
+            return [dict(row) for row in seen[key]]
         sql = ("SELECT i.* FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id WHERE i.archived_at = '' "
                "AND ((d.id IS NOT NULL AND d.archived_at = '') OR i.deal_id LIKE 'client:%')"
                + (" AND i.deal_id = ?" if deal_id else "") + " ORDER BY i.id")
         with self._conn() as conn:
-            return [self._invoice(row) for row in conn.execute(sql, [deal_id] if deal_id else []).fetchall()]
+            found = [self._invoice(row) for row in conn.execute(sql, [deal_id] if deal_id else []).fetchall()]
+        if seen is not None:
+            seen[key] = found
+            return [dict(row) for row in found]
+        return found
 
     def invoice(self, invoice_id: Any) -> Optional[dict]:
         with self._conn() as conn:
@@ -1826,8 +1854,16 @@ class Store:
         return self.org_get(name)
 
     def orgs(self) -> list:
+        seen = getattr(self._ops, "seen", None)
+        key = ("orgs",)
+        if seen is not None and key in seen:
+            return [dict(row) for row in seen[key]]
         with self._conn() as conn:
-            return [dict(row) for row in conn.execute("SELECT * FROM orgs").fetchall()]
+            found = [dict(row) for row in conn.execute("SELECT * FROM orgs").fetchall()]
+        if seen is not None:
+            seen[key] = found
+            return [dict(row) for row in found]
+        return found
 
     # -- groups: a search, an account, a client engagement. Records name their group in `grp`; what is known
     #    about the group itself (who the client is, where it stands, its terms, the people on the client's side)
@@ -1851,8 +1887,17 @@ class Store:
         return self._grp(row) if row else None
 
     def grps(self) -> list:
+        seen = getattr(self._ops, "seen", None)
+        key = ("grps", self.no_fees)
+        own = lambda g: dict(g, fields=copy.deepcopy(g["fields"]) if g["fields"] else {})  # noqa: E731
+        if seen is not None and key in seen:
+            return [own(g) for g in seen[key]]
         with self._conn() as conn:
-            return [self._grp(row) for row in conn.execute("SELECT * FROM grps ORDER BY name COLLATE NOCASE").fetchall()]
+            found = [self._grp(row) for row in conn.execute("SELECT * FROM grps ORDER BY name COLLATE NOCASE").fetchall()]
+        if seen is not None:
+            seen[key] = found
+            return [own(g) for g in found]
+        return found
 
     def grp_put(self, name: Any, *, actor: str = "", **values: Any) -> Optional[dict]:
         """Say something about a group: ``client``, ``status``, ``value`` (what one record in it is worth, unless the
@@ -2193,10 +2238,18 @@ class Store:
         return self._intake(row) if row else None
 
     def intake_list(self, status: str = "open", limit: int = 10) -> list:
+        seen = getattr(self._ops, "seen", None)
+        key = ("intake_list", status, int(limit))
+        if seen is not None and key in seen:
+            return copy.deepcopy(seen[key])
         with self._conn() as conn:
             rows = conn.execute("SELECT * FROM intakes WHERE status = ? ORDER BY at DESC, rowid DESC LIMIT ?",
                                 (status, int(limit))).fetchall()
-        return [self._intake(row) for row in rows]
+        found = [self._intake(row) for row in rows]
+        if seen is not None:
+            seen[key] = found
+            return copy.deepcopy(found)
+        return found
 
     def intake_claim(self, intake_id: str) -> bool:
         """Take an open intake for applying. Only one caller ever gets it, so two clicks apply it once. When it was
