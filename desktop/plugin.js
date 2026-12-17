@@ -74,6 +74,99 @@ const refresh = () => queryClient.invalidateQueries({ queryKey: ['stoa'] })
 const $tab = atom('today') // the page's pillar: today | pipeline | market | cash | reports | setup (legacy aliases: database, activity)
 const $todaySub = atom('briefing') // Today sub-view: briefing | activity
 const $cashSub = atom('overview') // Cash sub-view: overview | delivery | invoices
+const NAV_TABS = ['today', 'pipeline', 'market', 'cash', 'reports', 'setup']
+const NAV_TODAY_SUBS = ['briefing', 'activity']
+const NAV_CASH_SUBS = ['overview', 'delivery', 'invoices']
+const NAV_VIEWS = ['board', 'velocity', 'table', 'clients', 'groups', 'companies']
+const NAV_STACK_KINDS = ['record', 'group', 'company', 'client']
+const NAV_INSPECT_KINDS = ['record', 'group', 'company', 'client', 'person']
+let hydratingNav = false
+
+function sanitizeNavEntry(entry, kinds) {
+  if (!entry || typeof entry !== 'object') return null
+  const kind = typeof entry.kind === 'string' ? entry.kind : ''
+  const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+  if (!kinds.includes(kind) || !id) return null
+  return { kind, id }
+}
+
+function sanitizeNavStack(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  for (const raw of list) {
+    const item = sanitizeNavEntry(raw, NAV_STACK_KINDS)
+    if (!item) continue
+    const prev = out[out.length - 1]
+    if (prev && prev.kind === item.kind && prev.id === item.id) continue
+    out.push(item)
+  }
+  return out.slice(-12)
+}
+
+function readNav() {
+  if (!storage) return {}
+  try {
+    const raw = storage.get('nav', null)
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeNav(patch) {
+  if (!storage || hydratingNav || !patch || typeof patch !== 'object') return
+  try {
+    const prev = readNav()
+    storage.set('nav', { ...prev, ...patch })
+  } catch { /* no storage: navigation lasts while the page is open */ }
+}
+
+function readScopedNav(scopeKey) {
+  const nav = readNav()
+  const scoped = nav.scoped && typeof nav.scoped === 'object' && !Array.isArray(nav.scoped) ? nav.scoped[scopeKey] : null
+  if (!scoped || typeof scoped !== 'object') return { stack: [], inspect: null, marketId: '' }
+  return {
+    stack: sanitizeNavStack(scoped.stack),
+    inspect: sanitizeNavEntry(scoped.inspect, NAV_INSPECT_KINDS),
+    marketId: typeof scoped.marketId === 'string' ? scoped.marketId.trim() : ''
+  }
+}
+
+function writeScopedNav(scopeKey, scope, entry) {
+  if (!storage || hydratingNav || !scopeKey) return
+  try {
+    const prev = readNav()
+    const prevScoped = prev.scoped && typeof prev.scoped === 'object' && !Array.isArray(prev.scoped) ? prev.scoped : {}
+    const nextScoped = { ...prevScoped }
+    delete nextScoped[scopeKey]
+    nextScoped[scopeKey] = {
+      stack: sanitizeNavStack(entry && entry.stack),
+      inspect: sanitizeNavEntry(entry && entry.inspect, NAV_INSPECT_KINDS),
+      marketId: entry && typeof entry.marketId === 'string' ? entry.marketId.trim() : ''
+    }
+    const keys = Object.keys(nextScoped)
+    if (keys.length > 16) for (const oldKey of keys.slice(0, keys.length - 16)) delete nextScoped[oldKey]
+    storage.set('nav', { ...prev, lastScope: scope || 'own', scoped: nextScoped })
+  } catch { /* no storage: scoped navigation lasts while the page is open */ }
+}
+
+function hydrateNavFromStorage() {
+  if (!storage) return
+  const nav = readNav()
+  hydratingNav = true
+  try {
+    if (NAV_TODAY_SUBS.includes(nav.todaySub)) $todaySub.set(nav.todaySub)
+    if (NAV_CASH_SUBS.includes(nav.cashSub)) $cashSub.set(nav.cashSub)
+    if (NAV_VIEWS.includes(nav.view)) $view.set(nav.view)
+    let savedTab = typeof nav.tab === 'string' ? nav.tab : ''
+    if (savedTab === 'activity') { $todaySub.set('activity'); savedTab = 'today' }
+    else if (savedTab === 'database') { $view.set('table'); savedTab = 'pipeline' }
+    if (savedTab === 'setup' && typeof window !== 'undefined' && window.__stoaOpenSetup) savedTab = 'today'
+    if (NAV_TABS.includes(savedTab)) $tab.set(savedTab)
+  } finally {
+    hydratingNav = false
+  }
+}
 const $activeDeal = atom(null) // deal currently inspected in drawer or open full-page: { id, name, company, stage_label }
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
@@ -158,6 +251,16 @@ const $onPage = atom(false) // the same, for the pane to watch: beside the open 
 const deskShowing = () => onPage && (typeof SDK.isDeskVisible === 'function' ? SDK.isDeskVisible() : true)
 const $want = atom('') // a record picked in the pane while the desk is open: the page opens it
 const $view = atom('board') // Pipeline sub-view: board | velocity | table | clients | groups | companies
+if (typeof $tab.listen === 'function') {
+  $tab.listen(val => {
+    if (val === 'activity') { writeNav({ tab: 'today', todaySub: 'activity' }); return }
+    if (val === 'database') { writeNav({ tab: 'pipeline', view: 'table' }); return }
+    if (NAV_TABS.includes(val)) writeNav({ tab: val })
+  })
+}
+if (typeof $todaySub.listen === 'function') $todaySub.listen(val => { if (NAV_TODAY_SUBS.includes(val)) writeNav({ todaySub: val }) })
+if (typeof $cashSub.listen === 'function') $cashSub.listen(val => { if (NAV_CASH_SUBS.includes(val)) writeNav({ cashSub: val }) })
+if (typeof $view.listen === 'function') $view.listen(val => { if (NAV_VIEWS.includes(val)) writeNav({ view: val }) })
 const $pipe = atom('') // which pipeline the page is showing ('' = the first): an id from state.pipelines
 const $last = atom(null) // what was just done, while it can be taken back: { deal, name, text, op }
 const $find = atom(0) // when the caret was last asked into the search box: "/" on the page, or the app's own palette
@@ -4174,10 +4277,26 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-tip b { font-weight: 600; color: var(--ui-text-primary); }
 /* Record, group, or company page */
 .stoa-rp { container-type: inline-size; padding-bottom: 8px; animation: stoa-lift .18s var(--stoa-ease) both; }
-.stoa-backrow { margin: -4px 0 12px; }
-.stoa-back { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--stoa-accent-text); font-family: var(--stoa-sans); font-size: 13px; font-weight: 500; cursor: pointer; }
+.stoa-backrow { display: flex; align-items: center; gap: 6px; margin: -4px 0 12px; min-height: 28px; min-width: 0; }
+.stoa-back { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--stoa-accent-text); font-family: var(--stoa-sans); font-size: 13px; font-weight: 500; cursor: pointer; }
 .stoa-back:hover { background: var(--stoa-accent-soft); }
 .stoa-back span { font-size: 16px; line-height: 1; }
+.stoa-back-step { padding: 0 8px 0 5px; }
+.stoa-backrow-div { flex: none; width: 1px; height: 14px; background: var(--ui-stroke-primary); opacity: .7; }
+.stoa-crumbs { flex: 1 1 auto; min-width: 0; }
+.stoa-crumblist { display: flex; align-items: center; flex-wrap: nowrap; gap: 2px; list-style: none; margin: 0; padding: 0; min-width: 0; }
+.stoa-crumb-item { display: inline-flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+.stoa-crumb-item-cur { flex: 0 2 auto; }
+.stoa-crumb-sep { flex: none; padding: 0 2px; color: var(--ui-text-quaternary); font-family: var(--stoa-sans); font-size: 12px; user-select: none; }
+.stoa-crumb { display: inline-flex; align-items: center; max-width: 190px; height: 26px; padding: 0 6px; border: 0; border-radius: var(--stoa-r-sm); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 13px; font-weight: 500; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background .12s ease, color .12s ease; }
+.stoa-crumb:hover { background: var(--ui-row-hover-background); color: var(--stoa-accent-text); }
+.stoa-crumb-cur { display: inline-block; max-width: 240px; padding: 0 6px; color: var(--ui-text-primary); font-family: var(--stoa-sans); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-crumb-more-wrap { position: relative; flex: none; }
+.stoa-crumb-more { min-width: 26px; justify-content: center; padding: 0 6px; letter-spacing: .04em; }
+.stoa-crumb-more[aria-expanded="true"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-crumb-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: var(--stoa-z-popover); min-width: 180px; max-width: 260px; padding: 5px; border: 1px solid var(--sd-glass-border, var(--ui-stroke-primary)); border-radius: var(--stoa-r-md); background: var(--sd-glass-strong, var(--ui-bg-elevated, var(--stoa-page))); -webkit-backdrop-filter: saturate(190%) blur(24px); backdrop-filter: saturate(190%) blur(24px); box-shadow: var(--sd-shadow-sheet, 0 14px 36px rgba(0, 0, 0, .18)); animation: stoa-lift .14s var(--stoa-ease) both; }
+.stoa-crumb-opt { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: var(--stoa-r-sm); background: transparent; color: var(--ui-text-primary); font: 500 12.5px/1.3 var(--stoa-sans); text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background .12s ease, color .12s ease; }
+.stoa-crumb-opt:hover { background: var(--ui-row-hover-background); color: var(--stoa-accent-text); }
 .stoa-rphead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 32px; }
 .stoa-rptitle { margin: 3px 0 0; font-size: 26px; font-weight: 700; letter-spacing: -.022em; line-height: 1.15; overflow-wrap: anywhere; }
 .stoa-rpwhere { margin-top: 5px; font-size: 13px; color: var(--ui-text-secondary); }
@@ -9629,9 +9748,69 @@ const daysSince = stamp => { const then = Date.parse(stamp || ''); return then ?
 const webLink = url => (/^https?:\/\//i.test(url) ? url : 'https://' + url)
 const bareLink = url => String(url || '').replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '')
 
-function BackRow({ back, label }) {
-  return h('div', { className: 'stoa-backrow' },
-    h('button', { type: 'button', className: 'stoa-back', onClick: back, title: 'Back to ' + label }, h('span', { 'aria-hidden': true }, '‹'), ' ' + label))
+function BackRow({ back, label, crumbs, onJump }) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const moreRef = useRef(null)
+  const hasCrumbs = Array.isArray(crumbs) && crumbs.length >= 2 && typeof onJump === 'function'
+  const collapsed = hasCrumbs && crumbs.length > 5
+  const crumbSig = hasCrumbs ? crumbs.map(c => c.label).join('|') : ''
+  useEffect(() => { setMenuOpen(false) }, [crumbSig])
+  useEffect(() => {
+    if (!menuOpen) return undefined
+    const onDown = event => { if (moreRef.current && !moreRef.current.contains(event.target)) setMenuOpen(false) }
+    const onEsc = event => { if (event.key === 'Escape') { event.stopPropagation(); setMenuOpen(false) } }
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onEsc, true)
+    return () => { document.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onEsc, true) }
+  }, [menuOpen])
+  if (!hasCrumbs) {
+    return h('div', { className: 'stoa-backrow' },
+      h('button', { type: 'button', className: 'stoa-back', onClick: back, title: 'Back to ' + label }, h('span', { 'aria-hidden': true }, '‹'), ' ' + label))
+  }
+  const hidden = collapsed ? crumbs.slice(1, crumbs.length - 2).map((item, idx) => ({ item, index: idx + 1 })) : []
+  const items = []
+  const pushSep = key => items.push(h('li', { key: 'sep-' + key, className: 'stoa-crumb-sep', 'aria-hidden': true }, '/'))
+  const pushLink = (item, index) => items.push(h('li', { key: 'c-' + index, className: 'stoa-crumb-item' },
+    h('button', { type: 'button', className: 'stoa-crumb', onClick: () => onJump(index), title: item.label }, item.label)))
+  if (collapsed) {
+    pushLink(crumbs[0], 0)
+    pushSep('0')
+    items.push(h('li', { key: 'more', className: 'stoa-crumb-item stoa-crumb-more-wrap', ref: moreRef },
+      h('button', {
+        type: 'button',
+        className: 'stoa-crumb stoa-crumb-more',
+        'aria-label': 'Show ' + hidden.length + ' hidden ancestor' + (hidden.length === 1 ? '' : 's'),
+        'aria-haspopup': 'menu',
+        'aria-expanded': menuOpen,
+        title: hidden.map(entry => entry.item.label).join(' / '),
+        onClick: () => setMenuOpen(v => !v)
+      }, '…'),
+      menuOpen ? h('div', { className: 'stoa-crumb-menu', role: 'menu', 'aria-label': 'Hidden breadcrumbs' },
+        hidden.map(entry => h('button', {
+          type: 'button',
+          key: 'm-' + entry.index,
+          role: 'menuitem',
+          className: 'stoa-crumb-opt',
+          onClick: () => { setMenuOpen(false); onJump(entry.index) }
+        }, entry.item.label))) : null))
+    pushSep('more')
+    pushLink(crumbs[crumbs.length - 2], crumbs.length - 2)
+    pushSep('last')
+  } else {
+    for (let i = 0; i < crumbs.length - 1; i++) {
+      pushLink(crumbs[i], i)
+      pushSep(String(i))
+    }
+  }
+  const current = crumbs[crumbs.length - 1]
+  items.push(h('li', { key: 'cur', className: 'stoa-crumb-item stoa-crumb-item-cur' },
+    h('span', { className: 'stoa-crumb-cur', 'aria-current': 'page', title: current.label }, current.label)))
+  return h('div', { className: 'stoa-backrow', 'data-crumbs': '1' },
+    h('button', { type: 'button', className: 'stoa-back stoa-back-step', onClick: back, title: 'Back to ' + label, 'aria-label': 'Back to ' + label },
+      h('span', { 'aria-hidden': true }, '‹'), ' Back'),
+    h('span', { className: 'stoa-backrow-div', 'aria-hidden': true }),
+    h('nav', { className: 'stoa-crumbs', 'aria-label': 'Breadcrumb' },
+      h('ol', { className: 'stoa-crumblist' }, items)))
 }
 
 function Section({ title, aside, children, main }) {
@@ -10086,7 +10265,7 @@ function CallMode({ deal, pb, sessionId, onExit }) {
           h('kbd', { className: 'stoa-kbd' }, '⌘↵')))))
 }
 
-function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRecord, openGroup, openCompany, openClient, drawer }) {
+function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, crumbs, jumpTo, openRecord, openGroup, openCompany, openClient, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'deal', id], queryFn: () => rest('/deal/' + encodeURIComponent(id)), staleTime: 1500 })
   const callModeId = useValue($callMode)
   const [busy, setBusy] = useState(false)
@@ -10100,8 +10279,8 @@ function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRe
     if (was.current === 'open' && deal.status === 'won' && deal.in_delivery) { setJustWon(true); setNextForm('plan') }
     was.current = deal.status
   }, [deal ? deal.status : ''])
-  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'That record is no longer on the desk.'))
-  if (!deal) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-box stoa-sub' }, 'That record is no longer on the desk.'))
+  if (!deal) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const elsewhere = Boolean(deal.pipeline && shown.pipeline && deal.pipeline.id !== shown.pipeline)
   const state = deal.playbook ? { ...shown, playbook: deal.playbook } : shown
   const pb = state.playbook, terms = pb.terms
@@ -10130,7 +10309,7 @@ function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRe
     h(Timeline, { key: 'tl', deal, sessionId })
   ]
   return h('div', { className: 'stoa-rp' },
-    drawer ? null : h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, [elsewhere ? deal.pipeline.name : '', cap(terms.deal)].filter(Boolean).join(' · ')),
@@ -10238,7 +10417,7 @@ function Lately({ entries, openRecord }) {
       h('div', { className: 'stoa-sub' }, [ago(entry.at), entry.by].filter(Boolean).join(' · '))))))
 }
 
-function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openClient, onRenamed, drawer }) {
+function GroupPage({ name, state, sessionId, back, backLabel, crumbs, jumpTo, openRecord, openClient, onRenamed, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'group', name], queryFn: () => rest('/group', { method: 'POST', body: { name } }), staleTime: 1500 })
   const blank = { name: '', email: '', title: '', role: '', phone: '' }
   const [draft, setDraft] = useState(null) // null until something is edited
@@ -10249,8 +10428,8 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
   const [addingRecord, setAddingRecord] = useState(false)
   const [v, setV] = useState(blank)
   const data = query.data
-  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'That one is no longer on the desk.'))
-  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-box stoa-sub' }, 'That one is no longer on the desk.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, group = data.group, term = pb.terms.group
   const company = data.company // set when a group here is a company: one place for both
   const was = { title: group.name, client: group.client, status: group.status, value: group.value ? String(group.value) : '', note: group.note, fields: {},
@@ -10359,7 +10538,7 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
         h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: busy || !v.name.trim(), onClick: addPerson }, 'Add'))) : null),
     h(Section, { title: 'Lately' }, h(Lately, { entries: data.activity || [], openRecord })))
   return h('div', { className: 'stoa-rp' },
-    drawer ? null : h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, cap(term)),
@@ -10380,14 +10559,14 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
       : h('div', { className: 'stoa-rpgrid' }, colDetails, colDeals, colPeople))
 }
 
-function CompanyPage({ name, state, back, backLabel, openRecord, openGroup, drawer }) {
+function CompanyPage({ name, state, back, backLabel, crumbs, jumpTo, openRecord, openGroup, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'company', name], queryFn: () => rest('/company', { method: 'POST', body: { name } }), staleTime: 1500 })
   const [note, setNote] = useState(null) // null until edited
   const [domain, setDomain] = useState(null)
   const [busy, setBusy] = useState(false)
   const data = query.data
-  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'Nothing on the desk is at that company any more.'))
-  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-box stoa-sub' }, 'Nothing on the desk is at that company any more.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, company = data.company || { name, domain: '', note: '' }
   const changed = (note !== null && note !== company.note) || (domain !== null && domain.trim().toLowerCase() !== company.domain)
   const save = () => {
@@ -10402,7 +10581,7 @@ function CompanyPage({ name, state, back, backLabel, openRecord, openGroup, draw
     [pb.lost.label, String(data.lost || 0)], ['Last touch', ago(data.last_touch) || '—']]
   const groups = uniq((data.records || []).map(record => record.group))
   return h('div', { className: 'stoa-rp' },
-    drawer ? null : h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, 'Company'),
@@ -10563,7 +10742,7 @@ function Clients({ state, openClient }) {
       h('span', { className: 'stoa-num', 'data-tone': row.overdue ? 'bad' : '' }, row.owed ? exact(row.owed, pb.currency) : '—')))))
 }
 
-function ClientPage({ name, state, back, backLabel, openRecord, openGroup, drawer }) {
+function ClientPage({ name, state, back, backLabel, crumbs, jumpTo, openRecord, openGroup, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'client', name], queryFn: () => rest('/client', { method: 'POST', body: { name } }), staleTime: 1500 })
   const [note, setNote] = useState(null)
   const [domain, setDomain] = useState(null)
@@ -10571,8 +10750,8 @@ function ClientPage({ name, state, back, backLabel, openRecord, openGroup, drawe
   const [opening, setOpening] = useState(false)
   const [newName, setNewName] = useState('')
   const data = query.data
-  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'No client by that name is on the desk any more.'))
-  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-box stoa-sub' }, 'No client by that name is on the desk any more.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, client = data.client, term = pb.terms.group
   const changed = (note !== null && note !== client.note) || (domain !== null && domain.trim().toLowerCase() !== client.domain)
   const save = () => {
@@ -10596,7 +10775,7 @@ function ClientPage({ name, state, back, backLabel, openRecord, openGroup, drawe
     [cap(pb.terms.groups), String(data.searches.filter(row => row.status === 'open' || row.status === 'hold').length)],
     [pb.won.label, String(data.won)], ['Owed', billing.owed ? exact(billing.owed, pb.currency) : '—']]
   return h('div', { className: 'stoa-rp' },
-    drawer ? null : h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, 'Client'),
@@ -14063,17 +14242,26 @@ function Page() {
   const tab = rawTab === 'activity' ? 'today' : rawTab === 'database' ? 'pipeline' : rawTab
   // What is open on a page of its own: a record, a group or a company, in the order they were opened, so Back
   // goes to the one before. Empty: the tab's own list is on screen.
-  const [stack, setStack] = useState([])
+  const initNav = useRef(null)
+  if (!initNav.current) {
+    const nav = readNav()
+    const scopeKey = (typeof nav.lastScope === 'string' && nav.lastScope ? nav.lastScope : 'own') + '|' + ($pipe.get() || 'main')
+    initNav.current = { scopeKey, viaDirectory: Boolean(nav.viaDirectory), ...readScopedNav(scopeKey) }
+  }
+  const [stack, setStack] = useState(() => initNav.current.stack)
   // The Directory (Accounts, Deals, People) and Pipeline > Table are the same table. Which of the two the person
   // came by is kept, so one place is lit in the panel on the left and not both.
-  const [viaDirectory, setViaDirectory] = useState(false)
-  const [inspect, setInspect] = useState(null) // { kind: 'record' | 'group' | 'company' | 'client' | 'person', id }
+  const [viaDirectory, setViaDirectory] = useState(() => initNav.current.viaDirectory)
+  const [inspect, setInspect] = useState(() => initNav.current.inspect) // { kind: 'record' | 'group' | 'company' | 'client' | 'person', id }
   const inspectId = inspect && inspect.kind === 'record' ? inspect.id : ''
   const setInspectId = id => setInspect(id ? { kind: 'record', id } : null)
   const closeInspect = () => { $callMode.set(''); setInspect(null) }
   const inspectSig = inspect ? inspect.kind + ':' + inspect.id : ''
   const [adding, setAdding] = useState(false)
-  const [marketId, setMarketId] = useState('')
+  const [marketId, setMarketId] = useState(() => initNav.current.marketId)
+  const hydratedScopeRef = useRef(initNav.current.scopeKey)
+  const hasLoadedScopeRef = useRef(false)
+  const wantedPipe = useValue($pipe) || 'main'
   const savedView = useValue($view)
   const filterNow = useValue($filter)
   const [dropping, setDropping] = useState(false)
@@ -14213,6 +14401,72 @@ function Page() {
   // A desk whose records are never billed has no Cash pillar: if that was the last one shown, show Today.
   const cashShown = Boolean(query.data && query.data.playbook && (query.data.playbook.billing !== 'none' || hasClientMoney(query.data)))
   useEffect(() => { if (tab === 'cash' && query.data && !cashShown) $tab.set('today') }, [tab, cashShown, Boolean(query.data)])
+  useEffect(() => { if (tab === 'setup' && typeof window !== 'undefined' && window.__stoaOpenSetup) $tab.set('today') }, [tab])
+  useEffect(() => { writeNav({ viaDirectory }) }, [viaDirectory])
+  const liveScope = query.data ? itemScope(query.data) : ''
+  const livePipe = query.data ? (query.data.pipeline || 'main') : ''
+  const pipeSynced = Boolean(query.data) && livePipe === wantedPipe
+  const actualScopeKey = pipeSynced ? liveScope + '|' + livePipe : ''
+  // Keep stack, inspect, and marketId scoped by workspace (own vs tour) and pipeline ID.
+  useEffect(() => {
+    if (!actualScopeKey) return
+    if (!hasLoadedScopeRef.current) {
+      hasLoadedScopeRef.current = true
+      if (hydratedScopeRef.current !== actualScopeKey) {
+        const saved = readScopedNav(actualScopeKey)
+        hydratedScopeRef.current = actualScopeKey
+        setStack(saved.stack)
+        setInspect(saved.inspect)
+        setMarketId(wantMap.current || saved.marketId)
+      }
+      return
+    }
+    if (hydratedScopeRef.current !== actualScopeKey) {
+      const saved = readScopedNav(actualScopeKey)
+      hydratedScopeRef.current = actualScopeKey
+      if (!wantMap.current) setMarketId(saved.marketId)
+    }
+  }, [actualScopeKey])
+  // Validate restored or live navigation targets once Desk state loads; prune missing records/markets cleanly.
+  const navValidateSig = pipeSynced ? [
+    actualScopeKey,
+    (query.data.deals || []).map(d => d.id).join(','),
+    (query.data.groups || []).map(g => g.name).join(','),
+    (query.data.clients || []).map(c => c.name).join(','),
+    (query.data.markets || []).map(m => m.id).join(','),
+    dbData ? 'db:' + (dbData.accounts || []).length + ':' + (dbData.people || []).length : 'nodb'
+  ].join('|') : ''
+  const isValidNavEntity = (item, d, db) => {
+    if (!item || !item.kind || !item.id || !d) return false
+    if (item.kind === 'record') return (d.deals || []).some(x => x.id === item.id)
+    if (item.kind === 'group') return (d.groups || []).some(g => sameName(g.name, item.id)) || (d.deals || []).some(x => sameName(x.group, item.id))
+    if (item.kind === 'client') return (d.clients || []).some(c => sameName(c.name, item.id)) || (d.groups || []).some(g => sameName(g.client, item.id)) || (d.deals || []).some(x => sameName(x.client, item.id))
+    if (item.kind === 'company') {
+      if ((d.deals || []).some(x => sameName(x.company, item.id))) return true
+      if (d.playbook && d.playbook.group_is_company && (d.groups || []).some(g => sameName(g.name, item.id))) return true
+      if (!db) return true
+      return (db.accounts || []).some(a => sameName(a.name, item.id))
+    }
+    if (item.kind === 'person') {
+      if (!db) return true
+      return (db.people || []).some(p => p.key === item.id)
+    }
+    return false
+  }
+  useEffect(() => {
+    if (!pipeSynced || !query.data || hydratedScopeRef.current !== actualScopeKey) return
+    const d = query.data
+    if (marketId && wantMap.current !== marketId && !(d.markets || []).some(m => m.id === marketId)) setMarketId('')
+    if (stack.length) {
+      const nextStack = stack.filter(item => isValidNavEntity(item, d, dbData))
+      if (nextStack.length !== stack.length) setStack(nextStack)
+    }
+    if (inspect && !isValidNavEntity(inspect, d, dbData)) setInspect(null)
+  }, [navValidateSig, stack, inspect, marketId, actualScopeKey, pipeSynced])
+  useEffect(() => {
+    if (!pipeSynced || !actualScopeKey || hydratedScopeRef.current !== actualScopeKey) return
+    writeScopedNav(actualScopeKey, liveScope, { stack, inspect, marketId })
+  }, [pipeSynced, actualScopeKey, liveScope, stack, inspect, marketId])
   // A map that was not there a moment ago (Hermes has just saved it) is the one to show.
   const mapIds = query.data ? query.data.markets.map(item => item.id).join('|') : null
   const knownMaps = useRef(null)
@@ -14579,6 +14833,7 @@ function Page() {
     else inspectCompany(name)
   }
   const back = () => setStack(now => now.slice(0, -1))
+  const jumpTo = index => setStack(now => (index <= 0 ? [] : now.slice(0, index)))
   const renamed = name => setStack(now => now.slice(0, -1).concat([{ kind: 'group', id: name }]))
   // Where an account or a client is the company, there is one place to look: the group's own page. No separate list of companies.
   const view = qView
@@ -14633,18 +14888,22 @@ function Page() {
   const skip = () => { setWelcomed(true); if (storage) storage.set('welcomed', true) }
   const side = adding ? h(NewRecord, { state, close: () => setAdding(false), opened: id => { setAdding(false); openRecord(id) } }) : null
   const tabLabel = { today: todaySub === 'activity' ? 'Activity' : 'Today', pipeline: view === 'table' ? 'Table' : view === 'groups' ? cap(pb.terms.groups) : view === 'companies' ? 'Companies' : view === 'clients' ? 'Clients' : 'Pipeline', database: 'Table', cash: 'Cash', reports: 'Insights', activity: 'Activity', market: marketTabLabel(pb && pb.shape) }[tab] || 'Back'
-  const before = stack.length > 1 ? stack[stack.length - 2] : null
+  const liveStack = pipeSynced ? stack.filter(item => isValidNavEntity(item, state, dbData)) : stack
+  const liveTop = liveStack.length ? liveStack[liveStack.length - 1] : null
+  const crumbLabel = item => (item.kind === 'record' ? ((state.deals.find(d => d.id === item.id) || {}).name || item.id) : item.id)
+  const crumbs = liveStack.length ? [{ label: tabLabel, kind: 'tab', id: tab }].concat(liveStack.map(item => ({ label: crumbLabel(item), kind: item.kind, id: item.id }))) : []
+  const before = liveStack.length > 1 ? liveStack[liveStack.length - 2] : null
   const backLabel = !before ? tabLabel : before.kind === 'record' ? ((state.deals.find(item => item.id === before.id) || {}).name || 'Back') : before.id
-  const sheet = !top ? null
-    : top.kind === 'record' ? h(RecordPage, { key: 'r:' + top.id, id: top.id, state, back, backLabel, openRecord, openGroup, openCompany, openClient,
+  const sheet = !liveTop ? null
+    : liveTop.kind === 'record' ? h(RecordPage, { key: 'r:' + liveTop.id, id: liveTop.id, state, back, backLabel, crumbs, jumpTo, openRecord, openGroup, openCompany, openClient,
         // taken off the desk from its own page: the panel beside the page may be showing the same record, and must let go of it too
-        gone: () => { if (inspectId === top.id) setInspectId(''); back() } })
-      : top.kind === 'group' ? h(GroupPage, { key: 'g:' + top.id, name: top.id, state, back, backLabel, openRecord, openClient, onRenamed: renamed })
-        : top.kind === 'client' ? h(ClientPage, { key: 'cl:' + top.id, name: top.id, state, back, backLabel, openRecord, openGroup })
-          : h(CompanyPage, { key: 'c:' + top.id, name: top.id, state, back, backLabel, openRecord, openGroup })
+        gone: () => { if (inspectId === liveTop.id) setInspectId(''); back() } })
+      : liveTop.kind === 'group' ? h(GroupPage, { key: 'g:' + liveTop.id, name: liveTop.id, state, back, backLabel, crumbs, jumpTo, openRecord, openClient, onRenamed: renamed })
+        : liveTop.kind === 'client' ? h(ClientPage, { key: 'cl:' + liveTop.id, name: liveTop.id, state, back, backLabel, crumbs, jumpTo, openRecord, openGroup })
+          : h(CompanyPage, { key: 'c:' + liveTop.id, name: liveTop.id, state, back, backLabel, crumbs, jumpTo, openRecord, openGroup })
   const paged = Boolean(sheet) && ['today', 'market', 'pipeline', 'database', 'cash', 'reports', 'activity'].includes(tab)      // a record opened from the map or a motion, too
   if (SDK.onLooking) SDK.onLooking({ said: onScreen })
-  const activeInspect = !paged ? inspect : null
+  const activeInspect = !paged && inspect && (!pipeSynced || isValidNavEntity(inspect, state, dbData)) ? inspect : null
   const inspectedDeal = activeInspect && activeInspect.kind === 'record' ? (state.deals.find(deal => deal.id === activeInspect.id) || null) : null
   const inspectedPerson = activeInspect && activeInspect.kind === 'person' ? (((dbData && dbData.people) || []).find(p => p.key === activeInspect.id) || null) : null
   seen = { tab, paged, open: top ? { kind: top.kind, id: top.id } : null, pipeline: state.pipeline, pipelines: state.pipelines,
@@ -15138,6 +15397,7 @@ export default {
   register(ctx) {
     storage = ctx.storage
     try { $pipe.set(String((storage && storage.get('pipe', '')) || '')) } catch { /* no storage: the first pipeline */ }
+    try { hydrateNavFromStorage() } catch { /* no storage: start on Today */ }
     // Every request names the pipeline the page is showing (an opaque id such as p2, never its name).
     // A part drawn in a chat may name its own: rest(path, { pipeline: 'p2', ... }). 'main' is the first.
     rest = (path, options) => {
