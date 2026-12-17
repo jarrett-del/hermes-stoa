@@ -1,3 +1,194 @@
+// -- interactive CSV column mapper (zero-LLM, deterministic) --------------------------------------
+const CSV_KEEP_NOTES = '__notes__'
+const CSV_SKIP = '__skip__'
+
+function openCsvMapper(payload) {
+  if (!payload || !payload.result) return
+  $csvMap.set(payload)
+}
+if (typeof window !== 'undefined') window.__stoaOpenCsvMapper = openCsvMapper
+
+/** Hidden file picker + button that routes a picked .csv or .tsv file through takeFile(). */
+function ImportCsvBtn({ kind = 'quiet', label = 'Import CSV', title = 'Import records from a CSV or TSV file', disabled = false }) {
+  const picker = useRef(null)
+  return h('span', { className: 'stoa-importbtn' },
+    h('input', {
+      ref: picker,
+      type: 'file',
+      hidden: true,
+      accept: '.csv,.tsv,text/csv,text/tab-separated-values',
+      onChange: event => {
+        const file = event.target.files && event.target.files[0]
+        event.target.value = ''
+        if (file) takeFile(file)
+      },
+    }),
+    h(Btn, { kind, disabled, title, onClick: () => picker.current && picker.current.click() }, label))
+}
+
+function CsvMapperModal() {
+  const session = useValue($csvMap)
+  const [map, setMap] = useState({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const firstSelect = useRef(null)
+
+  const result = (session && session.result) || {}
+  const headers = useMemo(() => (Array.isArray(result.headers) && result.headers.length
+    ? result.headers
+    : (Array.isArray(result.columns) ? result.columns : [])), [session])
+  const sampleRows = Array.isArray(result.sample_rows) ? result.sample_rows : []
+  const suggested = result.suggested_mapping && typeof result.suggested_mapping === 'object' ? result.suggested_mapping : {}
+  const unmappedSet = useMemo(() => new Set(Array.isArray(result.unmapped_headers) ? result.unmapped_headers : []), [session])
+  const canonicalFields = useMemo(() => (Array.isArray(result.canonical_fields) && result.canonical_fields.length
+    ? result.canonical_fields
+    : [
+        { key: 'name', label: 'Name', required: true },
+        { key: 'first_name', label: 'First name' },
+        { key: 'last_name', label: 'Last name' },
+        { key: 'company', label: 'Company' },
+        { key: 'group', label: 'Group' },
+        { key: 'email', label: 'Email' },
+        { key: 'phone', label: 'Phone' },
+        { key: 'stage', label: 'Stage' },
+        { key: 'value', label: 'Value' },
+        { key: 'owner', label: 'Owner' },
+        { key: 'source', label: 'Source' },
+        { key: 'note', label: 'Note' },
+      ]), [session])
+
+  useEffect(() => {
+    if (!session) return
+    const init = {}
+    for (const header of headers) {
+      const pick = suggested[header]
+      init[header] = pick || CSV_KEEP_NOTES
+    }
+    setMap(init)
+    setBusy(false)
+    setError('')
+    setTimeout(() => { if (firstSelect.current) firstSelect.current.focus() }, 20)
+  }, [session])
+
+  useEffect(() => {
+    if (!session) return undefined
+    const onEsc = event => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape' && !busy) {
+        event.preventDefault()
+        event.stopPropagation()
+        $csvMap.set(null)
+      }
+    }
+    window.addEventListener('keydown', onEsc, true)
+    return () => window.removeEventListener('keydown', onEsc, true)
+  }, [Boolean(session), busy])
+
+  if (!session) return null
+
+  const close = () => { if (!busy) $csvMap.set(null) }
+  const values = headers.map(header => map[header] || CSV_KEEP_NOTES)
+  const hasName = values.includes('name') || (values.includes('first_name') && values.includes('last_name'))
+  const mappedCount = values.filter(v => v && v !== CSV_KEEP_NOTES && v !== CSV_SKIP).length
+  const nameField = canonicalFields.find(f => f.key === 'name')
+  const nameLabel = (nameField && nameField.label) ? nameField.label : 'Name'
+  const rowCount = Number((result.counts && result.counts.total) || 0) || Number((result.counts && result.counts.problem) || 0) || sampleRows.length
+
+  const submit = async () => {
+    if (!hasName || busy) return
+    setBusy(true)
+    setError('')
+    const mapping = {}
+    for (const header of headers) {
+      const choice = map[header] || CSV_KEEP_NOTES
+      if (choice === CSV_SKIP) mapping[header] = 'skip'
+      else if (choice === CSV_KEEP_NOTES) mapping[header] = 'notes'
+      else mapping[header] = choice
+    }
+    try {
+      const next = await rest('/intake', { method: 'POST', body: { name: session.name, text: session.text, mapping } })
+      if (next && (next.needs_mapping || next.unread)) {
+        setError('No rows had a value in the mapped ' + nameLabel.toLowerCase() + ' column. Choose another column for ' + nameLabel + '.')
+        setBusy(false)
+        return
+      }
+      $csvMap.set(null)
+      if (typeof session.onDone === 'function') session.onDone(next)
+    } catch (err) {
+      const msg = (err && err.message) || 'Stoa could not map that list.'
+      setError(msg)
+      host.notifyError(err, 'Stoa could not map that list')
+    }
+    setBusy(false)
+  }
+
+  return h('div', { className: 'stoa-csvmap-back', onMouseDown: event => { if (event.target === event.currentTarget) close() } },
+    h('div', { className: 'stoa-csvmap', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'stoa-csvmap-title' },
+      h('div', { className: 'stoa-csvmap-head' },
+        h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+          h('h2', { id: 'stoa-csvmap-title', className: 'stoa-csvmap-title' }, 'Map columns from ' + (session.name || 'CSV')),
+          h('p', { className: 'stoa-csvmap-sub' },
+            (rowCount ? plural(rowCount, 'row', 'rows') + ' detected · ' : '') +
+            'Match at least one column to ' + nameLabel + ' name (or First + Last name) to continue.')),
+        h('button', { type: 'button', className: 'stoa-icon', style: { width: 28, height: 28 }, 'aria-label': 'Close', disabled: busy, onClick: close }, h(Icon, { name: 'x', size: 14 }))),
+      h('div', { className: 'stoa-csvmap-body' },
+        h('table', { className: 'stoa-csvmap-table' },
+          h('thead', null,
+            h('tr', null,
+              h('th', { className: 'stoa-csvmap-col-h' }, 'CSV column'),
+              h('th', { className: 'stoa-csvmap-col-s' }, 'Sample values'),
+              h('th', { className: 'stoa-csvmap-col-f' }, 'Stoa field'))),
+          h('tbody', null,
+            headers.map((header, idx) => {
+              const choice = map[header] || CSV_KEEP_NOTES
+              const isUnmapped = choice === CSV_KEEP_NOTES || choice === CSV_SKIP
+              const wasUnmapped = unmappedSet.has(header)
+              const isNameChoice = choice === 'name' || (!values.includes('name') && (choice === 'first_name' || choice === 'last_name'))
+              const samples = sampleRows
+                .slice(0, 3)
+                .map(row => (row && row[header] !== undefined && row[header] !== null ? String(row[header]).trim() : ''))
+                .filter(Boolean)
+              const sampleText = samples.join(' · ')
+              return h('tr', { key: header + ':' + idx, className: 'stoa-csvmap-row', 'data-unmapped': isUnmapped ? '1' : '0' },
+                h('td', { className: 'stoa-csvmap-hdr' },
+                  h('span', { className: 'stoa-name' }, header),
+                  wasUnmapped && isUnmapped ? h('span', { className: 'stoa-csvmap-dot', title: 'Unrecognized header' }) : null),
+                h('td', { className: 'stoa-csvmap-samples', title: sampleText || 'No sample values' },
+                  sampleText || h('span', { className: 'stoa-sub' }, '—')),
+                h('td', { className: 'stoa-csvmap-target' },
+                  h('select', {
+                    ref: idx === 0 ? firstSelect : undefined,
+                    className: 'stoa-select stoa-csvmap-select',
+                    'data-req': isNameChoice ? '1' : '0',
+                    'data-muted': isUnmapped ? '1' : '0',
+                    'aria-label': 'Map ' + header,
+                    value: choice,
+                    disabled: busy,
+                    onChange: event => { setMap(prev => ({ ...prev, [header]: event.target.value })); setError('') },
+                  },
+                    h('optgroup', { label: 'Stoa fields' },
+                      canonicalFields.map(field => h('option', { key: field.key, value: field.key },
+                        field.required ? field.label + ' (Required)' : field.label))),
+                    h('optgroup', { label: 'Other' },
+                      h('option', { value: CSV_KEEP_NOTES }, 'Keep in notes'),
+                      h('option', { value: CSV_SKIP }, 'Skip'))),
+                  choice === CSV_KEEP_NOTES
+                    ? h('div', { className: 'stoa-csvmap-note' }, 'Unmapped · stored in notes')
+                    : choice === CSV_SKIP
+                      ? h('div', { className: 'stoa-csvmap-note' }, 'Skipped · left out of import')
+                      : null))
+            }))),
+        error ? h('div', { className: 'stoa-csvmap-err', role: 'alert' }, error) : null,
+        !hasName ? h('div', { className: 'stoa-csvmap-hint', role: 'status' },
+          'Map at least one column to ', h('b', null, nameLabel + ' (Required)'), ' — or both ', h('b', null, 'First name'), ' and ', h('b', null, 'Last name'), ' — to enable Continue to review.') : null),
+      h('div', { className: 'stoa-csvmap-foot' },
+        h('span', { className: 'stoa-csvmap-count' },
+          mappedCount + ' of ' + headers.length + ' columns mapped · Zero AI tokens used'),
+        h('div', { className: 'stoa-csvmap-acts' },
+          h(Btn, { kind: 'quiet', disabled: busy, onClick: close }, 'Cancel'),
+          h(Btn, { kind: 'primary', disabled: busy || !hasName, onClick: submit }, busy ? 'Preparing review…' : 'Continue to review')))))
+}
+
 // -- a list sent in: tick what to keep, then Apply ------------------------------------------------
 function changeText(change) {
   if (change.field === 'Person') return 'add ' + change.to

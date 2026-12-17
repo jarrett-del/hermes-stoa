@@ -907,6 +907,7 @@ function Page() {
                   : null)
             : null,
           welcome || HOST_SEARCH ? null : h(Search, { go, terms: pb.terms }),
+          tab === 'pipeline' && !welcome && view !== 'table' ? h(ImportCsvBtn, { key: 'pipe-import-csv', kind: 'quiet', title: 'Import records from a CSV or TSV file' }) : null,
           tab === 'pipeline' && !welcome ? h(Btn, { kind: 'primary', onClick: add }, '+  New ' + pb.terms.deal) : null)) : null,
       (tab === 'today' || tab === 'pipeline') && welcome && !waiting ? h(Welcome, { skip, ink }) : null,
       paged ? h('div', { ref: split }, sheet) : null,
@@ -995,6 +996,7 @@ function Page() {
                 ? h(ClientPage, { key: 'icl:' + activeInspect.id, name: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openGroup: inspectGroup, drawer: true })
                 : h(PersonInspector, { key: 'ip:' + activeInspect.id, personKey: activeInspect.id, state, dbData, openRecord, openAccount: inspectAccountByName, startCall }))) : null,
     h(CreateModal, { key: 'cmodal', state, openRecord, openGroup }),
+    h(CsvMapperModal, { key: 'csvmap' }),
     h(Dock, { key: 'dock', state }),
     h(SetupFlow, { key: 'flow' })
   ]

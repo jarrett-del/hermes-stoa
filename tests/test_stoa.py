@@ -5858,6 +5858,46 @@ console.log(JSON.stringify(out))"""
         with self.assertRaises(self.api.HTTPException):
             self.api.intake_file({"name": "empty.csv", "text": "Name,Company\n"})
 
+    def test_large_csv_over_60kb_with_unfamiliar_headers_maps_deterministically(self):
+        before = self.desk.store.count()
+        header = "Export Label,Lead Alias,Contact Email,Monthly Recurring,Referral Code,Drop Noise\n"
+        rows = [
+            f"Company {i:04d} Labs,Contact {i:04d} Vance,user{i:04d}@example{i:04d}.com,$4200,PARTNER-{i:04d},extra-noise-padding-value-{i:04d}\n"
+            for i in range(800)
+        ]
+        text = header + "".join(rows)
+        self.assertGreater(len(text), 60_000)
+        self.assertLess(len(text), 2_000_000)
+
+        first = self.api.intake_file({"name": "hubspot_export.csv", "text": text})
+        self.assertEqual((first["ok"], first["needs_mapping"], first["unread"], first["waiting"]), (False, True, True, False))
+        self.assertEqual(first["headers"], ["Export Label", "Lead Alias", "Contact Email", "Monthly Recurring", "Referral Code", "Drop Noise"])
+        self.assertEqual(len(first["sample_rows"]), 3)
+        self.assertEqual(first["sample_rows"][0]["Export Label"], "Company 0000 Labs")
+        self.assertEqual(first["suggested_mapping"]["Contact Email"], "email")
+        self.assertIn("Export Label", first["unmapped_headers"])
+        self.assertIn("Referral Code", first["unmapped_headers"])
+        self.assertTrue(any(f["key"] == "name" for f in first["canonical_fields"]))
+        self.assertEqual(self.desk.store.count(), before)
+
+        mapping = {
+            "Export Label": "name",
+            "Lead Alias": "company",
+            "Contact Email": "email",
+            "Monthly Recurring": "value",
+            "Referral Code": "notes",
+            "Drop Noise": "skip",
+        }
+        second = self.api.intake_file({"name": "hubspot_export.csv", "text": text, "mapping": mapping})
+        self.assertEqual((second["ok"], second["waiting"], second["counts"]["new"]), (True, True, 800))
+        self.assertEqual(self.desk.store.count(), before)  # nothing written until Apply
+        applied = self.api.intake_act(second["id"], "apply", {"rows": [1, 2]})
+        self.assertEqual(applied["added"], 2)
+        first_rec = self.desk.store.find("Company 0000 Labs")
+        self.assertEqual(first_rec["email"], "user0000@example0000.com")
+        self.assertEqual(first_rec["value"], 4200)
+        self.assertEqual(first_rec["notes"], "")  # Drop Noise was skipped, not kept in notes
+
     def test_a_click_in_the_app_saves_and_returns_the_line_to_send_into_chat(self):
         dana = self.desk.store.find("Dana Whitfield")["id"]
         told = []
@@ -7550,6 +7590,23 @@ class PageSourceTests(unittest.TestCase):
     def test_the_page_is_what_its_source_files_join_to(self):
         self.assertTrue((ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8") == self.build.bundle(),
                         "desktop/plugin.js is not what desktop/src joins to. Edit the files in desktop/src, then run:  python3 desktop/build.py")
+
+    def test_csv_column_mapper_modal_and_import_buttons_are_wired(self):
+        plugin = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        for piece in (
+            "const $csvMap = atom(null)",
+            "function openCsvMapper(payload)",
+            "window.__stoaOpenCsvMapper = openCsvMapper",
+            "function ImportCsvBtn(",
+            "function CsvMapperModal()",
+            "typeof window.__stoaCsvMap === 'function' ? window.__stoaCsvMap : openCsvMapper",
+            "Continue to review",
+            "Keep in notes",
+            "Zero AI tokens used",
+            "h(CsvMapperModal, { key: 'csvmap' })",
+        ):
+            self.assertIn(piece, plugin)
+        self.assertNotIn("It is too long for the box here: press \"Open the conversation\"", plugin)
 
     def test_the_files_are_joined_in_order_and_a_stylesheet_becomes_a_string(self):
         with tempfile.TemporaryDirectory() as scratch, mock.patch.object(self.build, "SRC", Path(scratch)):

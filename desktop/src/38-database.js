@@ -598,6 +598,7 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
           .concat(look.columns ? [h('div', { key: 'rule', className: 'stoa-menurule' }), h(MenuItem, { key: 'reset', title: 'Back to the usual columns', onClick: () => set({ columns: current.columns && current.columns.length ? current.columns.slice() : null }) })] : [])),
       h('span', { className: 'stoa-grow' }),
       emails.length && !ticked.length ? h(Btn, { kind: 'quiet', title: 'Copy the email addresses of the rows shown', onClick: copyEmails }, 'Copy ' + plural(emails.length, 'email', 'emails')) : null,
+      ticked.length ? null : h(ImportCsvBtn, { key: 'import-csv', kind: 'quiet', title: 'Import records from a CSV or TSV file' }),
       ticked.length ? null : h(Btn, { kind: 'quiet', disabled: !shown.length, title: 'Save the rows and columns shown as a spreadsheet file', onClick: csv }, 'Export CSV')),
     look.filters.length ? h('div', { className: 'stoa-dbfilters' },
       look.filters.map((filter, index) => h(DbFilter, { key: index + ':' + filter.field, filter, columns, rows,

@@ -78,6 +78,7 @@ const $activeDeal = atom(null) // deal currently inspected in drawer or open ful
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
+const $csvMap = atom(null) // built-in CSV column mapper modal: null | { name, text, result, onDone }
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
@@ -669,8 +670,9 @@ async function takeFile(file) {
       const text = await file.text()
       const result = await rest('/intake', { method: 'POST', body: { name: file.name, text } })
       refresh()
-      if ((result.needs_mapping || result.unread) && typeof window.__stoaCsvMap === 'function') {
-        return window.__stoaCsvMap({
+      if (result.needs_mapping || result.unread) {
+        const mapper = typeof window.__stoaCsvMap === 'function' ? window.__stoaCsvMap : openCsvMapper
+        return mapper({
           name: file.name,
           text,
           result,
@@ -682,11 +684,6 @@ async function takeFile(file) {
             if (next && next.waiting && page) page.scrollTo({ top: 0, behavior: 'smooth' })
           },
         })
-      }
-      if (result.unread) { // the desk could not tell which column is the name: Hermes reads it, and asks if it cannot tell either
-        if (text.length > 60000) return host.notify({ kind: 'info', message: 'Stoa could not tell which column of ' + file.name + ' holds the name. It is too long for the box here: press "Open the conversation" and drop it there.' })
-        host.notify({ kind: 'info', message: result.headline })
-        return say('Stoa could not tell which column of this list holds the name. Read it, work out which column is which, and put it on the desk as a list for my review. If you cannot tell, ask me.', { name: file.name, text })
       }
       host.notify({ kind: result.waiting ? 'success' : 'info', message: result.headline })
       const page = document.querySelector('.stoa-page')
@@ -5049,6 +5046,41 @@ button.stoa-replabel { cursor: pointer; } button.stoa-replabel:hover { color: va
 .sd-brief-pill em { font-style: normal; opacity: .7; font-variant-numeric: tabular-nums; }
 .sd-brief-kbd { font: 500 11px var(--stoa-mono); color: var(--ui-text-tertiary); white-space: nowrap; }
 @container sdgtm (max-width: 720px) { .sd-brief-body { grid-template-columns: minmax(0, 1fr); } .sd-brief-kbd { display: none; } }
+/* Interactive CSV Column Mapper modal */
+.stoa-importbtn { display: inline-flex; align-items: center; flex: none; }
+.stoa-csvmap-back { position: fixed; inset: 0; z-index: var(--stoa-z-top); display: flex; align-items: center; justify-content: center; padding: 24px 16px; background: var(--sd-backdrop, rgba(27, 28, 26, .28)); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); animation: stoa-fade .14s ease both; }
+.stoa-csvmap { width: min(720px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r-lg); background: var(--sd-sheet-bg, var(--ui-bg-elevated, var(--stoa-card-bg))); box-shadow: var(--sd-shadow-sheet, 0 8px 24px -4px rgba(28, 29, 27, .12), 0 2px 6px -1px rgba(28, 29, 27, .06)); overflow: hidden; animation: stoa-lift .18s var(--stoa-ease) both; }
+.stoa-csvmap-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 24px 16px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-csvmap-title { margin: 0; font-size: 19px; font-weight: 550; letter-spacing: -.015em; line-height: 1.3; color: var(--ui-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-csvmap-sub { margin: 4px 0 0; font-size: 13px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.stoa-csvmap-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 24px 18px; }
+.stoa-csvmap-table { width: 100%; border-collapse: collapse; text-align: left; table-layout: fixed; }
+.stoa-csvmap-table th { padding: 0 0 10px; border-bottom: 1px solid var(--ui-stroke-secondary); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.stoa-csvmap-col-h { width: 26%; padding-right: 12px !important; }
+.stoa-csvmap-col-s { width: 42%; padding-left: 12px !important; padding-right: 12px !important; }
+.stoa-csvmap-col-f { width: 32%; padding-left: 12px !important; }
+.stoa-csvmap-row td { padding: 11px 0; border-bottom: 1px solid var(--ui-stroke-tertiary); vertical-align: top; }
+.stoa-csvmap-row:last-child td { border-bottom: 0; }
+.stoa-csvmap-row[data-unmapped="1"] { background: color-mix(in srgb, var(--ui-orange, #FF9500) 4%, transparent); }
+.stoa-csvmap-hdr { padding-right: 12px !important; padding-top: 16px !important; color: var(--ui-text-primary); word-break: break-word; }
+.stoa-csvmap-dot { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--ui-orange, #FF9500); vertical-align: middle; }
+.stoa-csvmap-samples { padding-left: 12px !important; padding-right: 12px !important; padding-top: 16px !important; font-size: 13px; color: var(--ui-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stoa-csvmap-target { padding-left: 12px !important; }
+.stoa-csvmap-select { width: 100%; height: 34px; font-size: 13px; border-radius: var(--stoa-r-xs); }
+.stoa-csvmap-select[data-req="1"] { border-color: var(--stoa-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--stoa-accent) 22%, transparent); }
+.stoa-csvmap-select[data-muted="1"] { color: var(--ui-text-secondary); background-color: var(--ui-bg-card); }
+.stoa-csvmap-note { margin-top: 4px; font-size: 11px; color: var(--ui-text-tertiary); }
+.stoa-csvmap-hint { margin-top: 12px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--ui-orange, #FF9500) 35%, var(--ui-stroke-secondary)); border-radius: var(--stoa-r); background: color-mix(in srgb, var(--ui-orange, #FF9500) 8%, transparent); font-size: 12px; color: var(--ui-text-primary); }
+.stoa-csvmap-err { margin-top: 12px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--ui-red, #FF3B30) 40%, var(--ui-stroke-secondary)); border-radius: var(--stoa-r); background: color-mix(in srgb, var(--ui-red, #FF3B30) 9%, transparent); font-size: 12px; color: var(--ui-red-text, var(--ui-red)); }
+.stoa-csvmap-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 14px 24px; border-top: 1px solid var(--ui-stroke-secondary); background: var(--ui-bg-card); }
+.stoa-csvmap-count { font-size: 13px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
+.stoa-csvmap-acts { display: flex; align-items: center; gap: 8px; }
+@media (max-width: 640px) {
+  .stoa-csvmap-head, .stoa-csvmap-body, .stoa-csvmap-foot { padding-left: 16px; padding-right: 16px; }
+  .stoa-csvmap-col-s, .stoa-csvmap-samples { display: none; }
+  .stoa-csvmap-col-h { width: 45%; }
+  .stoa-csvmap-col-f { width: 55%; }
+}
 `
 
 const CSS_RECRUITING = `
@@ -6356,6 +6388,197 @@ function RecordActivity({ deal, sessionId, full }) {
         entry.text,
         h('span', { className: 'stoa-sub' }, '  ' + ago(entry.at) + (entry.by ? ' · ' + entry.by : ''))))
       : h('p', { className: 'stoa-sub' }, 'Nothing logged yet.'))
+}
+
+// -- interactive CSV column mapper (zero-LLM, deterministic) --------------------------------------
+const CSV_KEEP_NOTES = '__notes__'
+const CSV_SKIP = '__skip__'
+
+function openCsvMapper(payload) {
+  if (!payload || !payload.result) return
+  $csvMap.set(payload)
+}
+if (typeof window !== 'undefined') window.__stoaOpenCsvMapper = openCsvMapper
+
+/** Hidden file picker + button that routes a picked .csv or .tsv file through takeFile(). */
+function ImportCsvBtn({ kind = 'quiet', label = 'Import CSV', title = 'Import records from a CSV or TSV file', disabled = false }) {
+  const picker = useRef(null)
+  return h('span', { className: 'stoa-importbtn' },
+    h('input', {
+      ref: picker,
+      type: 'file',
+      hidden: true,
+      accept: '.csv,.tsv,text/csv,text/tab-separated-values',
+      onChange: event => {
+        const file = event.target.files && event.target.files[0]
+        event.target.value = ''
+        if (file) takeFile(file)
+      },
+    }),
+    h(Btn, { kind, disabled, title, onClick: () => picker.current && picker.current.click() }, label))
+}
+
+function CsvMapperModal() {
+  const session = useValue($csvMap)
+  const [map, setMap] = useState({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const firstSelect = useRef(null)
+
+  const result = (session && session.result) || {}
+  const headers = useMemo(() => (Array.isArray(result.headers) && result.headers.length
+    ? result.headers
+    : (Array.isArray(result.columns) ? result.columns : [])), [session])
+  const sampleRows = Array.isArray(result.sample_rows) ? result.sample_rows : []
+  const suggested = result.suggested_mapping && typeof result.suggested_mapping === 'object' ? result.suggested_mapping : {}
+  const unmappedSet = useMemo(() => new Set(Array.isArray(result.unmapped_headers) ? result.unmapped_headers : []), [session])
+  const canonicalFields = useMemo(() => (Array.isArray(result.canonical_fields) && result.canonical_fields.length
+    ? result.canonical_fields
+    : [
+        { key: 'name', label: 'Name', required: true },
+        { key: 'first_name', label: 'First name' },
+        { key: 'last_name', label: 'Last name' },
+        { key: 'company', label: 'Company' },
+        { key: 'group', label: 'Group' },
+        { key: 'email', label: 'Email' },
+        { key: 'phone', label: 'Phone' },
+        { key: 'stage', label: 'Stage' },
+        { key: 'value', label: 'Value' },
+        { key: 'owner', label: 'Owner' },
+        { key: 'source', label: 'Source' },
+        { key: 'note', label: 'Note' },
+      ]), [session])
+
+  useEffect(() => {
+    if (!session) return
+    const init = {}
+    for (const header of headers) {
+      const pick = suggested[header]
+      init[header] = pick || CSV_KEEP_NOTES
+    }
+    setMap(init)
+    setBusy(false)
+    setError('')
+    setTimeout(() => { if (firstSelect.current) firstSelect.current.focus() }, 20)
+  }, [session])
+
+  useEffect(() => {
+    if (!session) return undefined
+    const onEsc = event => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape' && !busy) {
+        event.preventDefault()
+        event.stopPropagation()
+        $csvMap.set(null)
+      }
+    }
+    window.addEventListener('keydown', onEsc, true)
+    return () => window.removeEventListener('keydown', onEsc, true)
+  }, [Boolean(session), busy])
+
+  if (!session) return null
+
+  const close = () => { if (!busy) $csvMap.set(null) }
+  const values = headers.map(header => map[header] || CSV_KEEP_NOTES)
+  const hasName = values.includes('name') || (values.includes('first_name') && values.includes('last_name'))
+  const mappedCount = values.filter(v => v && v !== CSV_KEEP_NOTES && v !== CSV_SKIP).length
+  const nameField = canonicalFields.find(f => f.key === 'name')
+  const nameLabel = (nameField && nameField.label) ? nameField.label : 'Name'
+  const rowCount = Number((result.counts && result.counts.total) || 0) || Number((result.counts && result.counts.problem) || 0) || sampleRows.length
+
+  const submit = async () => {
+    if (!hasName || busy) return
+    setBusy(true)
+    setError('')
+    const mapping = {}
+    for (const header of headers) {
+      const choice = map[header] || CSV_KEEP_NOTES
+      if (choice === CSV_SKIP) mapping[header] = 'skip'
+      else if (choice === CSV_KEEP_NOTES) mapping[header] = 'notes'
+      else mapping[header] = choice
+    }
+    try {
+      const next = await rest('/intake', { method: 'POST', body: { name: session.name, text: session.text, mapping } })
+      if (next && (next.needs_mapping || next.unread)) {
+        setError('No rows had a value in the mapped ' + nameLabel.toLowerCase() + ' column. Choose another column for ' + nameLabel + '.')
+        setBusy(false)
+        return
+      }
+      $csvMap.set(null)
+      if (typeof session.onDone === 'function') session.onDone(next)
+    } catch (err) {
+      const msg = (err && err.message) || 'Stoa could not map that list.'
+      setError(msg)
+      host.notifyError(err, 'Stoa could not map that list')
+    }
+    setBusy(false)
+  }
+
+  return h('div', { className: 'stoa-csvmap-back', onMouseDown: event => { if (event.target === event.currentTarget) close() } },
+    h('div', { className: 'stoa-csvmap', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'stoa-csvmap-title' },
+      h('div', { className: 'stoa-csvmap-head' },
+        h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+          h('h2', { id: 'stoa-csvmap-title', className: 'stoa-csvmap-title' }, 'Map columns from ' + (session.name || 'CSV')),
+          h('p', { className: 'stoa-csvmap-sub' },
+            (rowCount ? plural(rowCount, 'row', 'rows') + ' detected · ' : '') +
+            'Match at least one column to ' + nameLabel + ' name (or First + Last name) to continue.')),
+        h('button', { type: 'button', className: 'stoa-icon', style: { width: 28, height: 28 }, 'aria-label': 'Close', disabled: busy, onClick: close }, h(Icon, { name: 'x', size: 14 }))),
+      h('div', { className: 'stoa-csvmap-body' },
+        h('table', { className: 'stoa-csvmap-table' },
+          h('thead', null,
+            h('tr', null,
+              h('th', { className: 'stoa-csvmap-col-h' }, 'CSV column'),
+              h('th', { className: 'stoa-csvmap-col-s' }, 'Sample values'),
+              h('th', { className: 'stoa-csvmap-col-f' }, 'Stoa field'))),
+          h('tbody', null,
+            headers.map((header, idx) => {
+              const choice = map[header] || CSV_KEEP_NOTES
+              const isUnmapped = choice === CSV_KEEP_NOTES || choice === CSV_SKIP
+              const wasUnmapped = unmappedSet.has(header)
+              const isNameChoice = choice === 'name' || (!values.includes('name') && (choice === 'first_name' || choice === 'last_name'))
+              const samples = sampleRows
+                .slice(0, 3)
+                .map(row => (row && row[header] !== undefined && row[header] !== null ? String(row[header]).trim() : ''))
+                .filter(Boolean)
+              const sampleText = samples.join(' · ')
+              return h('tr', { key: header + ':' + idx, className: 'stoa-csvmap-row', 'data-unmapped': isUnmapped ? '1' : '0' },
+                h('td', { className: 'stoa-csvmap-hdr' },
+                  h('span', { className: 'stoa-name' }, header),
+                  wasUnmapped && isUnmapped ? h('span', { className: 'stoa-csvmap-dot', title: 'Unrecognized header' }) : null),
+                h('td', { className: 'stoa-csvmap-samples', title: sampleText || 'No sample values' },
+                  sampleText || h('span', { className: 'stoa-sub' }, '—')),
+                h('td', { className: 'stoa-csvmap-target' },
+                  h('select', {
+                    ref: idx === 0 ? firstSelect : undefined,
+                    className: 'stoa-select stoa-csvmap-select',
+                    'data-req': isNameChoice ? '1' : '0',
+                    'data-muted': isUnmapped ? '1' : '0',
+                    'aria-label': 'Map ' + header,
+                    value: choice,
+                    disabled: busy,
+                    onChange: event => { setMap(prev => ({ ...prev, [header]: event.target.value })); setError('') },
+                  },
+                    h('optgroup', { label: 'Stoa fields' },
+                      canonicalFields.map(field => h('option', { key: field.key, value: field.key },
+                        field.required ? field.label + ' (Required)' : field.label))),
+                    h('optgroup', { label: 'Other' },
+                      h('option', { value: CSV_KEEP_NOTES }, 'Keep in notes'),
+                      h('option', { value: CSV_SKIP }, 'Skip'))),
+                  choice === CSV_KEEP_NOTES
+                    ? h('div', { className: 'stoa-csvmap-note' }, 'Unmapped · stored in notes')
+                    : choice === CSV_SKIP
+                      ? h('div', { className: 'stoa-csvmap-note' }, 'Skipped · left out of import')
+                      : null))
+            }))),
+        error ? h('div', { className: 'stoa-csvmap-err', role: 'alert' }, error) : null,
+        !hasName ? h('div', { className: 'stoa-csvmap-hint', role: 'status' },
+          'Map at least one column to ', h('b', null, nameLabel + ' (Required)'), ' — or both ', h('b', null, 'First name'), ' and ', h('b', null, 'Last name'), ' — to enable Continue to review.') : null),
+      h('div', { className: 'stoa-csvmap-foot' },
+        h('span', { className: 'stoa-csvmap-count' },
+          mappedCount + ' of ' + headers.length + ' columns mapped · Zero AI tokens used'),
+        h('div', { className: 'stoa-csvmap-acts' },
+          h(Btn, { kind: 'quiet', disabled: busy, onClick: close }, 'Cancel'),
+          h(Btn, { kind: 'primary', disabled: busy || !hasName, onClick: submit }, busy ? 'Preparing review…' : 'Continue to review')))))
 }
 
 // -- a list sent in: tick what to keep, then Apply ------------------------------------------------
@@ -11033,6 +11256,7 @@ function BoardBulkBar({ deals, state, clear }) {
             h('option', { value: '0' }, 'Wake up')),
           h(Btn, { key: 'ask', kind: 'go', disabled: busy, onClick: () => prefillBulkPrompt(pb.terms.deals, deals) }, '✦  Ask Stoa'),
           h('span', { key: 'gap', className: 'stoa-grow' }),
+          h(ImportCsvBtn, { key: 'import-csv', kind: 'quiet', title: 'Import records from a CSV or TSV file' }),
           h(Btn, { key: 'csv', kind: 'quiet', onClick: exportCsv }, 'Export CSV'),
           h(Btn, { key: 'clear', kind: 'quiet', onClick: clear }, 'Clear')
         ])
@@ -13843,6 +14067,7 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
           .concat(look.columns ? [h('div', { key: 'rule', className: 'stoa-menurule' }), h(MenuItem, { key: 'reset', title: 'Back to the usual columns', onClick: () => set({ columns: current.columns && current.columns.length ? current.columns.slice() : null }) })] : [])),
       h('span', { className: 'stoa-grow' }),
       emails.length && !ticked.length ? h(Btn, { kind: 'quiet', title: 'Copy the email addresses of the rows shown', onClick: copyEmails }, 'Copy ' + plural(emails.length, 'email', 'emails')) : null,
+      ticked.length ? null : h(ImportCsvBtn, { key: 'import-csv', kind: 'quiet', title: 'Import records from a CSV or TSV file' }),
       ticked.length ? null : h(Btn, { kind: 'quiet', disabled: !shown.length, title: 'Save the rows and columns shown as a spreadsheet file', onClick: csv }, 'Export CSV')),
     look.filters.length ? h('div', { className: 'stoa-dbfilters' },
       look.filters.map((filter, index) => h(DbFilter, { key: index + ':' + filter.field, filter, columns, rows,
@@ -14768,6 +14993,7 @@ function Page() {
                   : null)
             : null,
           welcome || HOST_SEARCH ? null : h(Search, { go, terms: pb.terms }),
+          tab === 'pipeline' && !welcome && view !== 'table' ? h(ImportCsvBtn, { key: 'pipe-import-csv', kind: 'quiet', title: 'Import records from a CSV or TSV file' }) : null,
           tab === 'pipeline' && !welcome ? h(Btn, { kind: 'primary', onClick: add }, '+  New ' + pb.terms.deal) : null)) : null,
       (tab === 'today' || tab === 'pipeline') && welcome && !waiting ? h(Welcome, { skip, ink }) : null,
       paged ? h('div', { ref: split }, sheet) : null,
@@ -14856,6 +15082,7 @@ function Page() {
                 ? h(ClientPage, { key: 'icl:' + activeInspect.id, name: activeInspect.id, state, back: closeInspect, backLabel: '', openRecord, openGroup: inspectGroup, drawer: true })
                 : h(PersonInspector, { key: 'ip:' + activeInspect.id, personKey: activeInspect.id, state, dbData, openRecord, openAccount: inspectAccountByName, startCall }))) : null,
     h(CreateModal, { key: 'cmodal', state, openRecord, openGroup }),
+    h(CsvMapperModal, { key: 'csvmap' }),
     h(Dock, { key: 'dock', state }),
     h(SetupFlow, { key: 'flow' })
   ]
