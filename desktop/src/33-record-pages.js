@@ -272,7 +272,7 @@ const fmtClockSec = sec => {
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0')
 }
 
-/** Live Call Mode (⇧⌘C): 3-second pre-call brief, persistent live scratchpad, and 1-click atomic wrap-up. */
+/** Live Call Mode (⇧⌘L): 3-second pre-call brief, persistent live scratchpad, and 1-click atomic wrap-up. */
 function CallMode({ deal, pb, sessionId, onExit }) {
   const pipe = useContext(InPipe)
   const saved = $callDrafts.get(deal.id) || null
@@ -552,7 +552,7 @@ function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRe
           active && deal.next_step ? h(Btn, { kind: 'primary', disabled: busy, title: 'Mark this step done and plan what comes next', onClick: () => setNextForm(nextForm === 'done' ? '' : 'done') }, '✓  Complete') : null,
           active && !deal.next_step ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => { setJustWon(false); setNextForm(nextForm === 'plan' ? '' : 'plan') } }, '+  Plan ' + (open ? 'next' : phase) + ' step') : null,
           active ? h(Btn, { kind: 'go', disabled: busy, onClick: () => run({ verb: 'draft' }) }, '✦  Draft follow-up') : null,
-          !drawer ? h(Btn, { disabled: busy, title: 'Open pre-call brief & live call scratchpad (⇧⌘C)', onClick: () => $callMode.set(deal.id) },
+          !drawer ? h(Btn, { disabled: busy, title: 'Open pre-call brief & live call scratchpad (⇧⌘L)', onClick: () => $callMode.set(deal.id) },
             hasCallDraft ? '●  Resume Call' : 'Call Mode') : null,
           open && deal.advance ? h(Btn, { disabled: busy, onClick: () => run({ verb: 'advance', extra: deal.stage }) }, deal.advance + '  →') : null),
         active && deal.next_step ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => { setJustWon(false); setNextForm(nextForm === 'plan' ? '' : 'plan') } }, 'Change') : null,

@@ -640,6 +640,45 @@ function Page() {
     return undefined
   }, [navSig])
   useEffect(() => (HOST_NAV ? () => SDK.onNavState(null) : undefined), [])
+  const shortcutsRef = useRef({ tab: 'today', todaySub: 'briefing', stackLen: 0, welcome: false, triageCount: 0, activeDealId: '' })
+  shortcutsRef.current = {
+    tab,
+    todaySub,
+    stackLen: stack.length,
+    welcome: qWelcome,
+    triageCount: qTriageCount,
+    activeDealId: activeDealObj ? activeDealObj.id : ''
+  }
+  // ⌘E toggles Morning Triage Focus Mode on Today; ⇧⌘L toggles Live Call Mode on an open deal.
+  useEffect(() => {
+    const onShortcut = event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || !deskShowing()) return
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+      const el = event.target
+      if (el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName || ''))) return
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return
+      const k = (event.key || '').toLowerCase()
+      const cur = shortcutsRef.current
+      if (k === 'e' && !event.shiftKey) {
+        if (cur.tab !== 'today' || cur.todaySub === 'activity' || cur.stackLen || cur.welcome) return
+        if ($triage.get()) {
+          event.preventDefault()
+          $triage.set(false)
+        } else if (cur.triageCount > 0) {
+          event.preventDefault()
+          $triage.set(true)
+        }
+        return
+      }
+      if (k === 'l' && event.shiftKey) {
+        if (!cur.activeDealId) return
+        event.preventDefault()
+        $callMode.set($callMode.get() === cur.activeDealId ? '' : cur.activeDealId)
+      }
+    }
+    document.addEventListener('keydown', onShortcut)
+    return () => document.removeEventListener('keydown', onShortcut)
+  }, [])
   // "/" anywhere on the page puts the caret in the search box, unless something is being typed into.
   useEffect(() => {
     const key = event => {
@@ -962,7 +1001,7 @@ function Page() {
             className: 'stoa-insp-btn',
             'data-on': callModeId === inspectId ? '1' : '0',
             'aria-pressed': callModeId === inspectId,
-            title: 'Pre-call brief & live call notes (⇧⌘C)',
+            title: 'Pre-call brief & live call notes (⇧⌘L)',
             onClick: () => $callMode.set(callModeId === inspectId ? '' : inspectId)
           },
             (callModeId === inspectId || Boolean(($callDrafts.get(inspectId) || {}).notes && String($callDrafts.get(inspectId).notes).trim()))

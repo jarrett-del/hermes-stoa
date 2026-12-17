@@ -79,7 +79,7 @@ const $pins = atom([]) // pinned records/accounts/companies/clients across sessi
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
-const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
+const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘L)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
 // typed, so reloading the page or restarting the app does not lose it. It is kept with the host's own storage where
 // the host has one: the Stoa app keeps that beside the desk, so the draft is there at the next launch and goes when

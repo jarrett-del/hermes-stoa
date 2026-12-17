@@ -79,7 +79,7 @@ const $pins = atom([]) // pinned records/accounts/companies/clients across sessi
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
-const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
+const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘L)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
 // typed, so reloading the page or restarting the app does not lose it. It is kept with the host's own storage where
 // the host has one: the Stoa app keeps that beside the desk, so the draft is there at the next launch and goes when
@@ -4332,7 +4332,7 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-triage-pri, .stoa-triage-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .stoa-triage-zero { padding: 42px 24px; text-align: center; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-xl); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); }
 .stoa-triage-zero-ico { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-bottom: 10px; border-radius: 50%; background: color-mix(in srgb, var(--ui-green-bright, #34C759) 14%, transparent); color: var(--ui-green, #248A3D); font-size: 20px; font-weight: 700; }
-/* Live Call Mode (Pre-Call Brief -> Live Scratchpad -> Atomic Wrap-Up · ⇧⌘C) */
+/* Live Call Mode (Pre-Call Brief -> Live Scratchpad -> Atomic Wrap-Up · ⇧⌘L) */
 .stoa-insp[data-call="1"] { width: min(580px, 95vw); }
 @media (min-width: 980px) { .stoa-page:has(.stoa-insp[data-call="1"]) .stoa-dockzone { padding-right: 600px; } }
 @media (min-width: 1180px) {
@@ -9884,7 +9884,7 @@ const fmtClockSec = sec => {
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0')
 }
 
-/** Live Call Mode (⇧⌘C): 3-second pre-call brief, persistent live scratchpad, and 1-click atomic wrap-up. */
+/** Live Call Mode (⇧⌘L): 3-second pre-call brief, persistent live scratchpad, and 1-click atomic wrap-up. */
 function CallMode({ deal, pb, sessionId, onExit }) {
   const pipe = useContext(InPipe)
   const saved = $callDrafts.get(deal.id) || null
@@ -10164,7 +10164,7 @@ function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRe
           active && deal.next_step ? h(Btn, { kind: 'primary', disabled: busy, title: 'Mark this step done and plan what comes next', onClick: () => setNextForm(nextForm === 'done' ? '' : 'done') }, '✓  Complete') : null,
           active && !deal.next_step ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => { setJustWon(false); setNextForm(nextForm === 'plan' ? '' : 'plan') } }, '+  Plan ' + (open ? 'next' : phase) + ' step') : null,
           active ? h(Btn, { kind: 'go', disabled: busy, onClick: () => run({ verb: 'draft' }) }, '✦  Draft follow-up') : null,
-          !drawer ? h(Btn, { disabled: busy, title: 'Open pre-call brief & live call scratchpad (⇧⌘C)', onClick: () => $callMode.set(deal.id) },
+          !drawer ? h(Btn, { disabled: busy, title: 'Open pre-call brief & live call scratchpad (⇧⌘L)', onClick: () => $callMode.set(deal.id) },
             hasCallDraft ? '●  Resume Call' : 'Call Mode') : null,
           open && deal.advance ? h(Btn, { disabled: busy, onClick: () => run({ verb: 'advance', extra: deal.stage }) }, deal.advance + '  →') : null),
         active && deal.next_step ? h(Btn, { kind: 'quiet', disabled: busy, onClick: () => { setJustWon(false); setNextForm(nextForm === 'plan' ? '' : 'plan') } }, 'Change') : null,
@@ -14501,6 +14501,45 @@ function Page() {
     return undefined
   }, [navSig])
   useEffect(() => (HOST_NAV ? () => SDK.onNavState(null) : undefined), [])
+  const shortcutsRef = useRef({ tab: 'today', todaySub: 'briefing', stackLen: 0, welcome: false, triageCount: 0, activeDealId: '' })
+  shortcutsRef.current = {
+    tab,
+    todaySub,
+    stackLen: stack.length,
+    welcome: qWelcome,
+    triageCount: qTriageCount,
+    activeDealId: activeDealObj ? activeDealObj.id : ''
+  }
+  // ⌘E toggles Morning Triage Focus Mode on Today; ⇧⌘L toggles Live Call Mode on an open deal.
+  useEffect(() => {
+    const onShortcut = event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || !deskShowing()) return
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+      const el = event.target
+      if (el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName || ''))) return
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return
+      const k = (event.key || '').toLowerCase()
+      const cur = shortcutsRef.current
+      if (k === 'e' && !event.shiftKey) {
+        if (cur.tab !== 'today' || cur.todaySub === 'activity' || cur.stackLen || cur.welcome) return
+        if ($triage.get()) {
+          event.preventDefault()
+          $triage.set(false)
+        } else if (cur.triageCount > 0) {
+          event.preventDefault()
+          $triage.set(true)
+        }
+        return
+      }
+      if (k === 'l' && event.shiftKey) {
+        if (!cur.activeDealId) return
+        event.preventDefault()
+        $callMode.set($callMode.get() === cur.activeDealId ? '' : cur.activeDealId)
+      }
+    }
+    document.addEventListener('keydown', onShortcut)
+    return () => document.removeEventListener('keydown', onShortcut)
+  }, [])
   // "/" anywhere on the page puts the caret in the search box, unless something is being typed into.
   useEffect(() => {
     const key = event => {
@@ -14823,7 +14862,7 @@ function Page() {
             className: 'stoa-insp-btn',
             'data-on': callModeId === inspectId ? '1' : '0',
             'aria-pressed': callModeId === inspectId,
-            title: 'Pre-call brief & live call notes (⇧⌘C)',
+            title: 'Pre-call brief & live call notes (⇧⌘L)',
             onClick: () => $callMode.set(callModeId === inspectId ? '' : inspectId)
           },
             (callModeId === inspectId || Boolean(($callDrafts.get(inspectId) || {}).notes && String($callDrafts.get(inspectId).notes).trim()))
