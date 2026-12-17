@@ -78,6 +78,7 @@ const $activeDeal = atom(null) // deal currently inspected in drawer or open ful
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
+const $csvMap = atom(null) // inline CSV/TSV column mapper: null | { name, text, result, onDone }
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
@@ -669,8 +670,8 @@ async function takeFile(file) {
       const text = await file.text()
       const result = await rest('/intake', { method: 'POST', body: { name: file.name, text } })
       refresh()
-      if ((result.needs_mapping || result.unread) && typeof window.__stoaCsvMap === 'function') {
-        return window.__stoaCsvMap({
+      if (result.needs_mapping || result.unread) {
+        const job = {
           name: file.name,
           text,
           result,
@@ -681,12 +682,17 @@ async function takeFile(file) {
             if (next && next.waiting) $tab.set('today')
             if (next && next.waiting && page) page.scrollTo({ top: 0, behavior: 'smooth' })
           },
-        })
-      }
-      if (result.unread) { // the desk could not tell which column is the name: Hermes reads it, and asks if it cannot tell either
-        if (text.length > 60000) return host.notify({ kind: 'info', message: 'Stoa could not tell which column of ' + file.name + ' holds the name. It is too long for the box here: press "Open the conversation" and drop it there.' })
-        host.notify({ kind: 'info', message: result.headline })
-        return say('Stoa could not tell which column of this list holds the name. Read it, work out which column is which, and put it on the desk as a list for my review. If you cannot tell, ask me.', { name: file.name, text })
+        }
+        if (typeof window.__stoaCsvMap === 'function') {
+          return window.__stoaCsvMap(job)
+        }
+        $csvMap.set(job)
+        $tab.set('today')
+        $todaySub.set('briefing')
+        $triage.set(false)
+        const page = document.querySelector('.stoa-page')
+        if (page) page.scrollTo({ top: 0, behavior: 'smooth' })
+        return
       }
       host.notify({ kind: result.waiting ? 'success' : 'info', message: result.headline })
       const page = document.querySelector('.stoa-page')
@@ -4462,6 +4468,17 @@ button.stoa-rolebadge:hover { filter: brightness(.96); }
 .stoa-placed { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-placerow { display: flex; gap: 10px; align-items: center; padding: 5px 0; }
 .stoa-placerow .stoa-select { flex: none; width: 140px; }
+.stoa-csvmap { margin: 0 0 16px; padding: 18px 20px; }
+.stoa-csvmap-head { padding-bottom: 12px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-csvmap-title { margin: 4px 0 0; font-size: 14px; font-weight: 600; color: var(--ui-text-primary); }
+.stoa-csvmap-list { display: flex; flex-direction: column; }
+.stoa-csvmap-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-csvmap-row:last-child { border-bottom: 0; }
+.stoa-csvmap-samples { margin-top: 2px; font-size: 11px; color: var(--ui-text-tertiary); }
+.stoa-csvmap-select { flex: none; width: 168px; }
+.stoa-csvmap-warn { margin: 8px 0 0; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-csvmap-err { margin: 8px 0 0; font-size: 12px; color: var(--ui-red-text, var(--ui-red)); }
+.stoa-csvmap-foot { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-secondary); align-items: center; }
 .stoa-billtotal b { display: block; font-family: var(--stoa-sans); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .stoa-crow[data-cols="6"] { grid-template-columns: minmax(0, 1.6fr) 84px minmax(0, 1fr) 70px minmax(0, 1.3fr) 96px; }
 .stoa-stagehead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--ui-stroke-secondary); }
@@ -6356,6 +6373,111 @@ function RecordActivity({ deal, sessionId, full }) {
         entry.text,
         h('span', { className: 'stoa-sub' }, '  ' + ago(entry.at) + (entry.by ? ' · ' + entry.by : ''))))
       : h('p', { className: 'stoa-sub' }, 'Nothing logged yet.'))
+}
+
+// -- inline column mapper for custom-header CSV/TSV files (zero-LLM) ------------------------------
+function CsvMapper({ job, onClose }) {
+  const result = (job && job.result) || {}
+  const headers = Array.isArray(result.headers) && result.headers.length
+    ? result.headers
+    : (Array.isArray(result.columns) ? result.columns : [])
+  const sampleRows = Array.isArray(result.sample_rows) ? result.sample_rows.slice(0, 3) : []
+  const canonicalFields = Array.isArray(result.canonical_fields) && result.canonical_fields.length
+    ? result.canonical_fields
+    : [
+        { key: 'name', label: 'Deal', required: true },
+        { key: 'first_name', label: 'First name' },
+        { key: 'last_name', label: 'Last name' },
+        { key: 'company', label: 'Company' },
+        { key: 'email', label: 'Email' },
+        { key: 'phone', label: 'Phone' },
+        { key: 'stage', label: 'Stage' },
+        { key: 'value', label: 'Value' },
+        { key: 'owner', label: 'Owner' },
+        { key: 'note', label: 'Note' },
+      ]
+  const suggested = (result.suggested_mapping && typeof result.suggested_mapping === 'object') ? result.suggested_mapping : {}
+  const [mapping, setMapping] = useState(() => {
+    const init = {}
+    for (const header of headers) init[header] = String(suggested[header] || '')
+    return init
+  })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const jobKey = (job && job.name ? job.name : '') + ':' + headers.join('|')
+  useEffect(() => {
+    const init = {}
+    for (const header of headers) init[header] = String(suggested[header] || '')
+    setMapping(init)
+    setError('')
+    setBusy(false)
+  }, [jobKey])
+  if (!job) return null
+  const nameField = canonicalFields.find(f => f && f.key === 'name')
+  const dealWord = nameField && nameField.label ? String(nameField.label).toLowerCase() : 'deal'
+  const mappedVals = new Set(Object.values(mapping).filter(Boolean))
+  const hasName = mappedVals.has('name') || (mappedVals.has('first_name') && mappedVals.has('last_name'))
+  const rowCount = Number((result.counts && result.counts.rows) || 0)
+  const sampleFor = header => sampleRows
+    .map(row => (row && typeof row === 'object' ? String(row[header] ?? '').trim() : ''))
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(' · ')
+  const submit = async () => {
+    if (busy || !hasName) return
+    setBusy(true)
+    setError('')
+    try {
+      const next = await rest('/intake', { method: 'POST', body: { name: job.name, text: job.text, mapping } })
+      if (next && (next.needs_mapping || next.unread)) {
+        setError('Pick which column holds the ' + dealWord + ' name (or First name + Last name), then try again.')
+        setBusy(false)
+        return
+      }
+      if (onClose) onClose()
+      if (typeof job.onDone === 'function') job.onDone(next)
+    } catch (err) {
+      setError(String((err && err.message) || err || 'Stoa could not stage that list.'))
+      setBusy(false)
+    }
+  }
+  const fileName = String(job.name || 'list.csv')
+  return h('section', { className: 'stoa-box stoa-csvmap', 'aria-label': 'Map columns from ' + fileName },
+    h('div', { className: 'stoa-csvmap-head' },
+      h('div', { className: 'stoa-eyebrow' }, 'MAP COLUMNS · ' + fileName),
+      h('h2', { className: 'stoa-csvmap-title' }, 'Match columns from ' + fileName),
+      h('p', { className: 'stoa-sub', style: { margin: '2px 0 0' } },
+        'No model needed. Pick which column holds the ' + dealWord + ' name, then stage rows for approval.')),
+    h('div', { className: 'stoa-csvmap-list' },
+      headers.map(header => {
+        const samples = sampleFor(header)
+        return h('div', { key: header, className: 'stoa-csvmap-row' },
+          h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+            h('div', { className: 'stoa-name' }, header),
+            h('div', { className: 'stoa-sub stoa-clip stoa-csvmap-samples' }, samples || 'No sample values')),
+          h('select', {
+            className: 'stoa-select stoa-csvmap-select',
+            value: mapping[header] || '',
+            disabled: busy,
+            'aria-label': 'Map ' + header + ' column',
+            onChange: event => {
+              const val = event.target.value
+              setMapping(now => ({ ...now, [header]: val }))
+              if (error) setError('')
+            }
+          },
+          canonicalFields.map(field => h('option', { key: field.key, value: field.key },
+            field.required ? field.label + ' (Required)' : field.label))
+            .concat([h('option', { key: '__ignore', value: '' }, 'Ignore')])))
+      })),
+    !hasName ? h('p', { className: 'stoa-csvmap-warn', role: 'status' },
+      'Map one column to ' + (nameField ? nameField.label : 'Name') + ' (or map both First name and Last name) before staging.') : null,
+    error ? h('p', { className: 'stoa-csvmap-err', role: 'alert' }, error) : null,
+    h('div', { className: 'stoa-btns stoa-csvmap-foot' },
+      h(Btn, { kind: 'primary', disabled: busy || !hasName, onClick: submit },
+        busy ? 'Staging…' : (rowCount ? 'Stage ' + plural(rowCount, 'row', 'rows') + ' for review' : 'Stage rows for review')),
+      h(Btn, { kind: 'quiet', disabled: busy, onClick: () => { if (onClose) onClose() } }, 'Cancel'),
+      h('span', { className: 'stoa-sub', style: { alignSelf: 'center' } }, 'Nothing is written until you approve.')))
 }
 
 // -- a list sent in: tick what to keep, then Apply ------------------------------------------------
@@ -14060,6 +14182,7 @@ function Page() {
   const boardViewsAll = useValue($savedViews)
   const triageOn = useValue($triage)
   const callModeId = useValue($callMode)
+  const csvMap = useValue($csvMap)
   const tab = rawTab === 'activity' ? 'today' : rawTab === 'database' ? 'pipeline' : rawTab
   // What is open on a page of its own: a record, a group or a company, in the order they were opened, so Back
   // goes to the one before. Empty: the tab's own list is on screen.
@@ -14746,7 +14869,7 @@ function Page() {
       pipes.length > 1 ? h('div', { className: 'stoa-pipes', role: 'tablist', 'aria-label': 'Pipelines' }, pipes.map(item =>
         h('button', { type: 'button', key: item.id, role: 'tab', 'aria-selected': item.id === state.pipeline, className: 'stoa-pipe', 'data-on': item.id === state.pipeline ? '1' : '0',
           title: item.title + ': its own ' + 'records and its own playbook', onClick: () => showPipe(item.id) }, item.name, h('small', null, String(item.open))))) : null,
-      !paged && !(welcome && (tab === 'today' || tab === 'pipeline') && !waiting) ? h('header', { className: 'stoa-vhead' },
+      !paged && !(welcome && (tab === 'today' || tab === 'pipeline') && !waiting && !csvMap) ? h('header', { className: 'stoa-vhead' },
         h('div', { className: 'stoa-vhead-left' },
           !HOST_NAV ? h('button', { type: 'button', className: 'stoa-vhead-railbtn', title: railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-label': railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-pressed': railOpen, onClick: toggleRail }, h(RailGlyph, { name: 'sidebar', size: 15 })) : null,
           h('h1', { className: 'stoa-vhead-title', 'data-calm': calmHead ? '1' : '0' }, vheadTitle),
@@ -14769,9 +14892,9 @@ function Page() {
             : null,
           welcome || HOST_SEARCH ? null : h(Search, { go, terms: pb.terms }),
           tab === 'pipeline' && !welcome ? h(Btn, { kind: 'primary', onClick: add }, '+  New ' + pb.terms.deal) : null)) : null,
-      (tab === 'today' || tab === 'pipeline') && welcome && !waiting ? h(Welcome, { skip, ink }) : null,
+      (tab === 'today' || tab === 'pipeline') && welcome && !waiting && !csvMap ? h(Welcome, { skip, ink }) : null,
       paged ? h('div', { ref: split }, sheet) : null,
-      !paged && tab === 'today' && (!welcome || waiting) ? (
+      !paged && tab === 'today' && (!welcome || waiting || csvMap) ? (
         todaySub === 'activity'
           ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
               h(ActivityLog, { state, openRecord }), side)
@@ -14779,7 +14902,9 @@ function Page() {
             ? h('div', { ref: split },
                 h(TriageView, { state, inspectId, setOpenId: openRecord, openCall: startCall, onExit: () => $triage.set(false), setTab }))
             : h('div', { className: 'stoa-split', ref: split, 'data-side': side || state.deals.length ? '1' : '0' },
-                state.deals.length || waiting || (day.to_bill || []).length ? h(Today, { state, openId: inspectId, setOpenId: openRecord, openClient, setTab, cashShown }) : nothing,
+                h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+                  csvMap ? h(CsvMapper, { job: csvMap, onClose: () => $csvMap.set(null) }) : null,
+                  state.deals.length || waiting || (day.to_bill || []).length ? h(Today, { state, openId: inspectId, setOpenId: openRecord, openClient, setTab, cashShown }) : (csvMap ? null : nothing)),
                 side || (state.deals.length ? h(Ahead, { state, setOpenId: openRecord }) : null))
       ) : null,
       !paged && tab === 'pipeline' && (!welcome || waiting) ? (
@@ -14952,7 +15077,13 @@ function SetupElsewhere({ back }) {
   useEffect(() => { window.__stoaOpenSetup(); back() }, [])
   return null
 }
-if (STANDALONE) window.__stoaSetup = SetupAlone
+function CsvMapperAlone({ job, onClose }) {
+  return h('div', { className: 'stoa', style: { margin: '8px 0' } }, h(Style), h(CsvMapper, { job, onClose }))
+}
+if (STANDALONE) {
+  window.__stoaSetup = SetupAlone
+  window.__stoaCsvMapper = CsvMapperAlone
+}
 
 function TodayInChat({ attrs, sessionId }) {
   const pipe = pipeAttr(attrs)

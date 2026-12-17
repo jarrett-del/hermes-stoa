@@ -78,6 +78,7 @@ const $activeDeal = atom(null) // deal currently inspected in drawer or open ful
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
+const $csvMap = atom(null) // inline CSV/TSV column mapper: null | { name, text, result, onDone }
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is

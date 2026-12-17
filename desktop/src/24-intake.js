@@ -1,3 +1,108 @@
+// -- inline column mapper for custom-header CSV/TSV files (zero-LLM) ------------------------------
+function CsvMapper({ job, onClose }) {
+  const result = (job && job.result) || {}
+  const headers = Array.isArray(result.headers) && result.headers.length
+    ? result.headers
+    : (Array.isArray(result.columns) ? result.columns : [])
+  const sampleRows = Array.isArray(result.sample_rows) ? result.sample_rows.slice(0, 3) : []
+  const canonicalFields = Array.isArray(result.canonical_fields) && result.canonical_fields.length
+    ? result.canonical_fields
+    : [
+        { key: 'name', label: 'Deal', required: true },
+        { key: 'first_name', label: 'First name' },
+        { key: 'last_name', label: 'Last name' },
+        { key: 'company', label: 'Company' },
+        { key: 'email', label: 'Email' },
+        { key: 'phone', label: 'Phone' },
+        { key: 'stage', label: 'Stage' },
+        { key: 'value', label: 'Value' },
+        { key: 'owner', label: 'Owner' },
+        { key: 'note', label: 'Note' },
+      ]
+  const suggested = (result.suggested_mapping && typeof result.suggested_mapping === 'object') ? result.suggested_mapping : {}
+  const [mapping, setMapping] = useState(() => {
+    const init = {}
+    for (const header of headers) init[header] = String(suggested[header] || '')
+    return init
+  })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const jobKey = (job && job.name ? job.name : '') + ':' + headers.join('|')
+  useEffect(() => {
+    const init = {}
+    for (const header of headers) init[header] = String(suggested[header] || '')
+    setMapping(init)
+    setError('')
+    setBusy(false)
+  }, [jobKey])
+  if (!job) return null
+  const nameField = canonicalFields.find(f => f && f.key === 'name')
+  const dealWord = nameField && nameField.label ? String(nameField.label).toLowerCase() : 'deal'
+  const mappedVals = new Set(Object.values(mapping).filter(Boolean))
+  const hasName = mappedVals.has('name') || (mappedVals.has('first_name') && mappedVals.has('last_name'))
+  const rowCount = Number((result.counts && result.counts.rows) || 0)
+  const sampleFor = header => sampleRows
+    .map(row => (row && typeof row === 'object' ? String(row[header] ?? '').trim() : ''))
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(' · ')
+  const submit = async () => {
+    if (busy || !hasName) return
+    setBusy(true)
+    setError('')
+    try {
+      const next = await rest('/intake', { method: 'POST', body: { name: job.name, text: job.text, mapping } })
+      if (next && (next.needs_mapping || next.unread)) {
+        setError('Pick which column holds the ' + dealWord + ' name (or First name + Last name), then try again.')
+        setBusy(false)
+        return
+      }
+      if (onClose) onClose()
+      if (typeof job.onDone === 'function') job.onDone(next)
+    } catch (err) {
+      setError(String((err && err.message) || err || 'Stoa could not stage that list.'))
+      setBusy(false)
+    }
+  }
+  const fileName = String(job.name || 'list.csv')
+  return h('section', { className: 'stoa-box stoa-csvmap', 'aria-label': 'Map columns from ' + fileName },
+    h('div', { className: 'stoa-csvmap-head' },
+      h('div', { className: 'stoa-eyebrow' }, 'MAP COLUMNS · ' + fileName),
+      h('h2', { className: 'stoa-csvmap-title' }, 'Match columns from ' + fileName),
+      h('p', { className: 'stoa-sub', style: { margin: '2px 0 0' } },
+        'No model needed. Pick which column holds the ' + dealWord + ' name, then stage rows for approval.')),
+    h('div', { className: 'stoa-csvmap-list' },
+      headers.map(header => {
+        const samples = sampleFor(header)
+        return h('div', { key: header, className: 'stoa-csvmap-row' },
+          h('div', { className: 'stoa-grow', style: { minWidth: 0 } },
+            h('div', { className: 'stoa-name' }, header),
+            h('div', { className: 'stoa-sub stoa-clip stoa-csvmap-samples' }, samples || 'No sample values')),
+          h('select', {
+            className: 'stoa-select stoa-csvmap-select',
+            value: mapping[header] || '',
+            disabled: busy,
+            'aria-label': 'Map ' + header + ' column',
+            onChange: event => {
+              const val = event.target.value
+              setMapping(now => ({ ...now, [header]: val }))
+              if (error) setError('')
+            }
+          },
+          canonicalFields.map(field => h('option', { key: field.key, value: field.key },
+            field.required ? field.label + ' (Required)' : field.label))
+            .concat([h('option', { key: '__ignore', value: '' }, 'Ignore')])))
+      })),
+    !hasName ? h('p', { className: 'stoa-csvmap-warn', role: 'status' },
+      'Map one column to ' + (nameField ? nameField.label : 'Name') + ' (or map both First name and Last name) before staging.') : null,
+    error ? h('p', { className: 'stoa-csvmap-err', role: 'alert' }, error) : null,
+    h('div', { className: 'stoa-btns stoa-csvmap-foot' },
+      h(Btn, { kind: 'primary', disabled: busy || !hasName, onClick: submit },
+        busy ? 'Staging…' : (rowCount ? 'Stage ' + plural(rowCount, 'row', 'rows') + ' for review' : 'Stage rows for review')),
+      h(Btn, { kind: 'quiet', disabled: busy, onClick: () => { if (onClose) onClose() } }, 'Cancel'),
+      h('span', { className: 'stoa-sub', style: { alignSelf: 'center' } }, 'Nothing is written until you approve.')))
+}
+
 // -- a list sent in: tick what to keep, then Apply ------------------------------------------------
 function changeText(change) {
   if (change.field === 'Person') return 'add ' + change.to

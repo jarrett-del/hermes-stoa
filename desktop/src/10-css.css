@@ -1398,6 +1398,17 @@ button.stoa-rolebadge:hover { filter: brightness(.96); }
 .stoa-placed { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-placerow { display: flex; gap: 10px; align-items: center; padding: 5px 0; }
 .stoa-placerow .stoa-select { flex: none; width: 140px; }
+.stoa-csvmap { margin: 0 0 16px; padding: 18px 20px; }
+.stoa-csvmap-head { padding-bottom: 12px; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-csvmap-title { margin: 4px 0 0; font-size: 14px; font-weight: 600; color: var(--ui-text-primary); }
+.stoa-csvmap-list { display: flex; flex-direction: column; }
+.stoa-csvmap-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--ui-stroke-secondary); }
+.stoa-csvmap-row:last-child { border-bottom: 0; }
+.stoa-csvmap-samples { margin-top: 2px; font-size: 11px; color: var(--ui-text-tertiary); }
+.stoa-csvmap-select { flex: none; width: 168px; }
+.stoa-csvmap-warn { margin: 8px 0 0; font-size: 12px; color: var(--ui-text-secondary); }
+.stoa-csvmap-err { margin: 8px 0 0; font-size: 12px; color: var(--ui-red-text, var(--ui-red)); }
+.stoa-csvmap-foot { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--ui-stroke-secondary); align-items: center; }
 .stoa-billtotal b { display: block; font-family: var(--stoa-sans); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .stoa-crow[data-cols="6"] { grid-template-columns: minmax(0, 1.6fr) 84px minmax(0, 1fr) 70px minmax(0, 1.3fr) 96px; }
 .stoa-stagehead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--ui-stroke-secondary); }

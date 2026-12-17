@@ -355,8 +355,8 @@ async function takeFile(file) {
       const text = await file.text()
       const result = await rest('/intake', { method: 'POST', body: { name: file.name, text } })
       refresh()
-      if ((result.needs_mapping || result.unread) && typeof window.__stoaCsvMap === 'function') {
-        return window.__stoaCsvMap({
+      if (result.needs_mapping || result.unread) {
+        const job = {
           name: file.name,
           text,
           result,
@@ -367,12 +367,17 @@ async function takeFile(file) {
             if (next && next.waiting) $tab.set('today')
             if (next && next.waiting && page) page.scrollTo({ top: 0, behavior: 'smooth' })
           },
-        })
-      }
-      if (result.unread) { // the desk could not tell which column is the name: Hermes reads it, and asks if it cannot tell either
-        if (text.length > 60000) return host.notify({ kind: 'info', message: 'Stoa could not tell which column of ' + file.name + ' holds the name. It is too long for the box here: press "Open the conversation" and drop it there.' })
-        host.notify({ kind: 'info', message: result.headline })
-        return say('Stoa could not tell which column of this list holds the name. Read it, work out which column is which, and put it on the desk as a list for my review. If you cannot tell, ask me.', { name: file.name, text })
+        }
+        if (typeof window.__stoaCsvMap === 'function') {
+          return window.__stoaCsvMap(job)
+        }
+        $csvMap.set(job)
+        $tab.set('today')
+        $todaySub.set('briefing')
+        $triage.set(false)
+        const page = document.querySelector('.stoa-page')
+        if (page) page.scrollTo({ top: 0, behavior: 'smooth' })
+        return
       }
       host.notify({ kind: result.waiting ? 'success' : 'info', message: result.headline })
       const page = document.querySelector('.stoa-page')

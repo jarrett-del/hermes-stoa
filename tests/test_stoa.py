@@ -5858,6 +5858,15 @@ console.log(JSON.stringify(out))"""
         with self.assertRaises(self.api.HTTPException):
             self.api.intake_file({"name": "empty.csv", "text": "Name,Company\n"})
 
+    def test_the_page_has_builtin_inline_csv_mapper_without_llm_fallback(self):
+        plugin_js = (Path(__file__).resolve().parent.parent / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        self.assertIn("const $csvMap = atom(null)", plugin_js)
+        self.assertIn("function CsvMapper({ job, onClose })", plugin_js)
+        self.assertIn("window.__stoaCsvMapper = CsvMapperAlone", plugin_js)
+        self.assertIn("if (typeof window.__stoaCsvMap === 'function')", plugin_js)
+        self.assertIn("$csvMap.set(job)", plugin_js)
+        self.assertNotIn("Stoa could not tell which column of this list holds the name. Read it,", plugin_js)
+
     def test_a_click_in_the_app_saves_and_returns_the_line_to_send_into_chat(self):
         dana = self.desk.store.find("Dana Whitfield")["id"]
         told = []
