@@ -74,6 +74,99 @@ const refresh = () => queryClient.invalidateQueries({ queryKey: ['stoa'] })
 const $tab = atom('today') // the page's pillar: today | pipeline | market | cash | reports | setup (legacy aliases: database, activity)
 const $todaySub = atom('briefing') // Today sub-view: briefing | activity
 const $cashSub = atom('overview') // Cash sub-view: overview | delivery | invoices
+const NAV_TABS = ['today', 'pipeline', 'market', 'cash', 'reports', 'setup']
+const NAV_TODAY_SUBS = ['briefing', 'activity']
+const NAV_CASH_SUBS = ['overview', 'delivery', 'invoices']
+const NAV_VIEWS = ['board', 'velocity', 'table', 'clients', 'groups', 'companies']
+const NAV_STACK_KINDS = ['record', 'group', 'company', 'client']
+const NAV_INSPECT_KINDS = ['record', 'group', 'company', 'client', 'person']
+let hydratingNav = false
+
+function sanitizeNavEntry(entry, kinds) {
+  if (!entry || typeof entry !== 'object') return null
+  const kind = typeof entry.kind === 'string' ? entry.kind : ''
+  const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+  if (!kinds.includes(kind) || !id) return null
+  return { kind, id }
+}
+
+function sanitizeNavStack(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  for (const raw of list) {
+    const item = sanitizeNavEntry(raw, NAV_STACK_KINDS)
+    if (!item) continue
+    const prev = out[out.length - 1]
+    if (prev && prev.kind === item.kind && prev.id === item.id) continue
+    out.push(item)
+  }
+  return out.slice(-12)
+}
+
+function readNav() {
+  if (!storage) return {}
+  try {
+    const raw = storage.get('nav', null)
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeNav(patch) {
+  if (!storage || hydratingNav || !patch || typeof patch !== 'object') return
+  try {
+    const prev = readNav()
+    storage.set('nav', { ...prev, ...patch })
+  } catch { /* no storage: navigation lasts while the page is open */ }
+}
+
+function readScopedNav(scopeKey) {
+  const nav = readNav()
+  const scoped = nav.scoped && typeof nav.scoped === 'object' && !Array.isArray(nav.scoped) ? nav.scoped[scopeKey] : null
+  if (!scoped || typeof scoped !== 'object') return { stack: [], inspect: null, marketId: '' }
+  return {
+    stack: sanitizeNavStack(scoped.stack),
+    inspect: sanitizeNavEntry(scoped.inspect, NAV_INSPECT_KINDS),
+    marketId: typeof scoped.marketId === 'string' ? scoped.marketId.trim() : ''
+  }
+}
+
+function writeScopedNav(scopeKey, scope, entry) {
+  if (!storage || hydratingNav || !scopeKey) return
+  try {
+    const prev = readNav()
+    const prevScoped = prev.scoped && typeof prev.scoped === 'object' && !Array.isArray(prev.scoped) ? prev.scoped : {}
+    const nextScoped = { ...prevScoped }
+    delete nextScoped[scopeKey]
+    nextScoped[scopeKey] = {
+      stack: sanitizeNavStack(entry && entry.stack),
+      inspect: sanitizeNavEntry(entry && entry.inspect, NAV_INSPECT_KINDS),
+      marketId: entry && typeof entry.marketId === 'string' ? entry.marketId.trim() : ''
+    }
+    const keys = Object.keys(nextScoped)
+    if (keys.length > 16) for (const oldKey of keys.slice(0, keys.length - 16)) delete nextScoped[oldKey]
+    storage.set('nav', { ...prev, lastScope: scope || 'own', scoped: nextScoped })
+  } catch { /* no storage: scoped navigation lasts while the page is open */ }
+}
+
+function hydrateNavFromStorage() {
+  if (!storage) return
+  const nav = readNav()
+  hydratingNav = true
+  try {
+    if (NAV_TODAY_SUBS.includes(nav.todaySub)) $todaySub.set(nav.todaySub)
+    if (NAV_CASH_SUBS.includes(nav.cashSub)) $cashSub.set(nav.cashSub)
+    if (NAV_VIEWS.includes(nav.view)) $view.set(nav.view)
+    let savedTab = typeof nav.tab === 'string' ? nav.tab : ''
+    if (savedTab === 'activity') { $todaySub.set('activity'); savedTab = 'today' }
+    else if (savedTab === 'database') { $view.set('table'); savedTab = 'pipeline' }
+    if (savedTab === 'setup' && typeof window !== 'undefined' && window.__stoaOpenSetup) savedTab = 'today'
+    if (NAV_TABS.includes(savedTab)) $tab.set(savedTab)
+  } finally {
+    hydratingNav = false
+  }
+}
 const $activeDeal = atom(null) // deal currently inspected in drawer or open full-page: { id, name, company, stage_label }
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
@@ -158,6 +251,16 @@ const $onPage = atom(false) // the same, for the pane to watch: beside the open 
 const deskShowing = () => onPage && (typeof SDK.isDeskVisible === 'function' ? SDK.isDeskVisible() : true)
 const $want = atom('') // a record picked in the pane while the desk is open: the page opens it
 const $view = atom('board') // Pipeline sub-view: board | velocity | table | clients | groups | companies
+if (typeof $tab.listen === 'function') {
+  $tab.listen(val => {
+    if (val === 'activity') { writeNav({ tab: 'today', todaySub: 'activity' }); return }
+    if (val === 'database') { writeNav({ tab: 'pipeline', view: 'table' }); return }
+    if (NAV_TABS.includes(val)) writeNav({ tab: val })
+  })
+}
+if (typeof $todaySub.listen === 'function') $todaySub.listen(val => { if (NAV_TODAY_SUBS.includes(val)) writeNav({ todaySub: val }) })
+if (typeof $cashSub.listen === 'function') $cashSub.listen(val => { if (NAV_CASH_SUBS.includes(val)) writeNav({ cashSub: val }) })
+if (typeof $view.listen === 'function') $view.listen(val => { if (NAV_VIEWS.includes(val)) writeNav({ view: val }) })
 const $pipe = atom('') // which pipeline the page is showing ('' = the first): an id from state.pipelines
 const $last = atom(null) // what was just done, while it can be taken back: { deal, name, text, op }
 const $find = atom(0) // when the caret was last asked into the search box: "/" on the page, or the app's own palette

@@ -17,9 +17,69 @@ const daysSince = stamp => { const then = Date.parse(stamp || ''); return then ?
 const webLink = url => (/^https?:\/\//i.test(url) ? url : 'https://' + url)
 const bareLink = url => String(url || '').replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '')
 
-function BackRow({ back, label }) {
-  return h('div', { className: 'stoa-backrow' },
-    h('button', { type: 'button', className: 'stoa-back', onClick: back, title: 'Back to ' + label }, h('span', { 'aria-hidden': true }, '‹'), ' ' + label))
+function BackRow({ back, label, crumbs, onJump }) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const moreRef = useRef(null)
+  const hasCrumbs = Array.isArray(crumbs) && crumbs.length >= 2 && typeof onJump === 'function'
+  const collapsed = hasCrumbs && crumbs.length > 5
+  const crumbSig = hasCrumbs ? crumbs.map(c => c.label).join('|') : ''
+  useEffect(() => { setMenuOpen(false) }, [crumbSig])
+  useEffect(() => {
+    if (!menuOpen) return undefined
+    const onDown = event => { if (moreRef.current && !moreRef.current.contains(event.target)) setMenuOpen(false) }
+    const onEsc = event => { if (event.key === 'Escape') { event.stopPropagation(); setMenuOpen(false) } }
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onEsc, true)
+    return () => { document.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onEsc, true) }
+  }, [menuOpen])
+  if (!hasCrumbs) {
+    return h('div', { className: 'stoa-backrow' },
+      h('button', { type: 'button', className: 'stoa-back', onClick: back, title: 'Back to ' + label }, h('span', { 'aria-hidden': true }, '‹'), ' ' + label))
+  }
+  const hidden = collapsed ? crumbs.slice(1, crumbs.length - 2).map((item, idx) => ({ item, index: idx + 1 })) : []
+  const items = []
+  const pushSep = key => items.push(h('li', { key: 'sep-' + key, className: 'stoa-crumb-sep', 'aria-hidden': true }, '/'))
+  const pushLink = (item, index) => items.push(h('li', { key: 'c-' + index, className: 'stoa-crumb-item' },
+    h('button', { type: 'button', className: 'stoa-crumb', onClick: () => onJump(index), title: item.label }, item.label)))
+  if (collapsed) {
+    pushLink(crumbs[0], 0)
+    pushSep('0')
+    items.push(h('li', { key: 'more', className: 'stoa-crumb-item stoa-crumb-more-wrap', ref: moreRef },
+      h('button', {
+        type: 'button',
+        className: 'stoa-crumb stoa-crumb-more',
+        'aria-label': 'Show ' + hidden.length + ' hidden ancestor' + (hidden.length === 1 ? '' : 's'),
+        'aria-haspopup': 'menu',
+        'aria-expanded': menuOpen,
+        title: hidden.map(entry => entry.item.label).join(' / '),
+        onClick: () => setMenuOpen(v => !v)
+      }, '…'),
+      menuOpen ? h('div', { className: 'stoa-crumb-menu', role: 'menu', 'aria-label': 'Hidden breadcrumbs' },
+        hidden.map(entry => h('button', {
+          type: 'button',
+          key: 'm-' + entry.index,
+          role: 'menuitem',
+          className: 'stoa-crumb-opt',
+          onClick: () => { setMenuOpen(false); onJump(entry.index) }
+        }, entry.item.label))) : null))
+    pushSep('more')
+    pushLink(crumbs[crumbs.length - 2], crumbs.length - 2)
+    pushSep('last')
+  } else {
+    for (let i = 0; i < crumbs.length - 1; i++) {
+      pushLink(crumbs[i], i)
+      pushSep(String(i))
+    }
+  }
+  const current = crumbs[crumbs.length - 1]
+  items.push(h('li', { key: 'cur', className: 'stoa-crumb-item stoa-crumb-item-cur' },
+    h('span', { className: 'stoa-crumb-cur', 'aria-current': 'page', title: current.label }, current.label)))
+  return h('div', { className: 'stoa-backrow', 'data-crumbs': '1' },
+    h('button', { type: 'button', className: 'stoa-back stoa-back-step', onClick: back, title: 'Back to ' + label, 'aria-label': 'Back to ' + label },
+      h('span', { 'aria-hidden': true }, '‹'), ' Back'),
+    h('span', { className: 'stoa-backrow-div', 'aria-hidden': true }),
+    h('nav', { className: 'stoa-crumbs', 'aria-label': 'Breadcrumb' },
+      h('ol', { className: 'stoa-crumblist' }, items)))
 }
 
 function Section({ title, aside, children, main }) {
@@ -474,7 +534,7 @@ function CallMode({ deal, pb, sessionId, onExit }) {
           h('kbd', { className: 'stoa-kbd' }, '⌘↵')))))
 }
 
-function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRecord, openGroup, openCompany, openClient, drawer }) {
+function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, crumbs, jumpTo, openRecord, openGroup, openCompany, openClient, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'deal', id], queryFn: () => rest('/deal/' + encodeURIComponent(id)), staleTime: 1500 })
   const callModeId = useValue($callMode)
   const [busy, setBusy] = useState(false)
@@ -488,8 +548,8 @@ function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRe
     if (was.current === 'open' && deal.status === 'won' && deal.in_delivery) { setJustWon(true); setNextForm('plan') }
     was.current = deal.status
   }, [deal ? deal.status : ''])
-  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'That record is no longer on the desk.'))
-  if (!deal) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-box stoa-sub' }, 'That record is no longer on the desk.'))
+  if (!deal) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const elsewhere = Boolean(deal.pipeline && shown.pipeline && deal.pipeline.id !== shown.pipeline)
   const state = deal.playbook ? { ...shown, playbook: deal.playbook } : shown
   const pb = state.playbook, terms = pb.terms
@@ -518,7 +578,7 @@ function RecordPage({ id, state: shown, sessionId, back, gone, backLabel, openRe
     h(Timeline, { key: 'tl', deal, sessionId })
   ]
   return h('div', { className: 'stoa-rp' },
-    drawer ? null : h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, [elsewhere ? deal.pipeline.name : '', cap(terms.deal)].filter(Boolean).join(' · ')),
@@ -626,7 +686,7 @@ function Lately({ entries, openRecord }) {
       h('div', { className: 'stoa-sub' }, [ago(entry.at), entry.by].filter(Boolean).join(' · '))))))
 }
 
-function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openClient, onRenamed, drawer }) {
+function GroupPage({ name, state, sessionId, back, backLabel, crumbs, jumpTo, openRecord, openClient, onRenamed, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'group', name], queryFn: () => rest('/group', { method: 'POST', body: { name } }), staleTime: 1500 })
   const blank = { name: '', email: '', title: '', role: '', phone: '' }
   const [draft, setDraft] = useState(null) // null until something is edited
@@ -637,8 +697,8 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
   const [addingRecord, setAddingRecord] = useState(false)
   const [v, setV] = useState(blank)
   const data = query.data
-  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'That one is no longer on the desk.'))
-  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-box stoa-sub' }, 'That one is no longer on the desk.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, group = data.group, term = pb.terms.group
   const company = data.company // set when a group here is a company: one place for both
   const was = { title: group.name, client: group.client, status: group.status, value: group.value ? String(group.value) : '', note: group.note, fields: {},
@@ -747,7 +807,7 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
         h('div', { className: 'stoa-btns' }, h(Btn, { kind: 'primary', disabled: busy || !v.name.trim(), onClick: addPerson }, 'Add'))) : null),
     h(Section, { title: 'Lately' }, h(Lately, { entries: data.activity || [], openRecord })))
   return h('div', { className: 'stoa-rp' },
-    drawer ? null : h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, cap(term)),
@@ -768,14 +828,14 @@ function GroupPage({ name, state, sessionId, back, backLabel, openRecord, openCl
       : h('div', { className: 'stoa-rpgrid' }, colDetails, colDeals, colPeople))
 }
 
-function CompanyPage({ name, state, back, backLabel, openRecord, openGroup, drawer }) {
+function CompanyPage({ name, state, back, backLabel, crumbs, jumpTo, openRecord, openGroup, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'company', name], queryFn: () => rest('/company', { method: 'POST', body: { name } }), staleTime: 1500 })
   const [note, setNote] = useState(null) // null until edited
   const [domain, setDomain] = useState(null)
   const [busy, setBusy] = useState(false)
   const data = query.data
-  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'Nothing on the desk is at that company any more.'))
-  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-box stoa-sub' }, 'Nothing on the desk is at that company any more.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, company = data.company || { name, domain: '', note: '' }
   const changed = (note !== null && note !== company.note) || (domain !== null && domain.trim().toLowerCase() !== company.domain)
   const save = () => {
@@ -790,7 +850,7 @@ function CompanyPage({ name, state, back, backLabel, openRecord, openGroup, draw
     [pb.lost.label, String(data.lost || 0)], ['Last touch', ago(data.last_touch) || '—']]
   const groups = uniq((data.records || []).map(record => record.group))
   return h('div', { className: 'stoa-rp' },
-    drawer ? null : h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel, crumbs, onJump: jumpTo }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, 'Company'),

@@ -228,6 +228,7 @@ export default {
   register(ctx) {
     storage = ctx.storage
     try { $pipe.set(String((storage && storage.get('pipe', '')) || '')) } catch { /* no storage: the first pipeline */ }
+    try { hydrateNavFromStorage() } catch { /* no storage: start on Today */ }
     // Every request names the pipeline the page is showing (an opaque id such as p2, never its name).
     // A part drawn in a chat may name its own: rest(path, { pipeline: 'p2', ... }). 'main' is the first.
     rest = (path, options) => {
