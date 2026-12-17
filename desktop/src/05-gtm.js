@@ -1154,6 +1154,7 @@ function GtmTab({ state, openRecord, showPipe, children }) {
   }
   const pin = () => { setPinned(view); try { storage.set('gtm.view', view) } catch { /* no storage: it opens on Maps */ } }
   const pipes = state.pipelines || []
+  const activePipe = pipes.find(one => one.id === state.pipeline)
   const now = VIEWS.find(item => item[0] === view) || VIEWS[0]
   const shape = (state.playbook || {}).shape
   const tabName = marketTabLabel(shape)
@@ -1165,33 +1166,26 @@ function GtmTab({ state, openRecord, showPipe, children }) {
       h('svg', { width: 12, height: 12, viewBox: '0 0 14 14', 'aria-hidden': 'true' }, h('path', { d: 'M5 1.8h4l-.5 4 2 2.2v1H3.5V8l2-2.2zM7 9v3.6' })),
       pinned === view ? 'Opens here' : 'Pin as opening view')),
     view === 'maps' ? h('div', { className: 'sd-maps', role: 'tabpanel', 'aria-labelledby': 'sd-gtm-maps' },
-      // A market map is kept with the pipeline it was made in. With several pipelines, say which one's maps these are.
-      pipes.length > 1 && showPipe ? h('div', { className: 'sd-gtm-pipes' }, h('span', { className: 'stoa-sub' }, 'Maps are kept with a pipeline, and “Add to pipeline” adds to that one. Showing:'),
-        pipes.map(one => h('button', { type: 'button', key: one.id, className: 'stoa-btn', 'data-on': one.id === state.pipeline ? '1' : '0', 'aria-pressed': one.id === state.pipeline, onClick: () => showPipe(one.id) }, one.name))) : null,
+      // A market map is kept with the pipeline it was made in. With several pipelines, note which one is active.
+      pipes.length > 1 && activePipe ? h('p', { className: 'stoa-sub', style: { margin: '0 0 12px' } }, 'Showing maps for ', h('b', null, activePipe.name), '. “Add to pipeline” adds to this pipeline.') : null,
       children, h(ArchivedMaps))
       : view === 'assets' ? h('div', { role: 'tabpanel', 'aria-labelledby': 'sd-gtm-assets' }, h(AssetsView))
         : h('div', { role: 'tabpanel', 'aria-labelledby': 'sd-gtm-motions' }, h(Motions, { state, open, toMap })))
 }
 
-// The head of the Pipeline tab: which pipeline is showing, which of its searches, and its figures.
-//
-// Every pipeline on the desk is there by name with what it holds (leads, deals, candidates) and how many are open.
-// Up to four sit in a row, the one showing filled in; more than four fold into one button that opens the list, so
-// a desk with many pipelines keeps a head of one line.
+// The head of the Pipeline tab: which of its searches is showing, "+ New pipeline", billing, and its figures.
+// Pipeline switching itself lives in the global `.stoa-pipes` bar at the top of the page.
 //
 // A pipeline is a way of working: its own stages. What there are many of is inside it: on a recruiting pipeline the
 // searches, one for each client's role (the playbook's "group", so an account or a project on other playbooks).
-// Beside the pipelines is the picker for those: every one, under its client, with how many are open in it, a box to
-// find one by name once there are more than a few, and a place to open a new one. Choosing one narrows the board,
-// and the list to it: it sets the page's own filter, the one its small "All searches" menu sets. While one is
-// chosen the figures under the pickers are that search's, and the page's funnel, which is always the whole
-// pipeline's, is put away so that nothing on the tab counts something else.
-//
-// Under them are a line on what this kind of pipeline is for and the pipeline's figures. A lead pipeline also says
-// which deal pipeline it hands over to: a lead that reaches its last stage becomes a deal there by itself.
+// The group picker lists every one, under its client, with how many are open in it, a box to find one by name once
+// there are more than a few, and a place to open a new one. Choosing one narrows the board and the list to it: it sets
+// the page's own filter, the one its small "All searches" menu sets. While one is chosen the figures under the bar are
+// that search's, and the page's funnel, which is always the whole pipeline's, is put away so that nothing on the tab
+// counts something else.
 //
 // Drawn inside the Stoa page, above its own funnel and board, with the page's own classes. The page hands in
-// `showPipe`, its way of switching to another pipeline, and `filter`, its store of what the board is narrowed to.
+// `showPipe` so adding a new pipeline switches to it, and `filter`, its store of what the board is narrowed to.
 
 const PKEY = ['stoa', 'gtm', 'pipelines']
 const pipesAgain = () => queryClient.invalidateQueries({ queryKey: PKEY })
@@ -1202,8 +1196,6 @@ const FOR = {
   deals: 'What is real: one record for each piece of business, from the first conversation to closed.',
   roles: 'Recruiting: one record for each candidate, from the first approach to placed, kept in searches. One for each client’s role.'
 }
-
-const ROW_MOST = 4       // pipelines shown side by side; more than this and they fold into one button
 
 /** A button that opens a list under it. The list closes on a press anywhere else, or Escape. `children` is given the way to close it. */
 function Drop({ label, sub, title, on, name, children }) {
@@ -1234,23 +1226,6 @@ function Drop({ label, sub, title, on, name, children }) {
     h('button', { type: 'button', className: 'sd-pp-item sd-drop-btn', 'data-on': on ? '1' : '0', title, 'aria-haspopup': 'true', 'aria-expanded': open, onClick: () => setOpen(!open) },
       h('b', null, h('span', null, label), h('i', { 'aria-hidden': true }, '▾')), h('small', null, sub)),
     open ? h('div', { ref: list, className: 'sd-drop-list' }, children(() => setOpen(false))) : null)
-}
-
-const holds = card => cap(card.records) + ' · ' + card.open + ' open' + (card.due ? ' · ' + card.due + ' due' : '')
-
-/** The pipeline picker: every pipeline, by name, with what it holds and how many are open. A row of up to four; a list to open beyond that. */
-function Picker({ cards, showing, pick }) {
-  if (cards.length > ROW_MOST) {
-    const now = cards.find(card => card.id === showing) || cards[0]
-    return h(Drop, { name: 'pipelines', label: now.name, sub: holds(now), on: true, title: 'Your ' + cards.length + ' pipelines: show another' }, close =>
-      cards.map(card => h('button', { type: 'button', key: card.id, className: 'sd-drop-row', 'aria-current': card.id === showing ? 'true' : undefined, 'data-on': card.id === showing ? '1' : '0',
-        onClick: () => { close(); if (card.id !== showing) pick(card.id) } }, h('b', null, card.name), h('small', null, holds(card)))))
-  }
-  return h('div', { className: 'sd-pp', role: 'tablist', 'aria-label': 'Which pipeline is showing' }, cards.map(card =>
-    h('button', { type: 'button', key: card.id, role: 'tab', className: 'sd-pp-item', 'aria-selected': card.id === showing, 'data-on': card.id === showing ? '1' : '0',
-      title: card.id === showing ? card.name + ' is showing' : 'Show ' + card.name, onClick: () => { if (card.id !== showing) pick(card.id) } },
-    h('b', null, card.name),
-    h('small', null, holds(card)))))
 }
 
 const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()
@@ -1411,15 +1386,12 @@ function PipelinesHead({ state, showPipe, filter, openGroup, hideFigures }) {
   if (!card) return null
   const terms = (state.playbook || {}).terms || {}, one = terms.group || 'group', many = terms.groups || 'groups'
   const narrowed = f && f.group ? (state.groups || []).find(group => same(group.name, f.group)) : null
-  const multi = cards.length > 1
   const canAddPipe = !data.tour && !adding
-  const hasGroupPick = Boolean(filter && state.playbook)
-  const showBar = multi || hasGroupPick || canAddPipe
+  const hasGroupPick = Boolean(filter && state.playbook && ((state.groups || []).length || state.playbook.shape === 'roles'))
+  const showBar = hasGroupPick || canAddPipe
   const hidingFigures = Boolean(hideFigures && !narrowed && !(card.kind === 'lead' && !data.tour))
   return h('div', { className: 'sd-p', 'data-narrowed': narrowed ? '1' : '0', 'data-compact-head': hidingFigures ? '1' : '0' },
-    showBar ? h('div', { className: 'sd-pp-bar', 'data-compact': multi ? '0' : '1' },
-      multi ? h('span', { className: 'stoa-eyebrow sd-pp-label' }, 'Pipelines') : null,
-      multi ? h(Picker, { cards, showing: card.id, pick: showPipe }) : null,
+    showBar ? h('div', { className: 'sd-pp-bar', 'data-compact': '1' },
       hasGroupPick ? h(GroupPick, { state, filter, openGroup, won: card.won_label, billing: card.billing, currency: card.currency }) : null,
       canAddPipe ? h('button', { type: 'button', className: 'stoa-btn sd-p-add', onClick: () => setAdding(true) }, '+  New pipeline') : null) : null,
     narrowed ? h('p', { className: 'sd-gtm-what sd-p-one' },

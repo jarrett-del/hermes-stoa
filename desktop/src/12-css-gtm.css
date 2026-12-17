@@ -65,8 +65,6 @@ button.sd-m-x:hover { color: var(--ui-red); background: color-mix(in srgb, var(-
 .sd-m-cos { display: flex; flex-wrap: wrap; gap: 5px 9px; }
 .sd-m-co { padding: 0; border: 0; background: none; cursor: pointer; }
 .sd-m-group { margin-top: 6px; }
-.sd-gtm-pipes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 14px; }
-.sd-gtm-pipes .stoa-btn[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
 
 /* -- GTM Sub-Views Bar --------------------------------------------------------------------------------------- */
 .sd-gtm-bar { display: flex; align-items: flex-end; gap: 16px; border-bottom: 1px solid var(--ui-stroke-secondary); }
@@ -330,8 +328,6 @@ button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2.5px 0 0 var(--sto
 .sd-pp-bar[data-compact="1"] .sd-drop-btn { flex-direction: row; align-items: center; gap: 8px; height: 28px; min-width: 0; padding: 0 10px; border-radius: var(--stoa-r-sm); box-shadow: none; }
 .sd-pp-bar[data-compact="1"] .sd-drop-btn b { gap: 6px; font-size: 12px; width: auto; }
 .sd-pp-bar[data-compact="1"] .sd-drop-btn small { font-size: 11px; }
-.sd-pp-label { flex: none; }
-.sd-pp { display: flex; flex-wrap: wrap; gap: 7px; flex: 1 1 auto; min-width: 0; }
 .sd-pp-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; max-width: 240px; padding: 6px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-sm); background: var(--ui-bg-elevated); color: var(--ui-text-primary); box-shadow: var(--stoa-card-shadow); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
 .sd-pp-item b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.2 var(--font-sans); letter-spacing: -.01em; }
 .sd-pp-item small { font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); white-space: nowrap; }
@@ -405,7 +401,6 @@ p.sd-p-note .stoa-btn { margin: 0 0 0 8px; }
 .stoa-page .stoa-pipes { align-items: center; }
 .stoa-page .stoa-pipes::before { content: "Pipeline"; margin-right: 4px; font: 600 11px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .stoa-page .stoa-pipe[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent); }
-.stoa-page:has(.sd-p) .stoa-pipes { display: none; }
 .sd-p .sd-gtm-what { margin-bottom: 16px; }
 .sd-p-tab { position: relative; }
 .sd-p-tab .sd-gtm-view small { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font: 500 13px/1 var(--font-sans); letter-spacing: 0; color: var(--ui-text-tertiary); vertical-align: 4px; }
@@ -418,7 +413,7 @@ p.sd-p-note .stoa-btn { margin: 0 0 0 8px; }
 .sd-p-item[data-on="1"] span::before { content: "✓  "; }
 .sd-p-item small { font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); white-space: nowrap; }
 .sd-p-more { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--ui-stroke-secondary); border-radius: 0; color: var(--ui-text-secondary); font: 500 12px var(--font-sans); }
-.stoa-btn.sd-p-add { margin: 0 0 9px auto; }
+.stoa-btn.sd-p-add { margin: 0 0 0 auto; }
 .sd-mo-totals.sd-p-figs { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); margin-bottom: 0; }
 .sd-p-figs .sd-mo-cell b[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
 .sd-p-hand { grid-column: span 2; }

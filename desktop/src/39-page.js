@@ -882,9 +882,21 @@ function Page() {
         h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
           h(Btn, { kind: 'quiet', onClick: () => { setStack([]); tour('start', state.tour.example === 'recruiting' ? 'saas' : 'recruiting') } }, 'Switch tour'),
           h(Btn, { onClick: () => { setStack([]); tour('leave') } }, 'Leave Tour'))) : null,
-      pipes.length > 1 ? h('div', { className: 'stoa-pipes', role: 'tablist', 'aria-label': 'Pipelines' }, pipes.map(item =>
-        h('button', { type: 'button', key: item.id, role: 'tab', 'aria-selected': item.id === state.pipeline, className: 'stoa-pipe', 'data-on': item.id === state.pipeline ? '1' : '0',
-          title: item.title + ': its own ' + 'records and its own playbook', onClick: () => showPipe(item.id) }, item.name, h('small', null, String(item.open))))) : null,
+      pipes.length > 1 ? (() => {
+        const PIPE_ROW_MOST = 4
+        if (pipes.length > PIPE_ROW_MOST) {
+          const active = pipes.find(item => item.id === state.pipeline) || pipes[0]
+          return h('div', { className: 'stoa-pipes', role: 'navigation', 'aria-label': 'Pipelines' },
+            h(Menu, { label: h('span', { className: 'stoa-pipe-pick' }, active.name, h('small', null, String(active.open))),
+              title: 'Your ' + pipes.length + ' pipelines: show another' },
+              pipes.map(item => h(MenuItem, { key: item.id, title: item.name, sub: item.open + ' open', on: item.id === state.pipeline, onClick: () => showPipe(item.id) }))),
+            h('span', { className: 'stoa-sub stoa-pipes-count' }, pipes.length + ' pipelines'))
+        }
+        return h('div', { className: 'stoa-pipes', role: 'tablist', 'aria-label': 'Pipelines' },
+          pipes.map(item =>
+            h('button', { type: 'button', key: item.id, role: 'tab', 'aria-selected': item.id === state.pipeline, className: 'stoa-pipe', 'data-on': item.id === state.pipeline ? '1' : '0',
+              title: item.title + ': its own records and its own playbook', onClick: () => showPipe(item.id) }, item.name, h('small', null, String(item.open)))))
+      })() : null,
       !paged && !(welcome && (tab === 'today' || tab === 'pipeline') && !waiting) ? h('header', { className: 'stoa-vhead' },
         h('div', { className: 'stoa-vhead-left' },
           !HOST_NAV ? h('button', { type: 'button', className: 'stoa-vhead-railbtn', title: railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-label': railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-pressed': railOpen, onClick: toggleRail }, h(RailGlyph, { name: 'sidebar', size: 15 })) : null,
