@@ -199,12 +199,17 @@ function People({ deal, term, title, whole }) {
   const [editRoleId, setEditRoleId] = useState(null)
   const [v, setV] = useState(blank)
   const [busy, setBusy] = useState(false)
+  const [collision, setCollision] = useState(null)
   const set = key => event => setV({ ...v, [key]: event.target.value })
   const send = body => {
     setBusy(true)
     return rest('/deal/' + encodeURIComponent(deal.id) + '/person', { method: 'POST', body, ...inPipe(pipe) })
-      .then(result => { refresh(); if (result.last) offerUndo(result.last); return result })
-      .catch(error => { host.notifyError(error, 'Stoa could not save that'); return null })
+      .then(result => { setCollision(null); refresh(); if (result.last) offerUndo(result.last); return result })
+      .catch(error => {
+        const conflict = error && ((error.body && error.body.conflict) || error.conflict)
+        if (conflict) { setCollision(conflict); return null }
+        host.notifyError(error, 'Stoa could not save that'); return null
+      })
       .then(result => { setBusy(false); return result })
   }
   const add = () => {
@@ -231,6 +236,11 @@ function People({ deal, term, title, whole }) {
     h('div', { className: 'stoa-sechead', style: { padding: 0, alignItems: 'center' } },
       h('small', { className: 'stoa-eyebrow', title: 'Email, calls and messages from these people are filed on this record too' }, title || 'Also on this ' + term),
       h(Btn, { kind: 'quiet', onClick: () => setAdding(!adding) }, adding ? 'Close' : '+  Person')),
+    collision ? h('div', { className: 'stoa-collision-bar', role: 'alert', style: { marginTop: 8 } },
+      h('span', null, h('b', null, collision.email || 'That email'), ' already belongs to ', h('b', null, collision.name || 'another contact'), '.'),
+      h('span', { className: 'stoa-collision-acts' },
+        h(Btn, { kind: 'primary', onClick: () => openMergeModal({ kind: 'person', primaryId: collision.target, duplicateId: collision.source, onDone: () => setCollision(null) }) }, 'Merge contacts'),
+        h(Btn, { kind: 'quiet', onClick: () => setCollision(null) }, 'Dismiss'))) : null,
     whole && (singleThreaded || people.length > 0) && !adding ? h('div', { className: 'stoa-committee', 'data-warn': singleThreaded || needsBuyerWarn ? '1' : '0' },
       singleThreaded
         ? [

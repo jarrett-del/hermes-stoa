@@ -18,6 +18,7 @@ from typing import Any, Optional
 import contextvars
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 # What this request says about which pipeline it is for: the one the page is showing (``?pipeline=<id>``), and any id in
 # its path (a record, a list, a map company, a map). Noted here, in the request's own context; ``desk()`` reads it.
@@ -454,8 +455,77 @@ def restore(deal_id: str) -> dict:
     return {"ok": True, "deal": result["deal"]["id"], "name": result["deal"]["name"]}
 
 
+@router.post("/deal/{deal_id}/merge")
+def merge_deal(deal_id: str, body: dict = Body(...)) -> dict:
+    """Atomically merge ``duplicate`` into ``deal_id``, preserving all activities, people, invoices, cards,
+    notes_seen, and targets on the surviving deal and archiving the duplicate."""
+    d = desk()
+    body = body or {}
+    duplicate = str(body.get("duplicate") or body.get("other") or body.get("source") or "").strip()
+    if not duplicate:
+        raise HTTPException(400, "pass `duplicate` (the record id to merge into this one)")
+    overrides = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
+    result = d.merge_deals(deal_id, duplicate, overrides=overrides, actor=_actor(d))
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error") or "could not merge those records")
+    d.announce()
+    return result
+
+
+@router.post("/person/merge")
+def merge_person(body: dict = Body(...)) -> Any:
+    """Atomically merge two people (supporting ``c:<contact_id>`` and ``r:<deal_id>`` keys)."""
+    d = desk()
+    body = body or {}
+    primary = str(body.get("primary") or body.get("target") or "").strip()
+    duplicate = str(body.get("duplicate") or body.get("source") or body.get("other") or "").strip()
+    if not primary or not duplicate:
+        raise HTTPException(400, "pass `primary` and `duplicate` person keys")
+    overrides = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
+    result = d.merge_people(primary, duplicate, overrides=overrides, actor=_actor(d))
+    if not result.get("ok"):
+        if result.get("conflict"):
+            return JSONResponse(status_code=409, content={"detail": result.get("error") or "email conflict", "conflict": result["conflict"]})
+        raise HTTPException(400, result.get("error") or "could not merge those people")
+    d.announce()
+    return result
+
+
+@router.post("/org/merge")
+def merge_org(body: dict = Body(...)) -> dict:
+    """Atomically merge two accounts/companies under one surviving account."""
+    d = desk()
+    body = body or {}
+    primary = str(body.get("primary") or body.get("target") or "").strip()
+    duplicate = str(body.get("duplicate") or body.get("source") or body.get("other") or "").strip()
+    if not primary or not duplicate:
+        raise HTTPException(400, "pass `primary` and `duplicate` account names")
+    overrides = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
+    result = d.merge_orgs(primary, duplicate, overrides=overrides, actor=_actor(d))
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error") or "could not merge those accounts")
+    d.announce()
+    return result
+
+
+@router.post("/merge/preview")
+def merge_preview(body: dict = Body(...)) -> dict:
+    """Side-by-side comparison and combined preservation counts before confirming a merge."""
+    d = desk()
+    body = body or {}
+    kind = str(body.get("kind") or "deal").strip().lower()
+    primary = str(body.get("primary") or "").strip()
+    duplicate = str(body.get("duplicate") or "").strip()
+    if not primary or not duplicate:
+        raise HTTPException(400, "pass `primary` and `duplicate`")
+    result = d.merge_preview(kind, primary, duplicate)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error") or "could not preview merge")
+    return result
+
+
 @router.post("/deal/{deal_id}/person")
-def person(deal_id: str, body: dict = Body(...)) -> dict:
+def person(deal_id: str, body: dict = Body(...)) -> Any:
     """add | update | remove one of the other people on a record."""
     d = desk()
     if d.store.get(deal_id) is None:
@@ -467,6 +537,8 @@ def person(deal_id: str, body: dict = Body(...)) -> dict:
     with d.store.operation():
         result = d.contact(dict({k: body[k] for k in allowed if k in body}, action=verb, deal=deal_id), actor=_actor(d))
     if not result.get("ok"):
+        if result.get("conflict"):
+            return JSONResponse(status_code=409, content={"detail": result.get("error") or "email conflict", "conflict": result["conflict"]})
         raise HTTPException(400, result.get("error") or "could not save")
     d.announce()
     return {"ok": True, "exists": bool(result.get("exists")), "people": result["people"][1:], "last": _last(d, deal_id)}
@@ -588,7 +660,7 @@ def client_bill(body: dict = Body(...)) -> dict:
 
 
 @router.post("/group/person")
-def group_person(body: dict = Body(...)) -> dict:
+def group_person(body: dict = Body(...)) -> Any:
     """add | update | remove someone on a group's side."""
     d = desk()
     body = body or {}
@@ -598,6 +670,8 @@ def group_person(body: dict = Body(...)) -> dict:
     allowed = ("name", "email", "title", "role", "linkedin", "phone", "note", "person", "new_name")
     result = d.contact(dict({key: body[key] for key in allowed if key in body}, action=verb, group=str(body.get("group") or "")), actor=_actor(d))
     if not result.get("ok"):
+        if result.get("conflict"):
+            return JSONResponse(status_code=409, content={"detail": result.get("error") or "email conflict", "conflict": result["conflict"]})
         raise HTTPException(400, result.get("error") or "could not save")
     d.announce()
     return result

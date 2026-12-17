@@ -559,6 +559,15 @@ class Ambiguous(Exception):
         self.matches = matches
 
 
+class ContactCollision(ValueError):
+    """Updating a contact's email collided with another active contact on the desk."""
+
+    def __init__(self, message: str, *, conflict: Optional[dict] = None, source_id: Any = None):
+        super().__init__(message)
+        self.conflict = dict(conflict) if conflict else None
+        self.source_id = source_id
+
+
 class Store:
     def __init__(self, path: str):
         self.path = str(path)
@@ -1188,6 +1197,453 @@ class Store:
             restored = self._deal(conn.execute("SELECT * FROM deals WHERE id = ?", (deal_id,)).fetchone())
         return restored
 
+    def merge_deals(self, primary_id: str, duplicate_id: str, *, overrides: Optional[dict] = None, actor: str = "") -> dict:
+        """Atomically merge ``duplicate_id`` into ``primary_id`` inside one SQLite write transaction.
+        Repoints all child rows (activities, deal_contacts, invoices, cards, notes_seen, targets),
+        deduplicates active deal_contacts links, appends duplicate notes, soft-archives the duplicate deal,
+        and appends a ``merge`` batch entry to the append-only ledger."""
+        primary_id, duplicate_id = str(primary_id or "").strip(), str(duplicate_id or "").strip()
+        if not primary_id or not duplicate_id:
+            raise ValueError("two records are required to merge")
+        if primary_id == duplicate_id:
+            raise ValueError("cannot merge a record into itself")
+        overrides = dict(overrides) if isinstance(overrides, dict) else {}
+        stamp, batch = now(), self._op()
+        with self._conn(write=True) as conn:
+            prow = conn.execute("SELECT * FROM deals WHERE id = ? AND archived_at = ''", (primary_id,)).fetchone()
+            if prow is None:
+                raise KeyError(primary_id)
+            drow = conn.execute("SELECT * FROM deals WHERE id = ? AND archived_at = ''", (duplicate_id,)).fetchone()
+            if drow is None:
+                raise KeyError(duplicate_id)
+            pdeal, ddeal = self._raw_deal(prow), self._raw_deal(drow)
+
+            sets, params, before_p, after_p = [], [], {}, {}
+            for key in EDITABLE:
+                if key == "notes":
+                    continue
+                if key == "value":
+                    if "value" in overrides and overrides["value"] is not None and not self.no_fees:
+                        cents = to_cents(overrides["value"])
+                    elif not pdeal["value_cents"] and ddeal["value_cents"] and not self.no_fees:
+                        cents = ddeal["value_cents"]
+                    else:
+                        continue
+                    if cents != pdeal["value_cents"]:
+                        sets += ["value = ?", "value_cents = ?"]
+                        params += [cents / 100, cents]
+                        before_p["value_cents"], after_p["value_cents"] = pdeal["value_cents"], cents
+                    continue
+                if key in overrides and overrides[key] is not None:
+                    new_val = str(overrides[key]).strip()
+                elif not pdeal.get(key) and ddeal.get(key):
+                    new_val = str(ddeal[key]).strip()
+                else:
+                    continue
+                if key == "email":
+                    new_val = new_val.lower()
+                if key == "phone":
+                    new_val = new_val[:60]
+                if new_val != (pdeal.get(key) or "") and (key != "name" or new_val):
+                    sets.append(key + " = ?")
+                    params.append(new_val)
+                    before_p[key], after_p[key] = pdeal.get(key) or "", new_val
+
+            # Notes: explicit override wins; otherwise append duplicate notes to primary notes
+            if "notes" in overrides and overrides["notes"] is not None:
+                merged_notes = str(overrides["notes"]).strip()[:4000]
+            else:
+                p_notes = str(pdeal.get("notes") or "").strip()
+                d_notes = str(ddeal.get("notes") or "").strip()
+                if d_notes and d_notes not in p_notes:
+                    merged_notes = ("\n\n".join(part for part in (p_notes, d_notes) if part))[:4000]
+                else:
+                    merged_notes = p_notes
+            if merged_notes != (pdeal.get("notes") or ""):
+                sets.append("notes = ?")
+                params.append(merged_notes)
+                before_p["notes"], after_p["notes"] = pdeal.get("notes") or "", merged_notes
+
+            # Stage / status / lost_reason overrides
+            if overrides.get("stage"):
+                new_stage = str(overrides["stage"]).strip()
+                if new_stage and new_stage != pdeal["stage"]:
+                    sets += ["stage = ?", "stage_at = ?"]
+                    params += [new_stage, stamp]
+                    before_p["stage"], after_p["stage"] = pdeal["stage"], new_stage
+            if overrides.get("status") in ("open", "won", "lost") and overrides["status"] != pdeal["status"]:
+                sets.append("status = ?")
+                params.append(overrides["status"])
+                before_p["status"], after_p["status"] = pdeal["status"], overrides["status"]
+            if "lost_reason" in overrides and overrides["lost_reason"] is not None:
+                lr = str(overrides["lost_reason"]).strip()
+                if lr != (pdeal.get("lost_reason") or ""):
+                    sets.append("lost_reason = ?")
+                    params.append(lr)
+                    before_p["lost_reason"], after_p["lost_reason"] = pdeal.get("lost_reason") or "", lr
+
+            # Custom fields JSON: fill blanks from duplicate, then apply explicit overrides
+            new_fields = dict(pdeal["fields"])
+            for fk, fv in ddeal["fields"].items():
+                if fk not in self.OWN and fv not in ("", None) and new_fields.get(fk) in ("", None):
+                    new_fields[fk] = fv
+            if isinstance(overrides.get("fields"), dict):
+                for fk, fv in overrides["fields"].items():
+                    if fk not in self.OWN:
+                        new_fields[fk] = fv
+            for ok, ov in overrides.items():
+                if ok.startswith("fields.") and ok[7:] not in self.OWN:
+                    new_fields[ok[7:]] = ov
+            if new_fields != pdeal["fields"]:
+                sets.append("fields = ?")
+                params.append(json.dumps(new_fields))
+                for fk in set(pdeal["fields"]) | set(new_fields):
+                    if pdeal["fields"].get(fk) != new_fields.get(fk):
+                        before_p["fields." + fk] = pdeal["fields"].get(fk, "")
+                        after_p["fields." + fk] = new_fields.get(fk, "")
+
+            sets.append("updated_at = ?")
+            params.append(stamp)
+            conn.execute("UPDATE deals SET %s WHERE id = ?" % ", ".join(sets), params + [primary_id])
+
+            # Repoint child tables from duplicate_id -> primary_id
+            activities_moved = conn.execute("UPDATE activities SET deal_id = ? WHERE deal_id = ?", (primary_id, duplicate_id)).rowcount
+
+            existing_links = {r["contact_id"]: dict(r) for r in conn.execute(
+                "SELECT id, contact_id, role FROM deal_contacts WHERE deal_id = ? AND archived_at = ''", (primary_id,)).fetchall()}
+            dup_links = conn.execute("SELECT id, contact_id, role FROM deal_contacts WHERE deal_id = ? AND archived_at = ''", (duplicate_id,)).fetchall()
+            contacts_moved = 0
+            for link in dup_links:
+                cid = link["contact_id"]
+                if cid in existing_links:
+                    if link["role"] and not existing_links[cid]["role"]:
+                        conn.execute("UPDATE deal_contacts SET role = ? WHERE id = ?", (link["role"], existing_links[cid]["id"]))
+                        existing_links[cid]["role"] = link["role"]
+                    conn.execute("UPDATE deal_contacts SET archived_at = ? WHERE id = ?", (stamp, link["id"]))
+                else:
+                    conn.execute("UPDATE deal_contacts SET deal_id = ? WHERE id = ?", (primary_id, link["id"]))
+                    existing_links[cid] = dict(link)
+                    contacts_moved += 1
+            conn.execute("UPDATE deal_contacts SET deal_id = ? WHERE deal_id = ? AND archived_at != ''", (primary_id, duplicate_id))
+
+            invoices_moved = conn.execute("UPDATE invoices SET deal_id = ?, updated_at = ? WHERE deal_id = ?", (primary_id, stamp, duplicate_id)).rowcount
+            cards_moved = conn.execute("UPDATE cards SET deal_id = ? WHERE deal_id = ?", (primary_id, duplicate_id)).rowcount
+            notes_seen_moved = conn.execute("UPDATE notes_seen SET deal_id = ? WHERE deal_id = ?", (primary_id, duplicate_id)).rowcount
+            targets_moved = conn.execute("UPDATE targets SET deal_id = ?, updated_at = ? WHERE deal_id = ?", (primary_id, stamp, duplicate_id)).rowcount
+            conn.execute("UPDATE declined SET deal_id = ? WHERE deal_id = ?", (primary_id, duplicate_id))
+            conn.execute("DELETE FROM meta WHERE k IN (?, ?)", ("pending:" + duplicate_id, "handoff:" + duplicate_id))
+
+            # Soft-archive the duplicate deal
+            conn.execute("UPDATE deals SET archived_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, duplicate_id))
+
+            merged_deal = self._deal(conn.execute("SELECT * FROM deals WHERE id = ?", (primary_id,)).fetchone())
+            said = "Merged %s into %s" % (ddeal["name"], merged_deal["name"])
+            self._entry(conn, batch, "deal", primary_id, primary_id, "merge", before=before_p,
+                        after=dict(after_p, merged_from=duplicate_id), actor=actor, summary=said, at=stamp)
+            self._entry(conn, batch, "deal", duplicate_id, duplicate_id, "merge", before={"archived_at": ""},
+                        after={"archived_at": stamp, "merged_into": primary_id}, actor=actor,
+                        summary="Merged into %s" % merged_deal["name"], at=stamp)
+            conn.execute("INSERT INTO activities (deal_id, at, kind, actor, text, op) VALUES (?,?,?,?,?,?)",
+                         (primary_id, stamp, "updated", actor, said, batch))
+        return {"primary": merged_deal, "archived": duplicate_id, "archived_name": ddeal["name"],
+                "moved": {"activities": activities_moved, "people": contacts_moved, "invoices": invoices_moved,
+                          "cards": cards_moved, "notes_seen": notes_seen_moved, "targets": targets_moved},
+                "batch": batch}
+
+    def merge_contacts(self, primary_key: Any, duplicate_key: Any, *, overrides: Optional[dict] = None, actor: str = "") -> dict:
+        """Atomically merge two people. Supports ``c:<contact_id>`` (or bare contact id) and ``r:<deal_id>`` keys,
+        including cross-key merges. Deduplicates ``deal_contacts`` and ``grp_contacts`` links, preserves non-empty
+        email, phone, title, LinkedIn, and note fields, archives the duplicate, and appends a ``merge`` ledger entry."""
+        def parse_key(raw: Any) -> tuple:
+            text = str(raw or "").strip()
+            if not text:
+                raise ValueError("two people are required to merge")
+            if text.startswith("r:"):
+                return "r", text[2:]
+            if text.startswith("c:"):
+                return "c", int(text[2:])
+            if text.isdigit():
+                return "c", int(text)
+            raise ValueError("unknown person key '%s'" % text[:40])
+
+        pk, pid = parse_key(primary_key)
+        dk, did = parse_key(duplicate_key)
+        if (pk, pid) == (dk, did):
+            raise ValueError("cannot merge a person into themselves")
+
+        overrides = dict(overrides) if isinstance(overrides, dict) else {}
+
+        # Two record-based people: delegate to merge_deals
+        if pk == "r" and dk == "r":
+            deal_overrides = {k: v for k, v in overrides.items() if k in ("name", "email", "phone", "linkedin", "notes")}
+            if "title" in overrides:
+                deal_overrides.setdefault("fields", {})["title"] = overrides["title"]
+            if "role" in overrides:
+                deal_overrides.setdefault("fields", {})["role"] = overrides["role"]
+            res = self.merge_deals(pid, did, overrides=deal_overrides, actor=actor)
+            return {"primary_key": "r:" + pid, "archived_key": "r:" + did, "primary": res["primary"], "batch": res["batch"]}
+
+        stamp, batch = now(), self._op()
+        with self._conn(write=True) as conn:
+            if pk == "c" and dk == "c":
+                prow = conn.execute("SELECT * FROM contacts WHERE id = ? AND archived_at = ''", (pid,)).fetchone()
+                if prow is None:
+                    raise KeyError("c:%s" % pid)
+                drow = conn.execute("SELECT * FROM contacts WHERE id = ? AND archived_at = ''", (did,)).fetchone()
+                if drow is None:
+                    raise KeyError("c:%s" % did)
+                pcon, dcon = dict(prow), dict(drow)
+
+                # Archive duplicate contact first so taking its email never violates contacts_email partial unique index
+                conn.execute("UPDATE contacts SET archived_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, did))
+
+                updates, before_p, after_p = {}, {}, {}
+                for key in CONTACT:
+                    if key == "note":
+                        if "note" in overrides and overrides["note"] is not None:
+                            new_val = str(overrides["note"]).strip()[:300]
+                        else:
+                            pn, dn = (pcon["note"] or "").strip(), (dcon["note"] or "").strip()
+                            new_val = ("\n\n".join(part for part in (pn, dn) if part))[:300] if dn and dn not in pn else pn
+                    elif key in overrides and overrides[key] is not None:
+                        new_val = " ".join(str(overrides[key]).split())[:300]
+                    elif not pcon[key] and dcon[key]:
+                        new_val = dcon[key]
+                    else:
+                        new_val = pcon[key]
+                    if key == "email":
+                        new_val = new_val.lower()
+                    if new_val != pcon[key] and (key != "name" or new_val):
+                        updates[key] = new_val
+                        before_p[key], after_p[key] = pcon[key], new_val
+
+                if updates:
+                    try:
+                        conn.execute("UPDATE contacts SET %s, updated_at = ? WHERE id = ?" % ", ".join(k + " = ?" for k in updates),
+                                     list(updates.values()) + [stamp, pid])
+                    except sqlite3.IntegrityError:
+                        existing = conn.execute("SELECT * FROM contacts WHERE lower(email) = ? AND archived_at = '' AND id != ?",
+                                                (updates.get("email", ""), pid)).fetchone()
+                        raise ContactCollision("that email already belongs to someone else on the desk",
+                                               conflict=dict(existing) if existing else None, source_id=pid)
+                else:
+                    conn.execute("UPDATE contacts SET updated_at = ? WHERE id = ?", (stamp, pid))
+
+                # Repoint deal_contacts with deduplication
+                existing_deals = {r["deal_id"]: dict(r) for r in conn.execute(
+                    "SELECT id, deal_id, role FROM deal_contacts WHERE contact_id = ? AND archived_at = ''", (pid,)).fetchall()}
+                dup_deals = conn.execute("SELECT id, deal_id, role FROM deal_contacts WHERE contact_id = ? AND archived_at = ''", (did,)).fetchall()
+                deals_moved = 0
+                for link in dup_deals:
+                    deal_id = link["deal_id"]
+                    if deal_id in existing_deals:
+                        if link["role"] and not existing_deals[deal_id]["role"]:
+                            conn.execute("UPDATE deal_contacts SET role = ? WHERE id = ?", (link["role"], existing_deals[deal_id]["id"]))
+                            existing_deals[deal_id]["role"] = link["role"]
+                        conn.execute("UPDATE deal_contacts SET archived_at = ? WHERE id = ?", (stamp, link["id"]))
+                    else:
+                        conn.execute("UPDATE deal_contacts SET contact_id = ? WHERE id = ?", (pid, link["id"]))
+                        existing_deals[deal_id] = dict(link)
+                        deals_moved += 1
+                conn.execute("UPDATE deal_contacts SET contact_id = ? WHERE contact_id = ? AND archived_at != ''", (pid, did))
+
+                # Repoint grp_contacts with deduplication
+                existing_grps = {r["grp_key"]: dict(r) for r in conn.execute(
+                    "SELECT id, grp_key, role FROM grp_contacts WHERE contact_id = ? AND archived_at = ''", (pid,)).fetchall()}
+                dup_grps = conn.execute("SELECT id, grp_key, role FROM grp_contacts WHERE contact_id = ? AND archived_at = ''", (did,)).fetchall()
+                grps_moved = 0
+                for link in dup_grps:
+                    gk = link["grp_key"]
+                    if gk in existing_grps:
+                        if link["role"] and not existing_grps[gk]["role"]:
+                            conn.execute("UPDATE grp_contacts SET role = ? WHERE id = ?", (link["role"], existing_grps[gk]["id"]))
+                            existing_grps[gk]["role"] = link["role"]
+                        conn.execute("UPDATE grp_contacts SET archived_at = ? WHERE id = ?", (stamp, link["id"]))
+                    else:
+                        conn.execute("UPDATE grp_contacts SET contact_id = ? WHERE id = ?", (pid, link["id"]))
+                        existing_grps[gk] = dict(link)
+                        grps_moved += 1
+                conn.execute("UPDATE grp_contacts SET contact_id = ? WHERE contact_id = ? AND archived_at != ''", (pid, did))
+
+                merged = dict(conn.execute("SELECT * FROM contacts WHERE id = ?", (pid,)).fetchone())
+                said = "Merged %s into %s" % (dcon["name"], merged["name"])
+                self._entry(conn, batch, "contact", pid, "", "merge", before=before_p,
+                            after=dict(after_p, merged_from="c:%s" % did), actor=actor, summary=said, at=stamp)
+                self._entry(conn, batch, "contact", did, "", "merge", before={"archived_at": ""},
+                            after={"archived_at": stamp, "merged_into": "c:%s" % pid}, actor=actor,
+                            summary="Merged into %s" % merged["name"], at=stamp)
+                return {"primary_key": "c:%s" % pid, "archived_key": "c:%s" % did, "primary": merged,
+                        "moved": {"deals": deals_moved, "groups": grps_moved}, "batch": batch}
+
+            if pk == "r" and dk == "c":
+                # Primary is record r:<pid>, duplicate is contact c:<did>
+                prow = conn.execute("SELECT * FROM deals WHERE id = ? AND archived_at = ''", (pid,)).fetchone()
+                if prow is None:
+                    raise KeyError("r:%s" % pid)
+                drow = conn.execute("SELECT * FROM contacts WHERE id = ? AND archived_at = ''", (did,)).fetchone()
+                if drow is None:
+                    raise KeyError("c:%s" % did)
+                pdeal, dcon = self._raw_deal(prow), dict(drow)
+                sets, params, before_p, after_p = [], [], {}, {}
+                for key in ("name", "email", "phone", "linkedin"):
+                    if key in overrides and overrides[key] is not None:
+                        new_val = " ".join(str(overrides[key]).split())[:300]
+                    elif not (pdeal.get(key) or "") and dcon.get(key):
+                        new_val = dcon[key]
+                    else:
+                        new_val = pdeal.get(key) or ""
+                    if key == "email":
+                        new_val = new_val.lower()
+                    if key == "phone":
+                        new_val = new_val[:60]
+                    if new_val != (pdeal.get(key) or "") and (key != "name" or new_val):
+                        sets.append(key + " = ?")
+                        params.append(new_val)
+                        before_p[key], after_p[key] = pdeal.get(key) or "", new_val
+                new_fields = dict(pdeal["fields"])
+                title_val = " ".join(str(overrides["title"]).split())[:300] if overrides.get("title") is not None else (
+                    new_fields.get("title") or dcon.get("title") or "")
+                if title_val != (new_fields.get("title") or ""):
+                    new_fields["title"] = title_val
+                    before_p["fields.title"], after_p["fields.title"] = new_fields.get("title", ""), title_val
+                if new_fields != pdeal["fields"]:
+                    sets.append("fields = ?")
+                    params.append(json.dumps(new_fields))
+                sets.append("updated_at = ?")
+                params.append(stamp)
+                conn.execute("UPDATE deals SET %s WHERE id = ?" % ", ".join(sets), params + [pid])
+                conn.execute("UPDATE contacts SET archived_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, did))
+                conn.execute("UPDATE deal_contacts SET archived_at = ? WHERE contact_id = ? AND archived_at = ''", (stamp, did))
+                conn.execute("UPDATE grp_contacts SET archived_at = ? WHERE contact_id = ? AND archived_at = ''", (stamp, did))
+                merged_deal = self._deal(conn.execute("SELECT * FROM deals WHERE id = ?", (pid,)).fetchone())
+                said = "Merged %s into %s" % (dcon["name"], merged_deal["name"])
+                self._entry(conn, batch, "deal", pid, pid, "merge", before=before_p,
+                            after=dict(after_p, merged_from="c:%s" % did), actor=actor, summary=said, at=stamp)
+                self._entry(conn, batch, "contact", did, pid, "merge", before={"archived_at": ""},
+                            after={"archived_at": stamp, "merged_into": "r:%s" % pid}, actor=actor,
+                            summary="Merged into %s" % merged_deal["name"], at=stamp)
+                conn.execute("INSERT INTO activities (deal_id, at, kind, actor, text, op) VALUES (?,?,?,?,?,?)",
+                             (pid, stamp, "person", actor, said, batch))
+                return {"primary_key": "r:%s" % pid, "archived_key": "c:%s" % did, "primary": merged_deal, "batch": batch}
+
+            # Primary is contact c:<pid>, duplicate is record person r:<did>
+            prow = conn.execute("SELECT * FROM contacts WHERE id = ? AND archived_at = ''", (pid,)).fetchone()
+            if prow is None:
+                raise KeyError("c:%s" % pid)
+            drow = conn.execute("SELECT * FROM deals WHERE id = ? AND archived_at = ''", (did,)).fetchone()
+            if drow is None:
+                raise KeyError("r:%s" % did)
+            pcon, ddeal = dict(prow), self._raw_deal(drow)
+            d_source = {"name": ddeal["name"], "email": ddeal["email"], "title": str(ddeal["fields"].get("title") or ""),
+                        "linkedin": ddeal["linkedin"], "phone": ddeal.get("phone") or "", "note": ""}
+            updates, before_p, after_p = {}, {}, {}
+            for key in CONTACT:
+                if key in overrides and overrides[key] is not None:
+                    new_val = " ".join(str(overrides[key]).split())[:300]
+                elif not pcon[key] and d_source[key]:
+                    new_val = d_source[key]
+                else:
+                    new_val = pcon[key]
+                if key == "email":
+                    new_val = new_val.lower()
+                if new_val != pcon[key] and (key != "name" or new_val):
+                    updates[key] = new_val
+                    before_p[key], after_p[key] = pcon[key], new_val
+            if updates:
+                try:
+                    conn.execute("UPDATE contacts SET %s, updated_at = ? WHERE id = ?" % ", ".join(k + " = ?" for k in updates),
+                                 list(updates.values()) + [stamp, pid])
+                except sqlite3.IntegrityError:
+                    existing = conn.execute("SELECT * FROM contacts WHERE lower(email) = ? AND archived_at = '' AND id != ?",
+                                            (updates.get("email", ""), pid)).fetchone()
+                    raise ContactCollision("that email already belongs to someone else on the desk",
+                                           conflict=dict(existing) if existing else None, source_id=pid)
+            else:
+                conn.execute("UPDATE contacts SET updated_at = ? WHERE id = ?", (stamp, pid))
+            # Ensure contact is linked to deal did, and clear embedded person contact fields on did so r:<did> no longer duplicates c:<pid>
+            if not conn.execute("SELECT 1 FROM deal_contacts WHERE deal_id = ? AND contact_id = ? AND archived_at = ''", (did, pid)).fetchone():
+                role = str(overrides.get("role") or ddeal["fields"].get("role") or "").strip()[:300]
+                conn.execute("INSERT INTO deal_contacts (deal_id, contact_id, role, created_at) VALUES (?,?,?,?)", (did, pid, role, stamp))
+            conn.execute("UPDATE deals SET email = '', phone = '', linkedin = '', updated_at = ? WHERE id = ?", (stamp, did))
+            merged = dict(conn.execute("SELECT * FROM contacts WHERE id = ?", (pid,)).fetchone())
+            said = "Merged %s into %s" % (ddeal["name"], merged["name"])
+            self._entry(conn, batch, "contact", pid, did, "merge", before=before_p,
+                        after=dict(after_p, merged_from="r:%s" % did), actor=actor, summary=said, at=stamp)
+            self._entry(conn, batch, "deal", did, did, "merge",
+                        before={"email": ddeal["email"], "phone": ddeal.get("phone") or "", "linkedin": ddeal["linkedin"]},
+                        after={"email": "", "phone": "", "linkedin": "", "merged_person_into": "c:%s" % pid},
+                        actor=actor, summary="Person merged into %s" % merged["name"], at=stamp)
+            conn.execute("INSERT INTO activities (deal_id, at, kind, actor, text, op) VALUES (?,?,?,?,?,?)",
+                         (did, stamp, "person", actor, said, batch))
+            return {"primary_key": "c:%s" % pid, "archived_key": "r:%s" % did, "primary": merged, "batch": batch}
+
+    def merge_orgs(self, primary_name: Any, duplicate_name: Any, *, overrides: Optional[dict] = None, actor: str = "") -> dict:
+        """Atomically merge two companies/accounts under one surviving account name and ``org_key``.
+        Updates matching ``deals.company``, ``targets.company``, ``grps.client``, consolidates ``orgs`` metadata,
+        and appends a ``merge`` entry to the append-only ledger."""
+        pname = " ".join(str(primary_name or "").split())[:200]
+        dname = " ".join(str(duplicate_name or "").split())[:200]
+        pk, dk = org_key(pname), org_key(dname)
+        if not pk or not dk:
+            raise ValueError("two accounts are required to merge")
+        if pk == dk:
+            raise ValueError("cannot merge an account into itself")
+        overrides = dict(overrides) if isinstance(overrides, dict) else {}
+        stamp, batch = now(), self._op()
+        with self._conn(write=True) as conn:
+            porg_row = conn.execute("SELECT * FROM orgs WHERE key = ?", (pk,)).fetchone()
+            dorg_row = conn.execute("SELECT * FROM orgs WHERE key = ?", (dk,)).fetchone()
+            porg = dict(porg_row) if porg_row else {"key": pk, "name": pname, "domain": "", "website": "", "note": "", "terms": "{}"}
+            dorg = dict(dorg_row) if dorg_row else {"key": dk, "name": dname, "domain": "", "website": "", "note": "", "terms": "{}"}
+
+            winning_name = " ".join(str(overrides.get("name") or porg["name"] or pname).split())[:200]
+            new_key = org_key(winning_name) or pk
+            domain = " ".join(str(overrides["domain"]).split()).lower()[:200] if overrides.get("domain") is not None else (porg["domain"] or dorg["domain"])
+            website = " ".join(str(overrides["website"]).split()).lower()[:200] if overrides.get("website") is not None else (porg["website"] or dorg["website"])
+            if overrides.get("note") is not None:
+                note = str(overrides["note"]).strip()[:4000]
+            else:
+                pn, dn = (porg["note"] or "").strip(), (dorg["note"] or "").strip()
+                note = ("\n\n".join(part for part in (pn, dn) if part))[:4000] if dn and dn not in pn else pn
+            terms = porg.get("terms") or "{}"
+            if (not terms or terms == "{}") and dorg.get("terms") and dorg.get("terms") != "{}":
+                terms = dorg["terms"]
+
+            conn.execute(
+                "INSERT INTO orgs (key, name, domain, website, note, terms, updated_at) VALUES (?,?,?,?,?,?,?) "
+                "ON CONFLICT (key) DO UPDATE SET name = excluded.name, domain = excluded.domain, website = excluded.website, "
+                "note = excluded.note, terms = excluded.terms, updated_at = excluded.updated_at",
+                (new_key, winning_name, domain, website, note, terms, stamp))
+            for old_key in {pk, dk} - {new_key}:
+                conn.execute("DELETE FROM orgs WHERE key = ?", (old_key,))
+
+            # Update deals.company, targets.company, and grps.client matching either old org_key
+            match_keys = {dk} | ({pk} if pk != new_key else set())
+            deals_updated = 0
+            for row in conn.execute("SELECT id, company FROM deals WHERE archived_at = '' AND company != ''").fetchall():
+                if org_key(row["company"]) in match_keys or (org_key(row["company"]) == new_key and row["company"] != winning_name):
+                    conn.execute("UPDATE deals SET company = ?, updated_at = ? WHERE id = ?", (winning_name, stamp, row["id"]))
+                    deals_updated += 1
+            targets_updated = 0
+            for row in conn.execute("SELECT id, company FROM targets WHERE company != ''").fetchall():
+                if org_key(row["company"]) in match_keys:
+                    conn.execute("UPDATE targets SET company = ?, updated_at = ? WHERE id = ?", (winning_name, stamp, row["id"]))
+                    targets_updated += 1
+            grps_updated = 0
+            for row in conn.execute("SELECT key, client FROM grps WHERE client != ''").fetchall():
+                if org_key(row["client"]) in match_keys:
+                    conn.execute("UPDATE grps SET client = ?, updated_at = ? WHERE key = ?", (winning_name, stamp, row["key"]))
+                    grps_updated += 1
+
+            said = "Merged %s into %s" % (dorg["name"] or dname, winning_name)
+            self._entry(conn, batch, "company", new_key, "", "merge",
+                        before={"primary": porg["name"], "duplicate": dorg["name"], "duplicate_key": dk, "duplicate_domain": dorg["domain"]},
+                        after={"name": winning_name, "key": new_key, "domain": domain, "merged_from": dk},
+                        actor=actor, summary=said, at=stamp)
+            merged_org = dict(conn.execute("SELECT * FROM orgs WHERE key = ?", (new_key,)).fetchone())
+        return {"primary": merged_org, "merged": dorg["name"] or dname, "deals_updated": deals_updated,
+                "targets_updated": targets_updated, "grps_updated": grps_updated, "batch": batch}
+
     def list(self, *, status: Optional[str] = "open", stage: str = "", grp: str = "", owner: str = "",
              query: str = "") -> list:
         where, params = ["archived_at = ''"], []
@@ -1597,7 +2053,10 @@ class Store:
                     conn.execute("UPDATE contacts SET %s, updated_at = ? WHERE id = ?" % ", ".join(key + " = ?" for key in about),
                                  list(about.values()) + [stamp, person_id])
                 except sqlite3.IntegrityError:
-                    raise ValueError("that email already belongs to someone else on the desk")
+                    existing = conn.execute("SELECT * FROM contacts WHERE lower(email) = ? AND archived_at = '' AND id != ?",
+                                            (about.get("email", ""), person_id)).fetchone()
+                    raise ContactCollision("that email already belongs to someone else on the desk",
+                                           conflict=dict(existing) if existing else None, source_id=person_id)
                 self._entry(conn, batch, "contact", person_id, deal_id, "update", {key: person[key] for key in about}, about, actor, said, at=stamp)
             if "role" in new:
                 conn.execute("UPDATE deal_contacts SET role = ? WHERE id = ?", (new["role"], person["link"]))
@@ -1972,7 +2431,10 @@ class Store:
                     conn.execute("UPDATE contacts SET %s, updated_at = ? WHERE id = ?" % ", ".join(key + " = ?" for key in about),
                                  list(about.values()) + [stamp, person["id"]])
                 except sqlite3.IntegrityError:
-                    raise ValueError("that email already belongs to someone else on the desk")
+                    existing = conn.execute("SELECT * FROM contacts WHERE lower(email) = ? AND archived_at = '' AND id != ?",
+                                            (about.get("email", ""), person["id"])).fetchone()
+                    raise ContactCollision("that email already belongs to someone else on the desk",
+                                           conflict=dict(existing) if existing else None, source_id=person["id"])
                 self._entry(conn, batch, "contact", person["id"], "", "update", {key: person[key] for key in about}, about, actor, said, at=stamp)
             if "role" in new:
                 conn.execute("UPDATE grp_contacts SET role = ? WHERE id = ?", (new["role"], person["link"]))

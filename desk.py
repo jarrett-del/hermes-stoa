@@ -1886,6 +1886,126 @@ class Desk:
         self._changed(deal)
         return {"ok": True, "action": "restore", "deal": self.view(deal, activities=3)}
 
+    def merge_deals(self, primary_ref: Any, duplicate_ref: Any, *, overrides: Optional[dict] = None, actor: str = "") -> dict:
+        """Atomically merge ``duplicate_ref`` into ``primary_ref``, preserving all activities, people, invoices,
+        cards, notes_seen, and targets on the surviving deal and soft-archiving the duplicate."""
+        primary, err = self._resolve(primary_ref)
+        if err:
+            return err
+        duplicate, err = self._resolve(duplicate_ref)
+        if err:
+            return err
+        if primary["id"] == duplicate["id"]:
+            return {"ok": False, "error": "choose two different records to merge"}
+        clean_overrides = dict(overrides) if isinstance(overrides, dict) else {}
+        if clean_overrides.get("stage"):
+            playbook = self.playbook()
+            stage_val = str(clean_overrides["stage"]).strip()
+            stage_id = playbook.resolve_stage(stage_val) or (stage_val if any(s["id"] == stage_val for s in playbook.stages) else "")
+            if stage_id:
+                clean_overrides["stage"] = stage_id
+        try:
+            result = self.store.merge_deals(primary["id"], duplicate["id"], overrides=clean_overrides, actor=actor or self.actor())
+        except (KeyError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+        self._changed(result["primary"])
+        return {"ok": True, "action": "merge", "deal": self.view(result["primary"], activities=5),
+                "archived": result["archived"], "archived_name": result["archived_name"],
+                "moved": result["moved"], "batch": result["batch"]}
+
+    def merge_people(self, primary_key: Any, duplicate_key: Any, *, overrides: Optional[dict] = None, actor: str = "") -> dict:
+        """Atomically merge two people (supporting ``c:<contact_id>`` and ``r:<deal_id>`` keys)."""
+        try:
+            result = self.store.merge_contacts(primary_key, duplicate_key, overrides=overrides, actor=actor or self.actor())
+        except st.ContactCollision as exc:
+            out: dict = {"ok": False, "error": str(exc)}
+            if exc.conflict:
+                out["conflict"] = {"source": "c:%s" % exc.source_id, "target": "c:%s" % exc.conflict["id"],
+                                   "name": exc.conflict["name"], "email": exc.conflict["email"]}
+            return out
+        except (KeyError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "action": "merge", **result}
+
+    def merge_orgs(self, primary_name: Any, duplicate_name: Any, *, overrides: Optional[dict] = None, actor: str = "") -> dict:
+        """Atomically merge two accounts/companies so both variants group under one surviving account."""
+        try:
+            result = self.store.merge_orgs(primary_name, duplicate_name, overrides=overrides, actor=actor or self.actor())
+        except (KeyError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "action": "merge", **result}
+
+    def merge_preview(self, kind: str, primary_ref: Any, duplicate_ref: Any) -> dict:
+        """Side-by-side comparison data and combined preservation counts for the merge modal."""
+        kind = str(kind or "deal").strip().lower()
+        playbook = self.playbook()
+        if kind == "deal":
+            p, err = self._resolve(primary_ref)
+            if err:
+                return err
+            d, err = self._resolve(duplicate_ref)
+            if err:
+                return err
+            if p["id"] == d["id"]:
+                return {"ok": False, "error": "choose two different records to merge"}
+            p_acts = self.store.activities(p["id"], limit=10000)
+            d_acts = self.store.activities(d["id"], limit=10000)
+            p_ppl = self.store.people(p["id"])
+            d_ppl = self.store.people(d["id"])
+            p_inv = self.store.invoices(p["id"])
+            d_inv = self.store.invoices(d["id"])
+            unique_people = {person["id"] for person in p_ppl + d_ppl}
+            def main_contact(deal: dict, ppl: list) -> str:
+                if deal.get("email"):
+                    return "%s (%s)" % (deal["name"], deal["email"])
+                if ppl:
+                    first = ppl[0]
+                    return "%s (%s)" % (first["name"], first["email"]) if first.get("email") else first["name"]
+                return deal.get("phone") or ""
+            def side(deal: dict, ppl: list) -> dict:
+                return {"id": deal["id"], "name": deal["name"], "company": deal["company"], "group": deal["grp"],
+                        "stage": deal["stage"], "stage_label": playbook.label(deal["stage"]), "status": deal["status"],
+                        "value": deal["value"], "owner": deal["owner"], "next_step": deal["next_step"],
+                        "next_due": deal["next_due"], "source": deal["source"], "email": deal["email"],
+                        "phone": deal.get("phone") or "", "linkedin": deal["linkedin"], "notes": deal.get("notes") or "",
+                        "main_contact": main_contact(deal, ppl)}
+            return {"ok": True, "kind": "deal", "currency": playbook.currency,
+                    "primary": side(p, p_ppl), "duplicate": side(d, d_ppl),
+                    "counts": {"activities": len(p_acts) + len(d_acts), "people": len(unique_people),
+                               "invoices": len(p_inv) + len(d_inv),
+                               "notes": int(bool((p.get("notes") or "").strip())) + int(bool((d.get("notes") or "").strip()))}}
+
+        if kind == "person":
+            rows = {row["key"]: row for row in self.database.rows()["people"]}
+            pk, dk = str(primary_ref or "").strip(), str(duplicate_ref or "").strip()
+            if pk.isdigit():
+                pk = "c:" + pk
+            if dk.isdigit():
+                dk = "c:" + dk
+            p, d = rows.get(pk), rows.get(dk)
+            if not p or not d:
+                return {"ok": False, "error": "one of those people could not be found"}
+            if pk == dk:
+                return {"ok": False, "error": "choose two different people to merge"}
+            record_ids = {item["id"] for item in (p.get("records") or []) + (d.get("records") or [])}
+            return {"ok": True, "kind": "person", "primary": p, "duplicate": d,
+                    "counts": {"records": len(record_ids), "open": p.get("open", 0) + d.get("open", 0)}}
+
+        if kind == "org":
+            rows = {row["key"]: row for row in self.database.rows()["accounts"]}
+            pk, dk = st.org_key(primary_ref), st.org_key(duplicate_ref)
+            p, d = rows.get(pk), rows.get(dk)
+            if not p or not d:
+                return {"ok": False, "error": "one of those accounts could not be found"}
+            if pk == dk:
+                return {"ok": False, "error": "choose two different accounts to merge"}
+            return {"ok": True, "kind": "org", "currency": playbook.currency, "primary": p, "duplicate": d,
+                    "counts": {"deals": int(p.get("deals") or 0) + int(d.get("deals") or 0),
+                               "people": int(p.get("people") or 0) + int(d.get("people") or 0),
+                               "open_value": float(p.get("open_value") or 0) + float(d.get("open_value") or 0)}}
+
+        return {"ok": False, "error": "unknown merge kind '%s'" % kind}
+
     # -- what a scheduled job may do by itself ----------------------------------------------------
     def autonomy(self) -> str:
         level = self.own_store.meta_get("autonomy", "ask")
@@ -3097,6 +3217,12 @@ class Desk:
                 try:
                     with self.store.operation():
                         self.store.person_update(found[0]["id"], actor=actor, deal_id=deal["id"], **values)
+                except st.ContactCollision as exc:
+                    out: dict = {"ok": False, "error": str(exc)}
+                    if exc.conflict:
+                        out["conflict"] = {"source": "c:%s" % exc.source_id, "target": "c:%s" % exc.conflict["id"],
+                                           "name": exc.conflict["name"], "email": exc.conflict["email"]}
+                    return out
                 except ValueError as exc:
                     return {"ok": False, "error": str(exc)}
         else:
@@ -3591,6 +3717,12 @@ class Desk:
             try:
                 with self.store.operation():
                     self.store.grp_person_update(name, found[0]["id"], actor=actor, **values)
+            except st.ContactCollision as exc:
+                out_err: dict = {"ok": False, "error": str(exc)}
+                if exc.conflict:
+                    out_err["conflict"] = {"source": "c:%s" % exc.source_id, "target": "c:%s" % exc.conflict["id"],
+                                           "name": exc.conflict["name"], "email": exc.conflict["email"]}
+                return out_err
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
         return out()

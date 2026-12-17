@@ -78,6 +78,8 @@ const $activeDeal = atom(null) // deal currently inspected in drawer or open ful
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
 const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
+const $mergeModal = atom(null) // side-by-side record merge modal: null | { kind: 'deal' | 'person' | 'org', primaryId, duplicateId, onDone }
+const openMergeModal = opts => $mergeModal.set(opts && typeof opts === 'object' ? { kind: opts.kind || 'deal', primaryId: opts.primaryId || '', duplicateId: opts.duplicateId || '', onDone: opts.onDone || null } : null)
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
