@@ -72,6 +72,7 @@ function Review({ id }) {
 function Filters({ state }) {
   const f = useValue($filter)
   const curView = useValue($view)
+  const boardSort = useValue($boardSort)
   const [saving, setSaving] = useState(null)
   const open = state.deals.filter(deal => deal.status === 'open')
   const owners = [...new Set(open.map(deal => deal.owner).filter(Boolean))].sort()
@@ -119,5 +120,12 @@ function Filters({ state }) {
         onKeyDown: event => { if (event.key === 'Enter' && saving.trim()) saveView(saving); if (event.key === 'Escape') setSaving(null) } }),
       h(Btn, { kind: 'primary', disabled: !saving.trim(), onClick: () => saveView(saving) }, 'Save'),
       h(Btn, { kind: 'quiet', onClick: () => setSaving(null) }, 'Cancel')) : null,
-    hasFilter ? h('button', { type: 'button', className: 'stoa-toggle', onClick: () => { setSaving(null); setFilter({ ...NO_FILTER }) } }, 'Clear') : null)
+    hasFilter ? h('button', { type: 'button', className: 'stoa-toggle', onClick: () => { setSaving(null); setFilter({ ...NO_FILTER }) } }, 'Clear') : null,
+    curView === 'board' ? h('select', {
+      className: 'stoa-select stoa-boardsort',
+      value: boardSort,
+      'aria-label': 'Sort board cards',
+      title: 'Sort cards in each column',
+      onChange: event => setBoardSort(event.target.value)
+    }, BOARD_SORTS.map(([key, label]) => h('option', { key, value: key }, 'Sort: ' + label))) : null)
 }

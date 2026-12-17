@@ -58,7 +58,7 @@ async function batchSnoozeDeals(ids, days) {
  *  Nothing on a card comes or goes under the pointer but the two arrows, and they lie over the amount and take no
  *  room of their own. A card that changed its height when pointed at slid out from under the pointer, grew back, and
  *  was pointed at again: the board shook. */
-function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragEnd, onEnter, onLeave, prevStage, nextStage, hideFees }) {
+function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragStart, onDragEnd, onEnter, onLeave, prevStage, nextStage, hideFees }) {
   const live = !column.won || deal.in_delivery                     // its next step still counts
   const named = sameName(deal.name, deal.company) || sameName(deal.name, deal.group)      // the record is named for its company
   const search = pb.shape === 'roles' && deal.group && !sameName(deal.group, deal.company)       // a candidate: the search, and whose it is
@@ -82,7 +82,7 @@ function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDra
   return h('article', { className: 'stoa-card', role: 'button', tabIndex: 0, 'data-open': open ? '1' : '0', 'data-picked': picked ? '1' : '0',
     'data-tone': (stands && stands.tone) || '', 'data-moves': moves ? '1' : '0', draggable: !column.won,
     'aria-label': deal.name + (showVal ? ', ' + money(deal.value, pb.currency) : '') + (stands && stands.tone ? ', ' + stands.text : ''),
-    onDragStart: event => { onLeave(); event.dataTransfer.setData(DRAG, deal.id); event.dataTransfer.effectAllowed = 'move' }, onDragEnd,
+    onDragStart: event => { onLeave(); event.dataTransfer.setData(DRAG, deal.id); event.dataTransfer.effectAllowed = 'move'; if (onDragStart) onDragStart(deal.id) }, onDragEnd,
     onMouseEnter: event => onEnter(deal.id, event.currentTarget), onMouseLeave: onLeave,
     onFocus: event => { if (event.target === event.currentTarget) onEnter(deal.id, event.currentTarget) }, onBlur: onLeave,
     onKeyDown: event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(Boolean(event.metaKey || event.ctrlKey)) } },
@@ -156,6 +156,7 @@ function BoardBulkBar({ deals, state, clear }) {
   const n = deals.length
   const totalVal = noFees(state) ? 0 : deals.reduce((sum, d) => sum + (Number(d.value) || 0), 0)
   const owners = [...new Set((state.deals || []).map(d => d.owner).filter(Boolean))].sort()
+  const lostReasons = [...new Set(((pb.lost && pb.lost.reasons) || []).concat(['Other']))]
   const apply = (body, done) => {
     setBusy(true)
     rest('/database/change', { method: 'POST', body: { ids: deals.map(d => d.id), ...body } }).then(result => {
@@ -175,6 +176,8 @@ function BoardBulkBar({ deals, state, clear }) {
       apply({ set: { owner: val } }, c => (val ? val + ' now owns ' + plural(c, pb.terms.deal, pb.terms.deals) + '.' : 'Owner cleared on ' + plural(c, pb.terms.deal, pb.terms.deals) + '.'))
     } else if (doing.kind === 'next' && (val || doing.due)) {
       apply({ set: { next_step: val, next_due: doing.due || '' } }, c => 'Next step set on ' + plural(c, pb.terms.deal, pb.terms.deals) + '.')
+    } else if (doing.kind === 'lost' && val) {
+      apply({ lost: val }, c => plural(c, pb.terms.deal, pb.terms.deals) + ' closed as ' + pb.lost.label.toLowerCase() + '.')
     }
   }
   const exportCsv = () => {
@@ -192,18 +195,22 @@ function BoardBulkBar({ deals, state, clear }) {
           doing.kind === 'stage'
             ? h('select', { key: 'st', className: 'stoa-select', autoFocus: true, value: doing.value, 'aria-label': 'Move to stage', onChange: e => setDoing({ ...doing, value: e.target.value }) },
                 [h('option', { key: '', value: '' }, 'Move to stage…')].concat(pb.stages.map(s => h('option', { key: s.id, value: s.id }, s.label))))
-            : doing.kind === 'owner'
-              ? [h('input', { key: 'ow', className: 'stoa-field', autoFocus: true, list: 'stoa-boardbulk-owners', value: doing.value, placeholder: 'Owner (blank to clear)', style: { width: 170 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
-                 h('datalist', { key: 'dl', id: 'stoa-boardbulk-owners' }, owners.map(o => h('option', { key: o, value: o })))]
-              : [h('input', { key: 'nx', className: 'stoa-field', autoFocus: true, value: doing.value, placeholder: 'Next step…', style: { width: 190 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
-                 h('input', { key: 'du', className: 'stoa-field', type: 'date', value: doing.due || '', min: today(), style: { width: 136 }, onChange: e => setDoing({ ...doing, due: e.target.value }), onKeyDown: onKey })],
-          h(Btn, { key: 'go', kind: 'primary', disabled: busy || !ready, onClick: go }, busy ? 'Saving…' : 'Apply to ' + n),
+            : doing.kind === 'lost'
+              ? h('select', { key: 'ls', className: 'stoa-select', autoFocus: true, value: doing.value, 'aria-label': 'Why', onChange: e => setDoing({ ...doing, value: e.target.value }) },
+                  [h('option', { key: '', value: '' }, 'Why…')].concat(lostReasons.map(reason => h('option', { key: reason, value: reason }, reason))))
+              : doing.kind === 'owner'
+                ? [h('input', { key: 'ow', className: 'stoa-field', autoFocus: true, list: 'stoa-boardbulk-owners', value: doing.value, placeholder: 'Owner (blank to clear)', style: { width: 170 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
+                   h('datalist', { key: 'dl', id: 'stoa-boardbulk-owners' }, owners.map(o => h('option', { key: o, value: o })))]
+                : [h('input', { key: 'nx', className: 'stoa-field', autoFocus: true, value: doing.value, placeholder: 'Next step…', style: { width: 190 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
+                   h('input', { key: 'du', className: 'stoa-field', type: 'date', value: doing.due || '', min: today(), style: { width: 136 }, onChange: e => setDoing({ ...doing, due: e.target.value }), onKeyDown: onKey })],
+          h(Btn, { key: 'go', kind: doing.kind === 'lost' ? 'danger' : 'primary', disabled: busy || !ready, onClick: go }, busy ? 'Saving…' : 'Apply to ' + n),
           h(Btn, { key: 'no', kind: 'quiet', disabled: busy, onClick: () => setDoing(null) }, 'Cancel')
         ]
       : [
           h(Btn, { key: 'm-stage', disabled: busy, onClick: () => setDoing({ kind: 'stage', value: '' }) }, 'Move to stage'),
           h(Btn, { key: 'm-owner', disabled: busy, onClick: () => setDoing({ kind: 'owner', value: '' }) }, 'Set owner'),
           h(Btn, { key: 'm-next', disabled: busy, onClick: () => setDoing({ kind: 'next', value: '', due: '' }) }, 'Set next step'),
+          h(Btn, { key: 'm-lost', disabled: busy, onClick: () => setDoing({ kind: 'lost', value: '' }) }, 'Close ' + pb.lost.label.toLowerCase()),
           h('select', {
             key: 'snooze',
             className: 'stoa-select',
@@ -230,11 +237,14 @@ function BoardBulkBar({ deals, state, clear }) {
         ])
 }
 
-function Board({ state, openId, setOpenId }) {
+function Board({ state, openId, setOpenId, onAddStage }) {
   const pb = state.playbook
   const filter = useValue($filter)
+  const boardSort = useValue($boardSort)
   const pickedRaw = useValue($boardPicked)
   const [over, setOver] = useState('')
+  const [dragId, setDragId] = useState('')
+  const [lostPick, setLostPick] = useState(null)
   const board = useRef(null)
   const lastPick = useRef(null)
   // A stage picked out in the funnel: bring its column into view. Every column keeps its cards.
@@ -253,8 +263,8 @@ function Board({ state, openId, setOpenId }) {
   // What has been won is a narrow strip at the end until it is opened: it is the past, and the board is about what is
   // in play. It says how many and how much in all; opened, it shows the latest eight.
   const wonOpen = Boolean(useValue($folds)['board:won'])
-  const columns = pb.stages.map(stage => ({ ...stage, here: open.filter(deal => deal.stage === stage.id) }))
-    .concat(strays.length ? [{ id: '~other', label: 'Other stages', other: true, here: strays }] : [])
+  const columns = pb.stages.map(stage => ({ ...stage, here: sortBoardDeals(open.filter(deal => deal.stage === stage.id), boardSort) }))
+    .concat(strays.length ? [{ id: '~other', label: 'Other stages', other: true, here: sortBoardDeals(strays, boardSort) }] : [])
     .concat([{ id: '~won', label: pb.won.label, won: true, here: wonOpen ? won.slice(0, 8) : [], count: won.length }])
     .map(column => ({ ...column, value: hideFees ? 0 : column.won ? inPlay(won, state) : column.other ? [...new Set(strays.map(deal => deal.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0) : staged.get(column.id) || 0 }))
   const orderedIds = columns.flatMap(col => col.here.map(d => d.id))
@@ -288,16 +298,51 @@ function Board({ state, openId, setOpenId }) {
     window.addEventListener('keydown', onEsc)
     return () => window.removeEventListener('keydown', onEsc)
   }, [pickedIds.length, openId])
+  useEffect(() => {
+    if (!lostPick) return undefined
+    const onEsc = event => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setLostPick(null) }
+    }
+    window.addEventListener('keydown', onEsc, true)
+    return () => window.removeEventListener('keydown', onEsc, true)
+  }, [Boolean(lostPick)])
   const most = Math.max(1, ...columns.filter(column => !column.won).map(column => column.value))
   const drop = (event, column) => {
-    const id = event.dataTransfer.getData(DRAG)
+    const id = event.dataTransfer.getData(DRAG) || dragId
     setOver('')
+    setDragId('')
     if (!id || column.other) return
     event.preventDefault()
     const deal = state.deals.find(item => item.id === id)
     const target = column.won ? pb.won.id : column.id
     if (deal && deal.stage !== target) act(id, { verb: 'move', stage: target })
   }
+  const dropDockWon = event => {
+    const id = event.dataTransfer.getData(DRAG) || dragId
+    setOver('')
+    setDragId('')
+    if (!id) return
+    event.preventDefault()
+    const deal = state.deals.find(item => item.id === id)
+    if (deal && deal.stage !== pb.won.id) act(id, { verb: 'move', stage: pb.won.id })
+  }
+  const dropDockLost = event => {
+    const id = event.dataTransfer.getData(DRAG) || dragId
+    setOver('')
+    setDragId('')
+    if (!id) return
+    event.preventDefault()
+    const deal = state.deals.find(item => item.id === id)
+    if (deal && deal.status === 'open') setLostPick({ id: deal.id, name: deal.name })
+  }
+  const submitLost = index => {
+    if (!lostPick) return
+    const id = lostPick.id
+    setLostPick(null)
+    act(id, { verb: 'lost', extra: String(index) })
+  }
+  const lostReasons = (pb.lost && Array.isArray(pb.lost.reasons) && pb.lost.reasons.length) ? pb.lost.reasons : ['Other']
   const picked = filter.stage && known.has(filter.stage) ? filter.stage : ''       // a stage from another playbook picks out nothing
   // Resting on a card brings up what is behind it (its people, its notes, what happened last), beside the card.
   const wrap = useRef(null)
@@ -335,17 +380,62 @@ function Board({ state, openId, setOpenId }) {
       }
       return h('div', { key: column.id, className: 'stoa-col', 'data-over': over === column.id ? '1' : '0', 'data-dim': picked && column.id !== picked ? '1' : '0',
         'data-spot': picked && column.id === picked ? '1' : '0', ...takes },
-      h('div', { className: 'stoa-colhead', title: paceSaid(column) || undefined }, h('span', { className: 'stoa-stagename stoa-clip' }, column.label),
-        h('span', { className: 'stoa-num' }, sum),
+      h('div', { className: 'stoa-colhead', title: paceSaid(column) || undefined },
+        h('span', { className: 'stoa-colhead-info' },
+          h('span', { className: 'stoa-stagename stoa-clip' }, column.label),
+          h('span', { className: 'stoa-num' }, sum)),
+        !column.won && !column.other ? h('button', {
+          type: 'button',
+          className: 'stoa-coladd',
+          title: 'Add ' + pb.terms.deal + ' to ' + column.label,
+          'aria-label': 'Add ' + pb.terms.deal + ' to ' + column.label,
+          onClick: () => (onAddStage ? onAddStage(column.id) : $createModal.set({ kind: 'deal', stage: column.id, at: Date.now() }))
+        }, '+') : null,
         column.won ? h('button', { type: 'button', className: 'stoa-colfold', title: 'Fold ' + column.label + ' away', 'aria-label': 'Fold ' + column.label + ' away', 'aria-expanded': true,
           onClick: () => setFold('board:won', false) }, '›') : null),
       h('div', { className: 'stoa-weight', 'data-won': column.won ? '1' : '0' }, h('i', { style: { width: (column.won ? 100 : Math.round((100 * column.value) / most)) + '%', ...heatAt(place, columns.length) } })),
       column.here.length ? column.here.map(deal => h(BoardCard, { key: deal.id, deal, pb, column, open: openId === deal.id,
         picked: pickedSet.has(deal.id), onTogglePick: togglePick,
         prevStage, nextStage, hideFees,
-        onOpen: full => { hide(); setOpenId(openId === deal.id && !full ? '' : deal.id, full) }, onDragEnd: () => setOver(''), onEnter: show, onLeave: hide }))
+        onOpen: full => { hide(); setOpenId(openId === deal.id && !full ? '' : deal.id, full) },
+        onDragStart: id => { setLostPick(null); setDragId(id) },
+        onDragEnd: () => { setOver(''); setDragId('') },
+        onEnter: show, onLeave: hide }))
         : h('div', { className: 'stoa-empty' }, over === column.id ? 'Drop it here' : '—'))
     })),
+    dragId || lostPick ? h('div', { className: 'stoa-dropdock', role: 'region', 'aria-label': 'Close ' + pb.terms.deal + ' drop targets' },
+      h('div', {
+        className: 'stoa-dropzone',
+        'data-kind': 'won',
+        'data-over': over === '~dock-won' ? '1' : '0',
+        onDragOver: event => { if (dragging(event)) { event.preventDefault(); if (over !== '~dock-won') setOver('~dock-won') } },
+        onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
+        onDrop: dropDockWon
+      },
+        h('span', { className: 'stoa-dropicon', 'aria-hidden': true }, '✓'),
+        h('span', null, pb.won.label)),
+      h('div', { className: 'stoa-dropzone-wrap' },
+        lostPick ? h('div', { className: 'stoa-lostpop', role: 'dialog', 'aria-label': 'Close as ' + pb.lost.label },
+          h('div', { className: 'stoa-lostpop-head' }, 'Close as ' + pb.lost.label + ' — ' + lostPick.name),
+          h('div', { className: 'stoa-lostpop-list' },
+            lostReasons.map((reason, index) => h('button', {
+              key: index,
+              type: 'button',
+              className: 'stoa-lostpop-btn',
+              onClick: () => submitLost(index)
+            }, reason))),
+          h('div', { className: 'stoa-lostpop-foot' },
+            h(Btn, { kind: 'quiet', onClick: () => setLostPick(null) }, 'Cancel'))) : null,
+        h('div', {
+          className: 'stoa-dropzone',
+          'data-kind': 'lost',
+          'data-over': over === '~dock-lost' || lostPick ? '1' : '0',
+          onDragOver: event => { if (dragging(event)) { event.preventDefault(); if (over !== '~dock-lost') setOver('~dock-lost') } },
+          onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
+          onDrop: dropDockLost
+        },
+          h('span', { className: 'stoa-dropicon', 'aria-hidden': true }, '×'),
+          h('span', null, pb.lost.label)))) : null,
     pickedDeals.length ? h(BoardBulkBar, { deals: pickedDeals, state, clear: () => $boardPicked.set([]) }) : null,
     peek ? h(CardPeek, { key: peek.id, deal: state.deals.find(item => item.id === peek.id), pb, at: peek }) : null)
 }

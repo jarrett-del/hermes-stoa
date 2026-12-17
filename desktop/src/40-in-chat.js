@@ -240,6 +240,7 @@ export default {
     try { const savedPins = storage.get('pins', []); if (Array.isArray(savedPins)) $pins.set(savedPins) } catch {}
     try { const savedRecents = storage.get('recents', []); if (Array.isArray(savedRecents)) $recents.set(savedRecents) } catch {}
     try { const savedBoardViews = storage.get('savedViews', []); if (Array.isArray(savedBoardViews)) $savedViews.set(savedBoardViews) } catch {}
+    try { const savedSort = ctx.storage.get('boardSort', 'default'); $boardSort.set(BOARD_SORT_KEYS.has(savedSort) ? savedSort : 'default') } catch {}
     try { const view = storage.get('gtm.view', ''); if (['maps', 'motions', 'assets'].includes(view)) $gtmView.set(view) } catch { /* no storage: the GTM tab opens on Maps */ }
     for (const lane of Object.keys(LANES)) {
       const was = (ctx.storage.get(LANES[lane].key, {}) || {}).model

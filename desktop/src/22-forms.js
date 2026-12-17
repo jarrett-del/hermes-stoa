@@ -141,7 +141,8 @@ function CreateModal({ state, openRecord, openGroup }) {
     const activeObj = activeDeal ? deals.find(d => d.id === activeDeal.id) : null
     const firstDealId = activeObj ? activeObj.id : (deals[0] ? deals[0].id : '')
     const defaultGroup = activeObj ? (activeObj.group || activeObj.company || '') : ''
-    setDv({ name: '', company: defaultGroup && pb.group_is_company ? defaultGroup : '', group: defaultGroup, stage: pb.stages[0] ? pb.stages[0].id : '', value: '', owner: '', email: '', phone: '', source: '', next_step: '', next_due: '' })
+    const presetStage = modal.stage && pb.stages.some(s => s.id === modal.stage) ? modal.stage : (pb.stages[0] ? pb.stages[0].id : '')
+    setDv({ name: '', company: defaultGroup && pb.group_is_company ? defaultGroup : '', group: defaultGroup, stage: presetStage, value: '', owner: '', email: '', phone: '', source: '', next_step: '', next_due: '' })
     setAv({ name: '', domain: '', client: '', note: '' })
     setPv({ name: '', group: defaultGroup || (groups[0] ? groups[0].name : ''), deal: activeObj ? activeObj.id : '', title: '', role: '', email: '', phone: '', linkedin: '' })
     setLv({ deal: firstDealId, kind: 'call', text: '' })

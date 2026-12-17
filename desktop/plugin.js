@@ -77,7 +77,61 @@ const $cashSub = atom('overview') // Cash sub-view: overview | delivery | invoic
 const $activeDeal = atom(null) // deal currently inspected in drawer or open full-page: { id, name, company, stage_label }
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
-const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
+const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log', stage?: string }
+const BOARD_SORTS = [
+  ['default', 'Default'],
+  ['value_desc', 'Value (High to Low)'],
+  ['close_asc', 'Close date (Soonest)'],
+  ['due_asc', 'Next due (Soonest)'],
+  ['touch_desc', 'Last touched (Recent)']
+]
+const BOARD_SORT_KEYS = new Set(BOARD_SORTS.map(item => item[0]))
+const $boardSort = atom('default')
+function setBoardSort(key) {
+  const next = BOARD_SORT_KEYS.has(key) ? key : 'default'
+  $boardSort.set(next)
+  if (storage) storage.set('boardSort', next)
+}
+function sortBoardDeals(list, sortKey) {
+  if (!Array.isArray(list) || list.length < 2 || !sortKey || sortKey === 'default') return list
+  const cmpId = (a, b) => {
+    const ai = String((a && a.id) || ''), bi = String((b && b.id) || '')
+    return ai < bi ? -1 : ai > bi ? 1 : 0
+  }
+  const byValue = (a, b) => {
+    const av = a && a.value !== null && a.value !== undefined && a.value !== '' ? Number(a.value) : NaN
+    const bv = b && b.value !== null && b.value !== undefined && b.value !== '' ? Number(b.value) : NaN
+    const aHas = Number.isFinite(av) && av > 0
+    const bHas = Number.isFinite(bv) && bv > 0
+    if (aHas !== bHas) return aHas ? -1 : 1
+    if (aHas && bv !== av) return bv - av
+    return cmpId(a, b)
+  }
+  const byDateAsc = field => (a, b) => {
+    const av = String((a && a[field]) || '').trim()
+    const bv = String((b && b[field]) || '').trim()
+    if (Boolean(av) !== Boolean(bv)) return av ? -1 : 1
+    if (av !== bv) return av < bv ? -1 : 1
+    return cmpId(a, b)
+  }
+  const byTouchDesc = (a, b) => {
+    const av = String((a && a.last_touch) || '').trim()
+    const bv = String((b && b.last_touch) || '').trim()
+    if (Boolean(av) !== Boolean(bv)) return av ? -1 : 1
+    if (av && bv && av !== bv) {
+      const at = Date.parse(av), bt = Date.parse(bv)
+      if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return bt - at
+      return av > bv ? -1 : 1
+    }
+    return cmpId(a, b)
+  }
+  const cmp = sortKey === 'value_desc' ? byValue
+    : sortKey === 'close_asc' ? byDateAsc('close_on')
+      : sortKey === 'due_asc' ? byDateAsc('next_due')
+        : sortKey === 'touch_desc' ? byTouchDesc
+          : null
+  return cmp ? [...list].sort(cmp) : list
+}
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
@@ -3196,7 +3250,10 @@ const CSS = `
    tallest, so a card can be dropped anywhere down a short one. The board keeps a little room round itself for the
    ring a column wears while a card is held over it. */
 .stoa-board { display: flex; align-items: stretch; gap: 10px; overflow-x: auto; margin: -6px -6px 0; padding: 6px 6px 10px; }
-.stoa-colhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 2px 8px; }
+.stoa-colhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 2px 8px; }
+.stoa-colhead-info { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+.stoa-coladd { flex: none; width: 22px; height: 22px; margin: -2px -2px -2px 0; padding: 0; border: 0; border-radius: var(--stoa-r-xs); display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--ui-text-tertiary); font-size: 15px; font-weight: 500; line-height: 1; cursor: pointer; transition: background .14s ease, color .14s ease; }
+.stoa-coladd:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
 .stoa-stagename { min-width: 0; font-size: 12px; font-weight: 600; letter-spacing: -.005em; color: var(--ui-text-primary); }
 .stoa-card { display: block; width: 100%; margin-bottom: 8px; padding: 9px 11px 10px; border: 0; border-radius: var(--stoa-r-md); background: var(--stoa-card-bg); box-shadow: var(--stoa-card-shadow); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .stoa-card { transition: box-shadow .18s var(--stoa-ease), transform .18s var(--stoa-ease), background .15s ease; }
@@ -3245,10 +3302,11 @@ const CSS = `
 .stoa-reading { max-width: 70ch; margin: 8px 0 0; color: var(--ui-text-secondary); white-space: pre-line; }
 .stoa-h2 { margin: 26px 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -.015em; }
 .stoa-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.stoa-filters .stoa-input { flex: 1 1 140px; min-width: 0; height: 30px; padding: 0 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); color: var(--ui-text-primary); font: inherit; font-size: 12px; outline: none; transition: border-color .15s ease, background .15s ease; }
+.stoa-filters .stoa-input { flex: 1 1 140px; max-width: 220px; min-width: 0; height: 30px; padding: 0 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--ui-bg-card); color: var(--ui-text-primary); font: inherit; font-size: 12px; outline: none; transition: border-color .15s ease, background .15s ease; }
 .stoa-filters .stoa-input:focus { border-color: var(--stoa-accent); background: var(--stoa-card-bg); }
 .stoa-filters .stoa-input::placeholder { color: var(--ui-text-quaternary); }
 .stoa-filters .stoa-select { max-width: 155px; }
+.stoa-filters .stoa-boardsort { margin-left: auto; max-width: 215px; }
 .stoa-toggle { height: 30px; padding: 0 11px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--stoa-card-bg); color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 12px; font-weight: 500; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
 .stoa-toggle:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
 .stoa-toggle[data-on="1"] { border-color: var(--stoa-accent-line); color: var(--stoa-accent-text); background: var(--stoa-accent-soft); font-weight: 600; }
@@ -4604,6 +4662,21 @@ button.stoa-replabel { cursor: pointer; } button.stoa-replabel:hover { color: va
 .stoa-railname { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-primary); }
 .stoa-colfold { flex: none; width: 18px; height: 18px; margin: -2px -2px -2px 0; padding: 0; border: 0; border-radius: var(--stoa-r-xs); background: transparent; color: var(--ui-text-tertiary); font-size: 13px; line-height: 1; cursor: pointer; }
 .stoa-colfold:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.stoa-dropdock { position: sticky; bottom: 20px; z-index: calc(var(--stoa-z-sticky) + 2); display: flex; justify-content: center; align-items: flex-end; gap: 12px; margin: 14px auto 0; pointer-events: none; animation: stoa-lift .16s var(--stoa-ease) both; }
+.stoa-dropzone-wrap { position: relative; pointer-events: auto; }
+.stoa-dropzone { pointer-events: auto; min-width: 210px; height: 52px; padding: 0 22px; border-radius: var(--stoa-r-lg); display: inline-flex; align-items: center; justify-content: center; gap: 9px; font-size: 13px; font-weight: 600; -webkit-backdrop-filter: saturate(180%) blur(18px); backdrop-filter: saturate(180%) blur(18px); transition: background .15s ease, border-color .15s ease, box-shadow .15s ease, transform .15s ease; }
+.stoa-dropzone[data-kind="won"] { border: 1.5px solid color-mix(in srgb, var(--ui-green-bright, #34C759) 45%, transparent); background: color-mix(in srgb, var(--ui-green-bright, #34C759) 14%, var(--stoa-card-bg)); color: var(--ui-green-text, #006c49); }
+.stoa-dropzone[data-kind="won"][data-over="1"] { border-color: var(--ui-green-bright, #34C759); background: color-mix(in srgb, var(--ui-green-bright, #34C759) 24%, var(--stoa-card-bg)); box-shadow: 0 8px 24px color-mix(in srgb, var(--ui-green-bright, #34C759) 22%, transparent); transform: translateY(-2px); }
+.stoa-dropzone[data-kind="lost"] { border: 1.5px solid color-mix(in srgb, var(--ui-red, #dc2626) 45%, transparent); background: color-mix(in srgb, var(--ui-red, #dc2626) 11%, var(--stoa-card-bg)); color: var(--ui-red-text, var(--ui-red, #b61722)); }
+.stoa-dropzone[data-kind="lost"][data-over="1"] { border-width: 2px; border-color: var(--ui-red, #dc2626); background: color-mix(in srgb, var(--ui-red, #dc2626) 20%, var(--stoa-card-bg)); box-shadow: 0 8px 24px color-mix(in srgb, var(--ui-red, #dc2626) 22%, transparent); transform: translateY(-2px); }
+.stoa-dropicon { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid currentColor; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1; }
+.stoa-lostpop { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); width: 292px; padding: 14px 16px 12px; border: 1px solid var(--ui-stroke-primary); border-radius: var(--stoa-r-lg); background: var(--sd-glass-strong, var(--stoa-card-bg)); -webkit-backdrop-filter: saturate(190%) blur(22px); backdrop-filter: saturate(190%) blur(22px); box-shadow: var(--sd-shadow-sheet, 0 14px 36px rgba(0, 0, 0, .16)); z-index: calc(var(--stoa-z-popover) + 1); animation: stoa-peekin .14s var(--stoa-ease) both; }
+.stoa-lostpop-head { margin-bottom: 10px; font-size: 13px; font-weight: 600; color: var(--ui-text-primary); line-height: 1.35; }
+.stoa-lostpop-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.stoa-lostpop-btn { padding: 5px 10px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r); background: var(--stoa-card-bg); color: var(--ui-text-primary); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; transition: background .14s ease, border-color .14s ease; }
+.stoa-lostpop-btn:hover { background: var(--ui-row-hover-background); border-color: var(--ui-stroke-primary); }
+.stoa-lostpop-foot { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--ui-stroke-tertiary); display: flex; justify-content: flex-end; }
+@media (prefers-reduced-motion: reduce) { .stoa-dropdock, .stoa-lostpop { animation: none; } }
 .stoa-vel { margin-top: 4px; }
 .stoa-vel-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin-bottom: 12px; }
 .stoa-vel-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
@@ -6048,7 +6121,8 @@ function CreateModal({ state, openRecord, openGroup }) {
     const activeObj = activeDeal ? deals.find(d => d.id === activeDeal.id) : null
     const firstDealId = activeObj ? activeObj.id : (deals[0] ? deals[0].id : '')
     const defaultGroup = activeObj ? (activeObj.group || activeObj.company || '') : ''
-    setDv({ name: '', company: defaultGroup && pb.group_is_company ? defaultGroup : '', group: defaultGroup, stage: pb.stages[0] ? pb.stages[0].id : '', value: '', owner: '', email: '', phone: '', source: '', next_step: '', next_due: '' })
+    const presetStage = modal.stage && pb.stages.some(s => s.id === modal.stage) ? modal.stage : (pb.stages[0] ? pb.stages[0].id : '')
+    setDv({ name: '', company: defaultGroup && pb.group_is_company ? defaultGroup : '', group: defaultGroup, stage: presetStage, value: '', owner: '', email: '', phone: '', source: '', next_step: '', next_due: '' })
     setAv({ name: '', domain: '', client: '', note: '' })
     setPv({ name: '', group: defaultGroup || (groups[0] ? groups[0].name : ''), deal: activeObj ? activeObj.id : '', title: '', role: '', email: '', phone: '', linkedin: '' })
     setLv({ deal: firstDealId, kind: 'call', text: '' })
@@ -6432,6 +6506,7 @@ function Review({ id }) {
 function Filters({ state }) {
   const f = useValue($filter)
   const curView = useValue($view)
+  const boardSort = useValue($boardSort)
   const [saving, setSaving] = useState(null)
   const open = state.deals.filter(deal => deal.status === 'open')
   const owners = [...new Set(open.map(deal => deal.owner).filter(Boolean))].sort()
@@ -6479,7 +6554,14 @@ function Filters({ state }) {
         onKeyDown: event => { if (event.key === 'Enter' && saving.trim()) saveView(saving); if (event.key === 'Escape') setSaving(null) } }),
       h(Btn, { kind: 'primary', disabled: !saving.trim(), onClick: () => saveView(saving) }, 'Save'),
       h(Btn, { kind: 'quiet', onClick: () => setSaving(null) }, 'Cancel')) : null,
-    hasFilter ? h('button', { type: 'button', className: 'stoa-toggle', onClick: () => { setSaving(null); setFilter({ ...NO_FILTER }) } }, 'Clear') : null)
+    hasFilter ? h('button', { type: 'button', className: 'stoa-toggle', onClick: () => { setSaving(null); setFilter({ ...NO_FILTER }) } }, 'Clear') : null,
+    curView === 'board' ? h('select', {
+      className: 'stoa-select stoa-boardsort',
+      value: boardSort,
+      'aria-label': 'Sort board cards',
+      title: 'Sort cards in each column',
+      onChange: event => setBoardSort(event.target.value)
+    }, BOARD_SORTS.map(([key, label]) => h('option', { key, value: key }, 'Sort: ' + label))) : null)
 }
 
 // -- the funnel: how many reach each stage, and what share moves on ------------------------------
@@ -10866,7 +10948,7 @@ async function batchSnoozeDeals(ids, days) {
  *  Nothing on a card comes or goes under the pointer but the two arrows, and they lie over the amount and take no
  *  room of their own. A card that changed its height when pointed at slid out from under the pointer, grew back, and
  *  was pointed at again: the board shook. */
-function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragEnd, onEnter, onLeave, prevStage, nextStage, hideFees }) {
+function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDragStart, onDragEnd, onEnter, onLeave, prevStage, nextStage, hideFees }) {
   const live = !column.won || deal.in_delivery                     // its next step still counts
   const named = sameName(deal.name, deal.company) || sameName(deal.name, deal.group)      // the record is named for its company
   const search = pb.shape === 'roles' && deal.group && !sameName(deal.group, deal.company)       // a candidate: the search, and whose it is
@@ -10890,7 +10972,7 @@ function BoardCard({ deal, pb, column, open, picked, onTogglePick, onOpen, onDra
   return h('article', { className: 'stoa-card', role: 'button', tabIndex: 0, 'data-open': open ? '1' : '0', 'data-picked': picked ? '1' : '0',
     'data-tone': (stands && stands.tone) || '', 'data-moves': moves ? '1' : '0', draggable: !column.won,
     'aria-label': deal.name + (showVal ? ', ' + money(deal.value, pb.currency) : '') + (stands && stands.tone ? ', ' + stands.text : ''),
-    onDragStart: event => { onLeave(); event.dataTransfer.setData(DRAG, deal.id); event.dataTransfer.effectAllowed = 'move' }, onDragEnd,
+    onDragStart: event => { onLeave(); event.dataTransfer.setData(DRAG, deal.id); event.dataTransfer.effectAllowed = 'move'; if (onDragStart) onDragStart(deal.id) }, onDragEnd,
     onMouseEnter: event => onEnter(deal.id, event.currentTarget), onMouseLeave: onLeave,
     onFocus: event => { if (event.target === event.currentTarget) onEnter(deal.id, event.currentTarget) }, onBlur: onLeave,
     onKeyDown: event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(Boolean(event.metaKey || event.ctrlKey)) } },
@@ -10964,6 +11046,7 @@ function BoardBulkBar({ deals, state, clear }) {
   const n = deals.length
   const totalVal = noFees(state) ? 0 : deals.reduce((sum, d) => sum + (Number(d.value) || 0), 0)
   const owners = [...new Set((state.deals || []).map(d => d.owner).filter(Boolean))].sort()
+  const lostReasons = [...new Set(((pb.lost && pb.lost.reasons) || []).concat(['Other']))]
   const apply = (body, done) => {
     setBusy(true)
     rest('/database/change', { method: 'POST', body: { ids: deals.map(d => d.id), ...body } }).then(result => {
@@ -10983,6 +11066,8 @@ function BoardBulkBar({ deals, state, clear }) {
       apply({ set: { owner: val } }, c => (val ? val + ' now owns ' + plural(c, pb.terms.deal, pb.terms.deals) + '.' : 'Owner cleared on ' + plural(c, pb.terms.deal, pb.terms.deals) + '.'))
     } else if (doing.kind === 'next' && (val || doing.due)) {
       apply({ set: { next_step: val, next_due: doing.due || '' } }, c => 'Next step set on ' + plural(c, pb.terms.deal, pb.terms.deals) + '.')
+    } else if (doing.kind === 'lost' && val) {
+      apply({ lost: val }, c => plural(c, pb.terms.deal, pb.terms.deals) + ' closed as ' + pb.lost.label.toLowerCase() + '.')
     }
   }
   const exportCsv = () => {
@@ -11000,18 +11085,22 @@ function BoardBulkBar({ deals, state, clear }) {
           doing.kind === 'stage'
             ? h('select', { key: 'st', className: 'stoa-select', autoFocus: true, value: doing.value, 'aria-label': 'Move to stage', onChange: e => setDoing({ ...doing, value: e.target.value }) },
                 [h('option', { key: '', value: '' }, 'Move to stage…')].concat(pb.stages.map(s => h('option', { key: s.id, value: s.id }, s.label))))
-            : doing.kind === 'owner'
-              ? [h('input', { key: 'ow', className: 'stoa-field', autoFocus: true, list: 'stoa-boardbulk-owners', value: doing.value, placeholder: 'Owner (blank to clear)', style: { width: 170 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
-                 h('datalist', { key: 'dl', id: 'stoa-boardbulk-owners' }, owners.map(o => h('option', { key: o, value: o })))]
-              : [h('input', { key: 'nx', className: 'stoa-field', autoFocus: true, value: doing.value, placeholder: 'Next step…', style: { width: 190 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
-                 h('input', { key: 'du', className: 'stoa-field', type: 'date', value: doing.due || '', min: today(), style: { width: 136 }, onChange: e => setDoing({ ...doing, due: e.target.value }), onKeyDown: onKey })],
-          h(Btn, { key: 'go', kind: 'primary', disabled: busy || !ready, onClick: go }, busy ? 'Saving…' : 'Apply to ' + n),
+            : doing.kind === 'lost'
+              ? h('select', { key: 'ls', className: 'stoa-select', autoFocus: true, value: doing.value, 'aria-label': 'Why', onChange: e => setDoing({ ...doing, value: e.target.value }) },
+                  [h('option', { key: '', value: '' }, 'Why…')].concat(lostReasons.map(reason => h('option', { key: reason, value: reason }, reason))))
+              : doing.kind === 'owner'
+                ? [h('input', { key: 'ow', className: 'stoa-field', autoFocus: true, list: 'stoa-boardbulk-owners', value: doing.value, placeholder: 'Owner (blank to clear)', style: { width: 170 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
+                   h('datalist', { key: 'dl', id: 'stoa-boardbulk-owners' }, owners.map(o => h('option', { key: o, value: o })))]
+                : [h('input', { key: 'nx', className: 'stoa-field', autoFocus: true, value: doing.value, placeholder: 'Next step…', style: { width: 190 }, onChange: e => setDoing({ ...doing, value: e.target.value }), onKeyDown: onKey }),
+                   h('input', { key: 'du', className: 'stoa-field', type: 'date', value: doing.due || '', min: today(), style: { width: 136 }, onChange: e => setDoing({ ...doing, due: e.target.value }), onKeyDown: onKey })],
+          h(Btn, { key: 'go', kind: doing.kind === 'lost' ? 'danger' : 'primary', disabled: busy || !ready, onClick: go }, busy ? 'Saving…' : 'Apply to ' + n),
           h(Btn, { key: 'no', kind: 'quiet', disabled: busy, onClick: () => setDoing(null) }, 'Cancel')
         ]
       : [
           h(Btn, { key: 'm-stage', disabled: busy, onClick: () => setDoing({ kind: 'stage', value: '' }) }, 'Move to stage'),
           h(Btn, { key: 'm-owner', disabled: busy, onClick: () => setDoing({ kind: 'owner', value: '' }) }, 'Set owner'),
           h(Btn, { key: 'm-next', disabled: busy, onClick: () => setDoing({ kind: 'next', value: '', due: '' }) }, 'Set next step'),
+          h(Btn, { key: 'm-lost', disabled: busy, onClick: () => setDoing({ kind: 'lost', value: '' }) }, 'Close ' + pb.lost.label.toLowerCase()),
           h('select', {
             key: 'snooze',
             className: 'stoa-select',
@@ -11038,11 +11127,14 @@ function BoardBulkBar({ deals, state, clear }) {
         ])
 }
 
-function Board({ state, openId, setOpenId }) {
+function Board({ state, openId, setOpenId, onAddStage }) {
   const pb = state.playbook
   const filter = useValue($filter)
+  const boardSort = useValue($boardSort)
   const pickedRaw = useValue($boardPicked)
   const [over, setOver] = useState('')
+  const [dragId, setDragId] = useState('')
+  const [lostPick, setLostPick] = useState(null)
   const board = useRef(null)
   const lastPick = useRef(null)
   // A stage picked out in the funnel: bring its column into view. Every column keeps its cards.
@@ -11061,8 +11153,8 @@ function Board({ state, openId, setOpenId }) {
   // What has been won is a narrow strip at the end until it is opened: it is the past, and the board is about what is
   // in play. It says how many and how much in all; opened, it shows the latest eight.
   const wonOpen = Boolean(useValue($folds)['board:won'])
-  const columns = pb.stages.map(stage => ({ ...stage, here: open.filter(deal => deal.stage === stage.id) }))
-    .concat(strays.length ? [{ id: '~other', label: 'Other stages', other: true, here: strays }] : [])
+  const columns = pb.stages.map(stage => ({ ...stage, here: sortBoardDeals(open.filter(deal => deal.stage === stage.id), boardSort) }))
+    .concat(strays.length ? [{ id: '~other', label: 'Other stages', other: true, here: sortBoardDeals(strays, boardSort) }] : [])
     .concat([{ id: '~won', label: pb.won.label, won: true, here: wonOpen ? won.slice(0, 8) : [], count: won.length }])
     .map(column => ({ ...column, value: hideFees ? 0 : column.won ? inPlay(won, state) : column.other ? [...new Set(strays.map(deal => deal.stage))].reduce((sum, id) => sum + (staged.get(id) || 0), 0) : staged.get(column.id) || 0 }))
   const orderedIds = columns.flatMap(col => col.here.map(d => d.id))
@@ -11096,16 +11188,51 @@ function Board({ state, openId, setOpenId }) {
     window.addEventListener('keydown', onEsc)
     return () => window.removeEventListener('keydown', onEsc)
   }, [pickedIds.length, openId])
+  useEffect(() => {
+    if (!lostPick) return undefined
+    const onEsc = event => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setLostPick(null) }
+    }
+    window.addEventListener('keydown', onEsc, true)
+    return () => window.removeEventListener('keydown', onEsc, true)
+  }, [Boolean(lostPick)])
   const most = Math.max(1, ...columns.filter(column => !column.won).map(column => column.value))
   const drop = (event, column) => {
-    const id = event.dataTransfer.getData(DRAG)
+    const id = event.dataTransfer.getData(DRAG) || dragId
     setOver('')
+    setDragId('')
     if (!id || column.other) return
     event.preventDefault()
     const deal = state.deals.find(item => item.id === id)
     const target = column.won ? pb.won.id : column.id
     if (deal && deal.stage !== target) act(id, { verb: 'move', stage: target })
   }
+  const dropDockWon = event => {
+    const id = event.dataTransfer.getData(DRAG) || dragId
+    setOver('')
+    setDragId('')
+    if (!id) return
+    event.preventDefault()
+    const deal = state.deals.find(item => item.id === id)
+    if (deal && deal.stage !== pb.won.id) act(id, { verb: 'move', stage: pb.won.id })
+  }
+  const dropDockLost = event => {
+    const id = event.dataTransfer.getData(DRAG) || dragId
+    setOver('')
+    setDragId('')
+    if (!id) return
+    event.preventDefault()
+    const deal = state.deals.find(item => item.id === id)
+    if (deal && deal.status === 'open') setLostPick({ id: deal.id, name: deal.name })
+  }
+  const submitLost = index => {
+    if (!lostPick) return
+    const id = lostPick.id
+    setLostPick(null)
+    act(id, { verb: 'lost', extra: String(index) })
+  }
+  const lostReasons = (pb.lost && Array.isArray(pb.lost.reasons) && pb.lost.reasons.length) ? pb.lost.reasons : ['Other']
   const picked = filter.stage && known.has(filter.stage) ? filter.stage : ''       // a stage from another playbook picks out nothing
   // Resting on a card brings up what is behind it (its people, its notes, what happened last), beside the card.
   const wrap = useRef(null)
@@ -11143,17 +11270,62 @@ function Board({ state, openId, setOpenId }) {
       }
       return h('div', { key: column.id, className: 'stoa-col', 'data-over': over === column.id ? '1' : '0', 'data-dim': picked && column.id !== picked ? '1' : '0',
         'data-spot': picked && column.id === picked ? '1' : '0', ...takes },
-      h('div', { className: 'stoa-colhead', title: paceSaid(column) || undefined }, h('span', { className: 'stoa-stagename stoa-clip' }, column.label),
-        h('span', { className: 'stoa-num' }, sum),
+      h('div', { className: 'stoa-colhead', title: paceSaid(column) || undefined },
+        h('span', { className: 'stoa-colhead-info' },
+          h('span', { className: 'stoa-stagename stoa-clip' }, column.label),
+          h('span', { className: 'stoa-num' }, sum)),
+        !column.won && !column.other ? h('button', {
+          type: 'button',
+          className: 'stoa-coladd',
+          title: 'Add ' + pb.terms.deal + ' to ' + column.label,
+          'aria-label': 'Add ' + pb.terms.deal + ' to ' + column.label,
+          onClick: () => (onAddStage ? onAddStage(column.id) : $createModal.set({ kind: 'deal', stage: column.id, at: Date.now() }))
+        }, '+') : null,
         column.won ? h('button', { type: 'button', className: 'stoa-colfold', title: 'Fold ' + column.label + ' away', 'aria-label': 'Fold ' + column.label + ' away', 'aria-expanded': true,
           onClick: () => setFold('board:won', false) }, '›') : null),
       h('div', { className: 'stoa-weight', 'data-won': column.won ? '1' : '0' }, h('i', { style: { width: (column.won ? 100 : Math.round((100 * column.value) / most)) + '%', ...heatAt(place, columns.length) } })),
       column.here.length ? column.here.map(deal => h(BoardCard, { key: deal.id, deal, pb, column, open: openId === deal.id,
         picked: pickedSet.has(deal.id), onTogglePick: togglePick,
         prevStage, nextStage, hideFees,
-        onOpen: full => { hide(); setOpenId(openId === deal.id && !full ? '' : deal.id, full) }, onDragEnd: () => setOver(''), onEnter: show, onLeave: hide }))
+        onOpen: full => { hide(); setOpenId(openId === deal.id && !full ? '' : deal.id, full) },
+        onDragStart: id => { setLostPick(null); setDragId(id) },
+        onDragEnd: () => { setOver(''); setDragId('') },
+        onEnter: show, onLeave: hide }))
         : h('div', { className: 'stoa-empty' }, over === column.id ? 'Drop it here' : '—'))
     })),
+    dragId || lostPick ? h('div', { className: 'stoa-dropdock', role: 'region', 'aria-label': 'Close ' + pb.terms.deal + ' drop targets' },
+      h('div', {
+        className: 'stoa-dropzone',
+        'data-kind': 'won',
+        'data-over': over === '~dock-won' ? '1' : '0',
+        onDragOver: event => { if (dragging(event)) { event.preventDefault(); if (over !== '~dock-won') setOver('~dock-won') } },
+        onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
+        onDrop: dropDockWon
+      },
+        h('span', { className: 'stoa-dropicon', 'aria-hidden': true }, '✓'),
+        h('span', null, pb.won.label)),
+      h('div', { className: 'stoa-dropzone-wrap' },
+        lostPick ? h('div', { className: 'stoa-lostpop', role: 'dialog', 'aria-label': 'Close as ' + pb.lost.label },
+          h('div', { className: 'stoa-lostpop-head' }, 'Close as ' + pb.lost.label + ' — ' + lostPick.name),
+          h('div', { className: 'stoa-lostpop-list' },
+            lostReasons.map((reason, index) => h('button', {
+              key: index,
+              type: 'button',
+              className: 'stoa-lostpop-btn',
+              onClick: () => submitLost(index)
+            }, reason))),
+          h('div', { className: 'stoa-lostpop-foot' },
+            h(Btn, { kind: 'quiet', onClick: () => setLostPick(null) }, 'Cancel'))) : null,
+        h('div', {
+          className: 'stoa-dropzone',
+          'data-kind': 'lost',
+          'data-over': over === '~dock-lost' || lostPick ? '1' : '0',
+          onDragOver: event => { if (dragging(event)) { event.preventDefault(); if (over !== '~dock-lost') setOver('~dock-lost') } },
+          onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver('') },
+          onDrop: dropDockLost
+        },
+          h('span', { className: 'stoa-dropicon', 'aria-hidden': true }, '×'),
+          h('span', null, pb.lost.label)))) : null,
     pickedDeals.length ? h(BoardBulkBar, { deals: pickedDeals, state, clear: () => $boardPicked.set([]) }) : null,
     peek ? h(CardPeek, { key: peek.id, deal: state.deals.find(item => item.id === peek.id), pb, at: peek }) : null)
 }
@@ -14271,9 +14443,9 @@ function Page() {
     $view.set('table')
     $tab.set('pipeline')
   }
-  const openCreateModal = kind => {
+  const openCreateModal = (kind, stage) => {
     if (kind === 'map') { setTab('market', 'maps'); return }
-    $createModal.set({ kind: kind || 'deal', at: Date.now() })
+    $createModal.set({ kind: kind || 'deal', stage: typeof stage === 'string' ? stage : '', at: Date.now() })
   }
   const toggleTriage = () => {
     if (tab === 'today' && todaySub === 'briefing' && !stack.length && $triage.get()) {
@@ -14793,12 +14965,12 @@ function Page() {
                 state.deals.length && view === 'board' ? h(PipelineRibbon, { state, openVelocity: () => setTab('pipeline', 'velocity') }) : null,
                 state.deals.length && view === 'velocity' ? h(Funnel, { state }) : null,
                 state.deals.length || groups.length ? h('div', { className: 'stoa-viewrow' },
-                  h('div', { className: 'stoa-grow', style: { maxWidth: 760 } }, h(Filters, { state }))) : null,
+                  h('div', { className: 'stoa-grow' }, h(Filters, { state }))) : null,
                 h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
                   view === 'groups' && (state.deals.length || groups.length) ? h(Groups, { state, current: '', openGroup: inspectGroup })
                     : !state.deals.length ? nothing : view === 'companies' ? h(Companies, { state, current: '', openCompany: inspectCompany })
                       : view === 'velocity' ? h(VelocityView, { state, openRecord })
-                        : h(Board, { state, openId: inspectId, setOpenId: openRecord }), side))
+                        : h(Board, { state, openId: inspectId, setOpenId: openRecord, onAddStage: stageId => openCreateModal('deal', stageId) }), side))
       ) : null,
       !paged && tab === 'cash' ? h('div', { className: 'stoa-split', ref: split, 'data-side': '0' },
         h(Cash, { state, openId: inspectId, setOpenId: openRecord, openClient: inspectClient })) : null,
@@ -15150,6 +15322,7 @@ export default {
     try { const savedPins = storage.get('pins', []); if (Array.isArray(savedPins)) $pins.set(savedPins) } catch {}
     try { const savedRecents = storage.get('recents', []); if (Array.isArray(savedRecents)) $recents.set(savedRecents) } catch {}
     try { const savedBoardViews = storage.get('savedViews', []); if (Array.isArray(savedBoardViews)) $savedViews.set(savedBoardViews) } catch {}
+    try { const savedSort = ctx.storage.get('boardSort', 'default'); $boardSort.set(BOARD_SORT_KEYS.has(savedSort) ? savedSort : 'default') } catch {}
     try { const view = storage.get('gtm.view', ''); if (['maps', 'motions', 'assets'].includes(view)) $gtmView.set(view) } catch { /* no storage: the GTM tab opens on Maps */ }
     for (const lane of Object.keys(LANES)) {
       const was = (ctx.storage.get(LANES[lane].key, {}) || {}).model
