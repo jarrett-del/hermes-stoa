@@ -225,6 +225,7 @@ function BoardBulkBar({ deals, state, clear }) {
             h('option', { value: '0' }, 'Wake up')),
           h(Btn, { key: 'ask', kind: 'go', disabled: busy, onClick: () => prefillBulkPrompt(pb.terms.deals, deals) }, '✦  Ask Stoa'),
           h('span', { key: 'gap', className: 'stoa-grow' }),
+          h(ImportCsvBtn, { key: 'import-csv', kind: 'quiet', title: 'Import records from a CSV or TSV file' }),
           h(Btn, { key: 'csv', kind: 'quiet', onClick: exportCsv }, 'Export CSV'),
           h(Btn, { key: 'clear', kind: 'quiet', onClick: clear }, 'Clear')
         ])
