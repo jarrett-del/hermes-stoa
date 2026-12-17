@@ -127,6 +127,92 @@ const plusDaysIso = days => {
 }
 const itemScope = state => (state && state.tour && state.tour.example ? 'tour:' + state.tour.example : 'own')
 const makeItemKey = (scope, pipe, kind, id) => [scope || 'own', pipe || 'main', kind, id].join(':')
+const NAV_TABS = ['today', 'pipeline', 'market', 'cash', 'reports', 'setup']
+const NAV_TODAY_SUBS = ['briefing', 'activity']
+const NAV_CASH_SUBS = ['overview', 'delivery', 'invoices']
+const NAV_VIEWS = ['board', 'velocity', 'table', 'clients', 'groups', 'companies']
+const NAV_GTM_VIEWS = ['maps', 'motions', 'assets']
+const NAV_STACK_KINDS = ['record', 'group', 'company', 'client']
+const NAV_INSPECT_KINDS = ['record', 'group', 'company', 'client', 'person']
+const makeNavScopeKey = (scope, pipe) => (scope || 'own') + ':' + (pipe || 'main')
+function sanitizeNavEntry(entry, allowPerson) {
+  if (!entry || typeof entry !== 'object') return null
+  const kinds = allowPerson ? NAV_INSPECT_KINDS : NAV_STACK_KINDS
+  const kind = typeof entry.kind === 'string' ? entry.kind : ''
+  const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+  if (!kinds.includes(kind) || !id) return null
+  return { kind, id }
+}
+function sanitizeNavStack(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  for (const raw of list) {
+    const item = sanitizeNavEntry(raw, false)
+    if (!item) continue
+    const prev = out[out.length - 1]
+    if (prev && prev.kind === item.kind && prev.id === item.id) continue
+    out.push(item)
+  }
+  return out.slice(-12)
+}
+function readNavStorage() {
+  const empty = { tab: '', todaySub: '', cashSub: '', view: '', gtmView: '', repList: null, viaDirectory: false, lastScope: '', scoped: {} }
+  if (!storage) return empty
+  let raw = null
+  try { raw = storage.get('nav', null) } catch { return empty }
+  if (!raw || typeof raw !== 'object') return empty
+  const scoped = {}
+  if (raw.scoped && typeof raw.scoped === 'object') {
+    for (const [k, v] of Object.entries(raw.scoped)) {
+      if (typeof k !== 'string' || !k || !v || typeof v !== 'object') continue
+      scoped[k] = {
+        marketId: typeof v.marketId === 'string' ? v.marketId : '',
+        stack: sanitizeNavStack(v.stack),
+        inspect: sanitizeNavEntry(v.inspect, true)
+      }
+    }
+  }
+  return {
+    tab: NAV_TABS.includes(raw.tab) ? raw.tab : '',
+    todaySub: NAV_TODAY_SUBS.includes(raw.todaySub) ? raw.todaySub : '',
+    cashSub: NAV_CASH_SUBS.includes(raw.cashSub) ? raw.cashSub : '',
+    view: NAV_VIEWS.includes(raw.view) ? raw.view : '',
+    gtmView: NAV_GTM_VIEWS.includes(raw.gtmView) ? raw.gtmView : '',
+    repList: typeof raw.repList === 'boolean' ? raw.repList : null,
+    viaDirectory: Boolean(raw.viaDirectory),
+    lastScope: typeof raw.lastScope === 'string' ? raw.lastScope : '',
+    scoped
+  }
+}
+function writeNavStorage(patch) {
+  if (!storage || !patch || typeof patch !== 'object') return
+  const prev = readNavStorage()
+  const next = {
+    tab: NAV_TABS.includes(patch.tab) ? patch.tab : prev.tab,
+    todaySub: NAV_TODAY_SUBS.includes(patch.todaySub) ? patch.todaySub : prev.todaySub,
+    cashSub: NAV_CASH_SUBS.includes(patch.cashSub) ? patch.cashSub : prev.cashSub,
+    view: NAV_VIEWS.includes(patch.view) ? patch.view : prev.view,
+    gtmView: NAV_GTM_VIEWS.includes(patch.gtmView) ? patch.gtmView : prev.gtmView,
+    repList: typeof patch.repList === 'boolean' ? patch.repList : prev.repList,
+    viaDirectory: typeof patch.viaDirectory === 'boolean' ? patch.viaDirectory : prev.viaDirectory,
+    lastScope: typeof patch.lastScope === 'string' ? patch.lastScope : prev.lastScope,
+    scoped: { ...prev.scoped }
+  }
+  if (patch.scopeKey && typeof patch.scopeKey === 'string' && patch.scopeData && typeof patch.scopeData === 'object') {
+    next.scoped[patch.scopeKey] = {
+      marketId: typeof patch.scopeData.marketId === 'string' ? patch.scopeData.marketId : '',
+      stack: sanitizeNavStack(patch.scopeData.stack),
+      inspect: sanitizeNavEntry(patch.scopeData.inspect, true)
+    }
+    const keys = Object.keys(next.scoped)
+    if (keys.length > 24) {
+      for (const drop of keys.slice(0, keys.length - 24)) {
+        if (drop !== patch.scopeKey) delete next.scoped[drop]
+      }
+    }
+  }
+  try { storage.set('nav', next) } catch { /* storage unavailable */ }
+}
 function togglePinItem(entry) {
   if (!entry || !entry.id) return
   const list = $pins.get()

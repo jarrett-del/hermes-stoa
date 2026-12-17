@@ -1110,10 +1110,25 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-tip b { font-weight: 600; color: var(--ui-text-primary); }
 /* Record, group, or company page */
 .stoa-rp { container-type: inline-size; padding-bottom: 8px; animation: stoa-lift .18s var(--stoa-ease) both; }
-.stoa-backrow { margin: -4px 0 12px; }
-.stoa-back { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--stoa-accent-text); font-family: var(--stoa-sans); font-size: 13px; font-weight: 500; cursor: pointer; }
+.stoa-backrow { display: flex; align-items: center; gap: 6px; margin: -4px 0 12px; min-width: 0; }
+.stoa-back { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: var(--stoa-r); background: transparent; color: var(--stoa-accent-text); font-family: var(--stoa-sans); font-size: 13px; font-weight: 500; cursor: pointer; }
 .stoa-back:hover { background: var(--stoa-accent-soft); }
 .stoa-back span { font-size: 16px; line-height: 1; }
+.stoa-back-step { width: 28px; padding: 0; justify-content: center; }
+.stoa-crumbs { flex: 1 1 auto; min-width: 0; }
+.stoa-crumb-list { display: flex; align-items: center; gap: 2px; list-style: none; margin: 0; padding: 0; min-width: 0; flex-wrap: nowrap; }
+.stoa-crumb-item { display: inline-flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; }
+.stoa-crumb-item[data-fixed="1"] { flex: none; }
+.stoa-crumb-sep { flex: none; padding: 0 3px; color: var(--ui-text-quaternary); font-size: 12px; user-select: none; }
+.stoa-crumb { display: inline-flex; align-items: center; height: 26px; max-width: 200px; padding: 0 7px; border: 0; border-radius: var(--stoa-r-sm); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 13px; font-weight: 500; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-crumb:hover { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-crumb-cur { display: inline-block; max-width: 260px; padding: 0 6px; color: var(--ui-text-primary); font-family: var(--stoa-sans); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stoa-crumb-more { position: relative; flex: none; display: inline-flex; align-items: center; }
+.stoa-crumb-ellipsis { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 24px; padding: 0 6px; border: 0; border-radius: var(--stoa-r-sm); background: transparent; color: var(--ui-text-secondary); font-family: var(--stoa-sans); font-size: 13px; font-weight: 600; letter-spacing: .04em; cursor: pointer; }
+.stoa-crumb-ellipsis:hover, .stoa-crumb-ellipsis[aria-expanded="true"] { background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
+.stoa-crumb-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: var(--stoa-z-popover); min-width: 180px; max-width: 280px; padding: 4px; border: 1px solid var(--sd-glass-border, var(--ui-stroke-primary)); border-radius: var(--stoa-r-md); background: var(--sd-glass-strong, var(--ui-bg-elevated, var(--stoa-page))); -webkit-backdrop-filter: saturate(190%) blur(24px); backdrop-filter: saturate(190%) blur(24px); box-shadow: var(--sd-shadow-sheet, 0 14px 36px rgba(0, 0, 0, .18)); }
+.stoa-crumb-opt { width: 100%; display: block; padding: 6px 9px; border: 0; border-radius: var(--stoa-r-sm); background: transparent; color: var(--ui-text-primary); font: 500 12.5px/1.25 var(--stoa-sans); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.stoa-crumb-opt:hover { background: var(--ui-row-hover-background); color: var(--stoa-accent-text); }
 .stoa-rphead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 32px; }
 .stoa-rptitle { margin: 3px 0 0; font-size: 26px; font-weight: 700; letter-spacing: -.022em; line-height: 1.15; overflow-wrap: anywhere; }
 .stoa-rpwhere { margin-top: 5px; font-size: 13px; color: var(--ui-text-secondary); }
