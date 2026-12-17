@@ -3051,6 +3051,105 @@ class DatabaseTests(unittest.TestCase):
         self.desk.store.meta_set("database_views", "not json")                                      # a damaged row is no views, not an error
         self.assertEqual(self.desk.database.views(), [])
 
+    def test_bulk_people_and_accounts_edits_and_batch_remove_restore(self):
+        # Set up deals, contacts, and a map-only company
+        d1 = self.desk.deal({"action": "add", "name": "Northstar Enterprise", "company": "Northstar", "value": 45000})["deal"]["id"]
+        d2 = self.desk.deal({"action": "add", "name": "Meridian Expansion", "company": "Meridian", "value": 30000})["deal"]["id"]
+        p1 = self.desk.contact({"action": "add", "deal": d1, "name": "Maya Lin", "email": "maya@northstar.io", "title": "Eng Mgr", "role": "Evaluator"})
+        p2 = self.desk.contact({"action": "add", "deal": d2, "name": "David Park", "email": "dpark@meridian.co", "title": "RevOps", "role": "Evaluator"})
+        self.assertTrue(p1["ok"] and p2["ok"])
+        rows = self.desk.database.rows()
+        maya = next(r for r in rows["people"] if r["name"] == "Maya Lin")
+        david = next(r for r in rows["people"] if r["name"] == "David Park")
+
+        # Bulk-edit People role and title, with one missing ID skipped
+        res = self.desk.database.change({
+            "object": "people",
+            "ids": [maya["key"], david["key"], "c:999999"],
+            "set": {"role": "Champion", "title": "VP Engineering"},
+        }, actor="tester")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["changed"], 2)
+        self.assertEqual(len(res["skipped"]), 1)
+        self.assertEqual(res["skipped"][0]["name"], "c:999999")
+        after_people = {r["name"]: r for r in self.desk.database.rows()["people"]}
+        self.assertEqual((after_people["Maya Lin"]["role"], after_people["Maya Lin"]["title"]), ("Champion", "VP Engineering"))
+        self.assertEqual((after_people["David Park"]["role"], after_people["David Park"]["title"]), ("Champion", "VP Engineering"))
+        # Per-record audit ledger preserves single-record history
+        self.assertTrue(any(e["entity"] in ("contact", "link") and e["op"] == "update" for e in self.desk.store.ledger(d1, limit=10)))
+
+        # Bulk-edit Accounts domain and note, skipping non-pipeline account
+        acc_res = self.desk.database.change({
+            "object": "accounts",
+            "ids": ["northstar", "ghost-corp"],
+            "set": {"domain": "northstar.io", "note": "Strategic enterprise logo"},
+        }, actor="tester")
+        self.assertTrue(acc_res["ok"])
+        self.assertEqual(acc_res["changed"], 1)
+        self.assertEqual(len(acc_res["skipped"]), 1)
+        northstar_acc = next(r for r in self.desk.database.rows()["accounts"] if r["name"] == "Northstar")
+        self.assertEqual((northstar_acc["domain"], northstar_acc["note"]), ("northstar.io", "Strategic enterprise logo"))
+
+        # Batch soft-delete People and batch restore
+        rem_people = self.desk.database.remove({"object": "people", "ids": [maya["key"], "c:999999"]}, actor="tester")
+        self.assertTrue(rem_people["ok"])
+        self.assertEqual(rem_people["changed"], 1)
+        self.assertEqual(rem_people["ids"], [maya["key"]])
+        self.assertEqual(len(rem_people["skipped"]), 1)
+        self.assertNotIn("Maya Lin", [r["name"] for r in self.desk.database.rows()["people"]])
+        rest_people = self.desk.database.restore({"object": "people", "ids": rem_people["ids"]}, actor="tester")
+        self.assertTrue(rest_people["ok"])
+        self.assertEqual(rest_people["changed"], 1)
+        self.assertIn("Maya Lin", [r["name"] for r in self.desk.database.rows()["people"]])
+
+        # Batch soft-delete Deals via Database.remove and via change(remove=True), then restore
+        rem_deals = self.desk.database.remove({"object": "deals", "ids": [d1, d2, "nonexistent-deal"]}, actor="tester")
+        self.assertTrue(rem_deals["ok"])
+        self.assertEqual(rem_deals["changed"], 2)
+        self.assertEqual(set(rem_deals["ids"]), {d1, d2})
+        self.assertEqual(len(rem_deals["skipped"]), 1)
+        self.assertEqual({r["id"] for r in self.desk.removed()} & {d1, d2}, {d1, d2})
+        rest_deals = self.desk.database.restore({"object": "deals", "ids": rem_deals["ids"]}, actor="tester")
+        self.assertTrue(rest_deals["ok"])
+        self.assertEqual(rest_deals["changed"], 2)
+        self.assertIsNotNone(self.desk.store.get(d1))
+        self.assertIsNotNone(self.desk.store.get(d2))
+
+        # Batch soft-delete Accounts archives their pipeline deals and returns deal IDs for Undo restore
+        rem_acc = self.desk.database.remove({"object": "accounts", "ids": ["northstar", "ghost-corp"]}, actor="tester")
+        self.assertTrue(rem_acc["ok"])
+        self.assertEqual(rem_acc["object"], "deals")
+        self.assertEqual(rem_acc["accounts"], 1)
+        self.assertIn(d1, rem_acc["ids"])
+        self.assertEqual(len(rem_acc["skipped"]), 1)
+        self.assertIsNone(self.desk.store.get(d1))
+        rest_acc = self.desk.database.restore({"object": rem_acc["object"], "ids": rem_acc["ids"]}, actor="tester")
+        self.assertTrue(rest_acc["ok"])
+        self.assertIsNotNone(self.desk.store.get(d1))
+
+        # HTTP routes /database/remove and /database/restore work end to end
+        try:
+            from fastapi.testclient import TestClient
+            from fastapi import FastAPI
+            from dashboard import plugin_api
+        except Exception:
+            return
+        app = FastAPI()
+        app.include_router(plugin_api.router, prefix="/api/plugins/stoa")
+        orig = plugin_api.desk
+        plugin_api.desk = lambda: self.desk
+        try:
+            client = TestClient(app)
+            r_rem = client.post("/api/plugins/stoa/database/remove", json={"object": "deals", "ids": [d1, "missing"]})
+            self.assertEqual(r_rem.status_code, 200)
+            body = r_rem.json()
+            self.assertEqual((body["ok"], body["changed"], body["ids"], len(body["skipped"])), (True, 1, [d1], 1))
+            r_res = client.post("/api/plugins/stoa/database/restore", json={"object": "deals", "ids": [d1]})
+            self.assertEqual(r_res.status_code, 200)
+            self.assertEqual((r_res.json()["ok"], r_res.json()["changed"]), (True, 1))
+        finally:
+            plugin_api.desk = orig
+
 
 class CashTests(unittest.TestCase):
     """Invoices on a record, where won work stands, and what the pipeline is likely to bring in."""

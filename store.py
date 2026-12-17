@@ -1620,6 +1620,46 @@ class Store:
                          (person["deal_id"], stamp, "person", actor, "Removed %s" % person["name"], batch))
         return True
 
+    def person_restore(self, person_id: Any, *, actor: str = "") -> Optional[dict]:
+        """Put back a person's archived links on active deals and groups."""
+        stamp, batch = now(), self._op()
+        with self._conn(write=True) as conn:
+            contact = conn.execute("SELECT id, name FROM contacts WHERE id = ? AND archived_at = ''", (person_id,)).fetchone()
+            if contact is None:
+                return None
+            restored = 0
+            deal_links = conn.execute(
+                "SELECT dc.id, dc.deal_id, dc.archived_at FROM deal_contacts dc "
+                "JOIN deals d ON d.id = dc.deal_id AND d.archived_at = '' "
+                "WHERE dc.contact_id = ? AND dc.archived_at != '' ORDER BY dc.archived_at DESC, dc.id DESC",
+                (contact["id"],),
+            ).fetchall()
+            for row in deal_links:
+                if conn.execute("SELECT 1 FROM deal_contacts WHERE deal_id = ? AND contact_id = ? AND archived_at = ''",
+                                (row["deal_id"], contact["id"])).fetchone():
+                    continue
+                conn.execute("UPDATE deal_contacts SET archived_at = '' WHERE id = ?", (row["id"],))
+                self._entry(conn, batch, "link", row["id"], row["deal_id"], "restore",
+                            {"archived_at": row["archived_at"]}, {"archived_at": ""}, actor,
+                            "Restored %s" % contact["name"], at=stamp)
+                conn.execute("INSERT INTO activities (deal_id, at, kind, actor, text, op) VALUES (?,?,?,?,?,?)",
+                             (row["deal_id"], stamp, "person", actor, "Restored %s" % contact["name"], batch))
+                restored += 1
+            grp_links = conn.execute(
+                "SELECT id, grp_key, archived_at FROM grp_contacts WHERE contact_id = ? AND archived_at != '' ORDER BY archived_at DESC, id DESC",
+                (contact["id"],),
+            ).fetchall()
+            for row in grp_links:
+                if conn.execute("SELECT 1 FROM grp_contacts WHERE grp_key = ? AND contact_id = ? AND archived_at = ''",
+                                (row["grp_key"], contact["id"])).fetchone():
+                    continue
+                conn.execute("UPDATE grp_contacts SET archived_at = '' WHERE id = ?", (row["id"],))
+                self._entry(conn, batch, "group_link", row["id"], "", "restore",
+                            {"archived_at": row["archived_at"]}, {"archived_at": ""}, actor,
+                            "Restored %s" % contact["name"], at=stamp)
+                restored += 1
+        return {"id": contact["id"], "name": contact["name"], "restored": restored} if restored else None
+
     # -- invoices: what has been billed on a record, and what has come in ----------------------------
     # Stoa does not send invoices or move money. It keeps the account of them, in whole cents, so the
     # desk can say what is owed, what is late, and what was won but never billed.

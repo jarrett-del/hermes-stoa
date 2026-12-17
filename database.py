@@ -203,18 +203,47 @@ class Database:
 
     # -- one thing done to several records ---------------------------------------------------------
     SETTABLE = ("owner", "source", "next_step", "next_due", "close_on")
+    PEOPLE_SETTABLE = ("role", "title")
+    ACCOUNT_SETTABLE = ("domain", "note")
+    MOST_AT_ONCE = 200
+
+    def _clean_ids(self, body: dict) -> list:
+        raw = body.get("ids") if isinstance(body.get("ids"), list) else []
+        seen, out = set(), []
+        for item in raw:
+            key = _text(item, 200)
+            if key and key not in seen:
+                seen.add(key)
+                out.append(key)
+            if len(out) >= self.MOST_AT_ONCE:
+                break
+        return out
 
     def change(self, body: dict, actor: str = "") -> dict:
-        """The same change to each of the records picked in the table: facts set (``set``: owner, source, next step
-        and its date, expected close), a move to a stage (``stage``), or closed as lost with a reason (``lost``).
+        """The same change to each of the records picked in the table or board:
+        - ``object``: ``deals`` (default), ``people``, or ``accounts``.
+        - ``remove``: True to batch soft-delete (archive) the picked items.
+        - For ``deals``: facts set (``set``: owner, source, next step and its date, expected close), a move to a
+          stage (``stage``), or closed as lost with a reason (``lost``).
+        - For ``people``: ``set`` with ``role`` and/or ``title``, routed through ``desk.contact`` or ``desk.deal``.
+        - For ``accounts``: ``set`` with ``domain`` and/or ``note``, routed through ``desk.company``.
         Each goes through the desk's own tool path, one record at a time, so each is logged on its record and can be
-        taken back there. A record the change does not fit (a next step on a closed one, a stage for one already
-        won) is left as it is and named in ``skipped``."""
+        taken back there. A record the change does not fit is left as it is and named in ``skipped``."""
         body = body if isinstance(body, dict) else {}
-        ids = [_text(item, 200) for item in (body.get("ids") if isinstance(body.get("ids"), list) else []) if _text(item, 200)][:200]
+        thing = _text(body.get("object"), 20) or "deals"
+        if thing not in OBJECTS:
+            return {"ok": False, "error": "Choose accounts, deals, or people."}
+        if body.get("remove") is True:
+            return self.remove(dict(body, object=thing), actor=actor)
+        ids = self._clean_ids(body)
         if not ids:
             return {"ok": False, "error": "No records were picked."}
-        playbook, actor = self.desk.playbook(), actor or self.desk.actor()
+        actor = actor or self.desk.actor()
+        if thing == "people":
+            return self._change_people(ids, body, actor)
+        if thing == "accounts":
+            return self._change_accounts(ids, body, actor)
+        playbook = self.desk.playbook()
         wanted = body.get("set") if isinstance(body.get("set"), dict) else {}
         values = {key: _text(wanted[key], 400) for key in self.SETTABLE if key in wanted and isinstance(wanted[key], (str, int, float))}
         stage, lost = _text(body.get("stage"), 60), body.get("lost")
@@ -255,6 +284,221 @@ class Database:
                 changed.append(deal_id)
         return {"ok": bool(changed), "changed": len(changed), "ids": changed, "skipped": skipped,
                 "error": "" if changed else "Nothing was changed: %s." % (skipped[0]["why"] if skipped else "no record fitted")}
+
+    def _change_people(self, ids: list, body: dict, actor: str) -> dict:
+        wanted = body.get("set") if isinstance(body.get("set"), dict) else {}
+        values = {key: _text(wanted[key], 300) for key in self.PEOPLE_SETTABLE if key in wanted and isinstance(wanted[key], (str, int, float))}
+        if not values:
+            return {"ok": False, "error": "Say what to change (role or title)."}
+        groups = {row["key"]: row.get("name") or "" for row in self.store.grps()}
+        deal_people: dict = {}
+        for person in self.store.people():
+            deal_people.setdefault(str(person["id"]), []).append(person)
+        grp_people: dict = {}
+        for person in self.store.grp_people():
+            grp_people.setdefault(str(person["id"]), []).append(person)
+        changed, skipped = [], []
+        for item in ids:
+            if item.startswith("r:"):
+                deal_id = item[2:]
+                deal = self.store.get(deal_id)
+                if deal is None:
+                    skipped.append({"name": item, "why": "no longer on the desk"})
+                    continue
+                res = self.desk.deal({"action": "update", "deal": deal_id, "fields": dict(values)}, actor=actor)
+                if not res.get("ok"):
+                    skipped.append({"name": deal["name"], "why": _text(res.get("error"), 160) or "could not be saved"})
+                else:
+                    changed.append(item)
+                continue
+            cid = item[2:] if item.startswith("c:") else item
+            on_deals = deal_people.get(cid, [])
+            on_groups = grp_people.get(cid, [])
+            if not on_deals and not on_groups:
+                skipped.append({"name": item, "why": "no longer on the desk"})
+                continue
+            who = (on_deals[0]["name"] if on_deals else on_groups[0]["name"]) or item
+            results = []
+            # Title lives on the contact row itself (shared across links); role is per deal/group link.
+            if on_deals:
+                for idx, link in enumerate(on_deals):
+                    patch = {}
+                    if "title" in values and idx == 0:
+                        patch["title"] = values["title"]
+                    if "role" in values:
+                        patch["role"] = values["role"]
+                    if patch:
+                        with self.store.operation():
+                            results.append(self.desk.contact(dict(patch, action="update", deal=link["deal_id"], person=cid), actor=actor))
+            if on_groups:
+                for idx, link in enumerate(on_groups):
+                    group_name = groups.get(link["grp_key"]) or ""
+                    if not group_name:
+                        continue
+                    patch = {}
+                    if "title" in values and not on_deals and idx == 0:
+                        patch["title"] = values["title"]
+                    if "role" in values:
+                        patch["role"] = values["role"]
+                    if patch:
+                        with self.store.operation():
+                            results.append(self.desk.contact(dict(patch, action="update", group=group_name, person=cid), actor=actor))
+            bad = next((result for result in results if not result.get("ok")), None)
+            if bad or not results:
+                skipped.append({"name": who, "why": _text(bad.get("error"), 160) if bad else "could not be saved"})
+            else:
+                changed.append(item)
+        return {"ok": bool(changed), "changed": len(changed), "ids": changed, "skipped": skipped,
+                "error": "" if changed else "Nothing was changed: %s." % (skipped[0]["why"] if skipped else "no person fitted")}
+
+    def _change_accounts(self, ids: list, body: dict, actor: str) -> dict:
+        wanted = body.get("set") if isinstance(body.get("set"), dict) else {}
+        values = {key: _text(wanted[key], 400) for key in self.ACCOUNT_SETTABLE if key in wanted and isinstance(wanted[key], (str, int, float))}
+        if not values:
+            return {"ok": False, "error": "Say what to change (domain or note)."}
+        deals = self.store.list(status="all")
+        by_key: dict = {}
+        for deal in deals:
+            key = st.org_key(deal["company"])
+            if key and key not in by_key:
+                by_key[key] = deal["company"]
+        changed, skipped = [], []
+        for item in ids:
+            key = st.org_key(item)
+            name = by_key.get(key)
+            if not name:
+                skipped.append({"name": item, "why": "not in the pipeline"})
+                continue
+            res = self.desk.company(name, note=values.get("note") if "note" in values else None,
+                                    domain=values.get("domain") if "domain" in values else None)
+            if not res.get("ok"):
+                skipped.append({"name": name, "why": _text(res.get("error"), 160) or "could not be saved"})
+            else:
+                changed.append(key)
+        return {"ok": bool(changed), "changed": len(changed), "ids": changed, "skipped": skipped,
+                "error": "" if changed else "Nothing was changed: %s." % (skipped[0]["why"] if skipped else "no account fitted")}
+
+    def remove(self, body: dict, actor: str = "") -> dict:
+        """Batch soft-delete (archive) up to 200 deals, people, or accounts. Each record is archived via
+        ``desk.remove`` or ``desk.contact(action='remove')`` so per-record audit logging and restore stay intact."""
+        body = body if isinstance(body, dict) else {}
+        thing = _text(body.get("object"), 20) or "deals"
+        if thing not in OBJECTS:
+            return {"ok": False, "error": "Choose accounts, deals, or people."}
+        ids = self._clean_ids(body)
+        if not ids:
+            return {"ok": False, "error": "No records were picked."}
+        actor = actor or self.desk.actor()
+        changed, skipped = [], []
+        if thing == "deals":
+            for deal_id in ids:
+                res = self.desk.remove(deal_id, actor=actor)
+                if res.get("ok"):
+                    changed.append(res["id"])
+                else:
+                    skipped.append({"name": deal_id, "why": _text(res.get("error"), 160) or "no longer on the desk"})
+            return {"ok": bool(changed), "object": "deals", "changed": len(changed), "ids": changed, "skipped": skipped,
+                    "error": "" if changed else "Nothing was archived: %s." % (skipped[0]["why"] if skipped else "no record found")}
+        if thing == "people":
+            groups = {row["key"]: row.get("name") or "" for row in self.store.grps()}
+            deal_people: dict = {}
+            for person in self.store.people():
+                deal_people.setdefault(str(person["id"]), []).append(person)
+            grp_people: dict = {}
+            for person in self.store.grp_people():
+                grp_people.setdefault(str(person["id"]), []).append(person)
+            for item in ids:
+                if item.startswith("r:"):
+                    deal_id = item[2:]
+                    res = self.desk.remove(deal_id, actor=actor)
+                    if res.get("ok"):
+                        changed.append("r:" + res["id"])
+                    else:
+                        skipped.append({"name": item, "why": _text(res.get("error"), 160) or "no longer on the desk"})
+                    continue
+                cid = item[2:] if item.startswith("c:") else item
+                on_deals = deal_people.get(cid, [])
+                on_groups = grp_people.get(cid, [])
+                if not on_deals and not on_groups:
+                    skipped.append({"name": item, "why": "no longer on the desk"})
+                    continue
+                who = (on_deals[0]["name"] if on_deals else on_groups[0]["name"]) or item
+                results = []
+                for link in on_deals:
+                    with self.store.operation():
+                        results.append(self.desk.contact({"action": "remove", "deal": link["deal_id"], "person": cid}, actor=actor))
+                for link in on_groups:
+                    group_name = groups.get(link["grp_key"]) or ""
+                    if group_name:
+                        with self.store.operation():
+                            results.append(self.desk.contact({"action": "remove", "group": group_name, "person": cid}, actor=actor))
+                bad = next((result for result in results if not result.get("ok")), None)
+                if bad or not results:
+                    skipped.append({"name": who, "why": _text(bad.get("error"), 160) if bad else "could not be archived"})
+                else:
+                    changed.append("c:" + cid)
+            return {"ok": bool(changed), "object": "people", "changed": len(changed), "ids": changed, "skipped": skipped,
+                    "error": "" if changed else "Nothing was archived: %s." % (skipped[0]["why"] if skipped else "no person found")}
+        # accounts: archive every active deal belonging to the picked companies
+        deals = self.store.list(status="all")
+        by_org: dict = {}
+        for deal in deals:
+            key = st.org_key(deal["company"])
+            if key:
+                by_org.setdefault(key, []).append(deal)
+        archived_deals = []
+        accounts_archived = 0
+        for item in ids:
+            key = st.org_key(item)
+            here = by_org.get(key) or []
+            if not here:
+                skipped.append({"name": item, "why": "not in the pipeline"})
+                continue
+            ok_any = False
+            for deal in here:
+                if len(archived_deals) >= self.MOST_AT_ONCE:
+                    skipped.append({"name": deal["name"], "why": "batch limit of %d records reached" % self.MOST_AT_ONCE})
+                    continue
+                res = self.desk.remove(deal["id"], actor=actor)
+                if res.get("ok"):
+                    archived_deals.append(res["id"])
+                    ok_any = True
+                else:
+                    skipped.append({"name": deal["name"], "why": _text(res.get("error"), 160) or "could not be archived"})
+            if ok_any:
+                accounts_archived += 1
+        return {"ok": bool(archived_deals), "object": "deals", "accounts": accounts_archived,
+                "changed": len(archived_deals), "ids": archived_deals, "skipped": skipped,
+                "error": "" if archived_deals else "Nothing was archived: %s." % (skipped[0]["why"] if skipped else "no account in the pipeline")}
+
+    def restore(self, body: dict, actor: str = "") -> dict:
+        """Batch restore up to 200 archived deals or people links."""
+        body = body if isinstance(body, dict) else {}
+        thing = _text(body.get("object"), 20) or "deals"
+        if thing not in OBJECTS:
+            return {"ok": False, "error": "Choose accounts, deals, or people."}
+        ids = self._clean_ids(body)
+        if not ids:
+            return {"ok": False, "error": "No records were picked."}
+        actor = actor or self.desk.actor()
+        restored, skipped = [], []
+        for item in ids:
+            if thing == "people" and not item.startswith("r:"):
+                cid = item[2:] if item.startswith("c:") else item
+                back = self.store.person_restore(cid, actor=actor)
+                if back is None:
+                    skipped.append({"name": item, "why": "nothing to restore"})
+                else:
+                    restored.append("c:" + str(back["id"]))
+                continue
+            deal_id = item[2:] if item.startswith("r:") else item
+            res = self.desk.restore(deal_id, actor=actor)
+            if res.get("ok"):
+                restored.append(("r:" if item.startswith("r:") else "") + res["deal"]["id"])
+            else:
+                skipped.append({"name": deal_id, "why": _text(res.get("error"), 160) or "nothing to restore"})
+        return {"ok": bool(restored), "object": thing, "changed": len(restored), "ids": restored, "skipped": skipped,
+                "error": "" if restored else "Nothing was restored: %s." % (skipped[0]["why"] if skipped else "no archived record found")}
 
     # -- the views a person keeps ------------------------------------------------------------------
     def views(self) -> list:

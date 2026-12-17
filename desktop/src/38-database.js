@@ -297,99 +297,21 @@ function DbCell({ row, col, thing, pb, currency, open, editor, editing, patched,
   return h('td', props, text)
 }
 
-/** What can be done to the rows that are ticked: the same change to each, said once. */
-function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exportRows, copyEmails, emails }) {
-  const [doing, setDoing] = useState(null)      // { kind, value, due } while a change is being filled in
-  const [busy, setBusy] = useState(false)
-  const n = picked.length
-  const targets = thing === 'accounts' ? picked.flatMap(row => row.targets || []) : []
-  const said = leftAsTheyWere
-  const apply = (body, done) => {
-    setBusy(true)
-    rest('/database/change', { method: 'POST', body: { ids: picked.map(row => row.id), ...body } }).then(result => {
-      setBusy(false)
-      if (!result.ok) { host.notify({ kind: 'info', message: result.error }); return }
-      refresh()
-      setDoing(null)
-      host.notify({ kind: 'success', message: done(result.changed) + said(result) + '  Each is logged on its record, where it can be taken back.' })
-      onDone()
-    }).catch(error => { setBusy(false); host.notifyError(error, 'Stoa could not make that change') })
-  }
-  const many = count => plural(count, noun[0], noun[1])
-  const go = () => {
-    const value = String(doing.value || '').trim()
-    if (doing.kind === 'owner') apply({ set: { owner: value } }, count => (value ? value + ' now owns ' + many(count) + '.' : 'Owner cleared on ' + many(count) + '.'))
-    else if (doing.kind === 'source') apply({ set: { source: value } }, count => 'Source set on ' + many(count) + '.')
-    else if (doing.kind === 'next') apply({ set: { next_step: value, next_due: doing.due || '' } }, count => 'Next step set on ' + many(count) + '.')
-    else if (doing.kind === 'close') apply({ set: { close_on: value } }, count => 'Expected close set on ' + many(count) + '.')
-    else if (doing.kind === 'stage') apply({ stage: value }, count => many(count) + ' moved to ' + ((pb.stages.find(stage => stage.id === value) || {}).label || value) + '.')
-    else if (doing.kind === 'lost') apply({ lost: value }, count => many(count) + ' closed as ' + pb.lost.label.toLowerCase() + '.')
-  }
-  const track = () => {
-    setBusy(true)
-    rest('/targets', { method: 'POST', body: { verb: 'track', ids: targets.slice(0, 50) } }).then(result => {
-      setBusy(false); refresh(); onDone()
-      const added = (result.added || []).length
-      host.notify({ kind: added ? 'success' : 'info', message: added ? plural(added, 'company is', 'companies are') + ' now in the pipeline, each with what the map knows.' : 'Nothing was added: ' + ((result.skipped || [])[0] || 'they are already in the pipeline.') })
-    }).catch(error => { setBusy(false); host.notifyError(error, 'Stoa could not add those') })
-  }
-  const ready = doing && (doing.kind === 'owner' || (doing.kind === 'next' ? Boolean(String(doing.value || '').trim() || doing.due) : Boolean(String(doing.value || '').trim())))
-  const set = patch => setDoing({ ...doing, ...patch })
-  const enter = event => { if (event.key === 'Enter' && ready && !busy) go(); if (event.key === 'Escape') setDoing(null) }
-  const form = !doing ? null
-    : doing.kind === 'stage' ? h('select', { className: 'stoa-select', autoFocus: true, value: doing.value, 'aria-label': 'Stage', onChange: event => set({ value: event.target.value }) },
-      [h('option', { key: '', value: '' }, 'Move to…')].concat(pb.stages.map(stage => h('option', { key: stage.id, value: stage.id }, stage.label))))
-      : doing.kind === 'lost' ? h('select', { className: 'stoa-select', autoFocus: true, value: doing.value, 'aria-label': 'Why', onChange: event => set({ value: event.target.value }) },
-        [h('option', { key: '', value: '' }, 'Why…')].concat((pb.lost.reasons || []).concat(['Other']).map(reason => h('option', { key: reason, value: reason }, reason))))
-        : doing.kind === 'close' ? h('input', { className: 'stoa-field', type: 'date', autoFocus: true, value: doing.value, 'aria-label': 'Expected close', onChange: event => set({ value: event.target.value }), onKeyDown: enter })
-          : [h('input', { key: 'v', className: 'stoa-field', autoFocus: true, value: doing.value, list: doing.kind === 'next' ? undefined : 'stoa-dbbulklist', onKeyDown: enter,
-            placeholder: doing.kind === 'owner' ? 'Who owns them (empty for nobody)' : doing.kind === 'source' ? 'Where they came from' : 'The next step', 'aria-label': 'Value', onChange: event => set({ value: event.target.value }) }),
-            doing.kind === 'next' ? h('input', { key: 'd', className: 'stoa-field', type: 'date', value: doing.due || '', min: today(), 'aria-label': 'Due', style: { width: 140 }, onChange: event => set({ due: event.target.value }), onKeyDown: enter }) : null,
-            doing.kind === 'next' ? null : h('datalist', { key: 'l', id: 'stoa-dbbulklist' }, (suggestions[doing.kind] || []).map(item => h('option', { key: item, value: item })))]
-  const start = (kind, label) => h(Btn, { key: kind, disabled: busy, onClick: () => setDoing({ kind, value: '', due: '' }) }, label)
-  const NAMES = { owner: 'Owner', source: 'Source', next: 'Next step', close: 'Expected close', stage: 'Stage', lost: pb.lost.label }
-  return h('div', { className: 'stoa-dbbulk stoa-bulkbar', role: 'region', 'aria-label': 'What to do with the rows ticked' },
-    h('span', { className: 'stoa-bulkcount' }, plural(n, noun[0], noun[1]) + ' selected'),
-    doing
-      ? [h('span', { key: 'what', className: 'stoa-eyebrow' }, NAMES[doing.kind]), h('span', { key: 'form', className: 'stoa-dbbulkform' }, form),
-        h(Btn, { key: 'go', kind: doing.kind === 'lost' ? 'danger' : 'primary', disabled: busy || !ready, onClick: go }, busy ? 'Saving…' : 'Apply to ' + n),
-        h(Btn, { key: 'no', kind: 'quiet', disabled: busy, onClick: () => setDoing(null) }, 'Cancel')]
-      : (thing === 'deals' ? [
-          start('owner', 'Set owner'),
-          start('stage', 'Move to stage'),
-          start('next', 'Set next step'),
-          h('select', {
-            key: 'snooze',
-            className: 'stoa-select',
-            value: '',
-            disabled: busy,
-            'aria-label': 'Snooze selected',
-            onChange: async e => {
-              const v = e.target.value
-              if (!v) return
-              setBusy(true)
-              await batchSnoozeDeals(picked.map(r => r.id), Number(v))
-              setBusy(false)
-              onDone()
-            }
-          },
-            h('option', { value: '' }, 'Snooze…'),
-            h('option', { value: '1' }, 'Tomorrow (1d)'),
-            h('option', { value: '3' }, 'In 3 days'),
-            h('option', { value: '7' }, 'Next week (7d)'),
-            h('option', { value: '0' }, 'Wake up')),
-          start('source', 'Set source'),
-          start('close', 'Set close'),
-          start('lost', 'Close ' + pb.lost.label.toLowerCase())
-        ] : [])
-        .concat(targets.length ? [h(Btn, { key: 'track', kind: 'go', disabled: busy, title: 'Open a ' + pb.terms.deal + ' for each company that is on a map and not yet in the pipeline', onClick: track }, busy ? 'Adding…' : 'Add ' + targets.length + ' to the pipeline')] : [])
-        .concat([
-          h(Btn, { key: 'ask', kind: 'go', disabled: busy, onClick: () => prefillBulkPrompt(noun[1], picked) }, '✦  Ask Stoa'),
-          h('span', { key: 'gap', className: 'stoa-grow' }),
-          emails.length ? h(Btn, { key: 'copy', kind: 'quiet', onClick: copyEmails }, 'Copy ' + plural(emails.length, 'email', 'emails')) : null,
-          h(Btn, { key: 'csv', kind: 'quiet', onClick: exportRows }, 'Export CSV'),
-          h(Btn, { key: 'clear', kind: 'quiet', onClick: clear }, 'Clear')
-        ]))
+/** What can be done to the rows that are ticked: delegates to the shared BulkActionBar. */
+function DbBulk({ thing, picked, pb, noun, suggestions, onDone, clear, exportRows, copyEmails, emails }) {
+  return h(BulkActionBar, {
+    thing,
+    picked,
+    pb,
+    noun,
+    suggestions,
+    emails,
+    onDone,
+    clear,
+    exportRows,
+    copyEmails,
+    className: 'stoa-dbbulk'
+  })
 }
 
 function Database({ state, openRecord, openGroup, openCompany, openPerson, openMap }) {
@@ -515,7 +437,12 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
     download('stoa-' + thing + '-' + today() + '.csv', [cols.map(col => cell(col.label)).join(',')].concat(scope.map(row => cols.map(col => cell(dbValue(row, col.key))).join(','))).join('\n'), 'text/csv')
   }
   const emails = [...new Set(scope.map(row => String(row.email || '').trim()).filter(Boolean))]
-  const suggestions = { owner: [...new Set((data.deals || []).map(row => row.owner).filter(Boolean))].sort(), source: [...new Set((data.deals || []).map(row => row.source).filter(Boolean))].sort(), role: ROLE_PRESETS }
+  const suggestions = {
+    owner: [...new Set((data.deals || []).map(row => row.owner).filter(Boolean))].sort(),
+    source: [...new Set((data.deals || []).map(row => row.source).filter(Boolean))].sort(),
+    role: ROLE_PRESETS,
+    title: [...new Set((data.people || []).map(row => row.title).filter(Boolean))].sort()
+  }
   const order = sections.flatMap(section => (shut[section.label || '—'] ? [] : section.rows))
   const tick = (row, event) => {
     const key = keyOf(row), next = new Set(picked), on = !picked.has(key)

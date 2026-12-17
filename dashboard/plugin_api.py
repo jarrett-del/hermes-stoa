@@ -747,10 +747,30 @@ def database() -> dict:
 
 @router.post("/database/change")
 def database_change(body: dict = Body(...)) -> dict:
-    """The same change to several records picked in the table (facts set, a move to a stage, closed as lost). Each
-    goes through the desk's own path, is logged on its record and can be taken back there."""
+    """The same change to several records picked in the table (facts set, a move to a stage, closed as lost, or
+    People/Accounts bulk updates). Each goes through the desk's own path, is logged on its record and can be taken back there."""
     d = desk()
     result = d.database.change(body, actor=_actor(d))
+    if result.get("changed"):
+        d.announce()
+    return result
+
+
+@router.post("/database/remove")
+def database_remove(body: dict = Body(...)) -> dict:
+    """Batch soft-delete (archive) up to 200 deals, people, or accounts. Returns changed and skipped counts plus archived IDs."""
+    d = desk()
+    result = d.database.remove(body, actor=_actor(d))
+    if result.get("changed"):
+        d.announce()
+    return result
+
+
+@router.post("/database/restore")
+def database_restore(body: dict = Body(...)) -> dict:
+    """Batch restore up to 200 archived deals or people links. Returns changed and skipped counts."""
+    d = desk()
+    result = d.database.restore(body, actor=_actor(d))
     if result.get("changed"):
         d.announce()
     return result
