@@ -800,6 +800,12 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-pipe:hover { border-color: var(--ui-stroke-primary); color: var(--ui-text-primary); }
 .stoa-pipe[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
 .stoa-pipe small { font-size: 11px; opacity: .75; font-variant-numeric: tabular-nums; }
+.stoa-pipes .stoa-menu > .stoa-btn { display: inline-flex; align-items: center; gap: 5px; height: 29px; padding: 0 13px; border-color: var(--stoa-accent); border-radius: var(--stoa-r-pill); background: var(--stoa-accent); color: var(--stoa-on-accent); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.stoa-pipes .stoa-menu > .stoa-btn .stoa-menucaret { color: inherit; opacity: .82; font-size: 11px; margin-left: 1px; }
+.stoa-pipe-pick { display: inline-flex; align-items: center; gap: 7px; }
+.stoa-pipe-pick small { font-size: 11px; opacity: .8; font-variant-numeric: tabular-nums; }
+.stoa-pipes-count { font-size: 12px; }
+.stoa-pipes .stoa-menulist { left: 0; min-width: 220px; }
 .stoa-piperow { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-sechead + .stoa-piperow { border-top: 0; padding-top: 0; }
 .stoa-newgroup > label { flex: 1 1 200px; }

@@ -2760,6 +2760,7 @@ function GtmTab({ state, openRecord, showPipe, children }) {
   }
   const pin = () => { setPinned(view); try { storage.set('gtm.view', view) } catch { /* no storage: it opens on Maps */ } }
   const pipes = state.pipelines || []
+  const activePipe = pipes.find(one => one.id === state.pipeline)
   const now = VIEWS.find(item => item[0] === view) || VIEWS[0]
   const shape = (state.playbook || {}).shape
   const tabName = marketTabLabel(shape)
@@ -2771,33 +2772,26 @@ function GtmTab({ state, openRecord, showPipe, children }) {
       h('svg', { width: 12, height: 12, viewBox: '0 0 14 14', 'aria-hidden': 'true' }, h('path', { d: 'M5 1.8h4l-.5 4 2 2.2v1H3.5V8l2-2.2zM7 9v3.6' })),
       pinned === view ? 'Opens here' : 'Pin as opening view')),
     view === 'maps' ? h('div', { className: 'sd-maps', role: 'tabpanel', 'aria-labelledby': 'sd-gtm-maps' },
-      // A market map is kept with the pipeline it was made in. With several pipelines, say which one's maps these are.
-      pipes.length > 1 && showPipe ? h('div', { className: 'sd-gtm-pipes' }, h('span', { className: 'stoa-sub' }, 'Maps are kept with a pipeline, and “Add to pipeline” adds to that one. Showing:'),
-        pipes.map(one => h('button', { type: 'button', key: one.id, className: 'stoa-btn', 'data-on': one.id === state.pipeline ? '1' : '0', 'aria-pressed': one.id === state.pipeline, onClick: () => showPipe(one.id) }, one.name))) : null,
+      // A market map is kept with the pipeline it was made in. With several pipelines, note which one is active.
+      pipes.length > 1 && activePipe ? h('p', { className: 'stoa-sub', style: { margin: '0 0 12px' } }, 'Showing maps for ', h('b', null, activePipe.name), '. “Add to pipeline” adds to this pipeline.') : null,
       children, h(ArchivedMaps))
       : view === 'assets' ? h('div', { role: 'tabpanel', 'aria-labelledby': 'sd-gtm-assets' }, h(AssetsView))
         : h('div', { role: 'tabpanel', 'aria-labelledby': 'sd-gtm-motions' }, h(Motions, { state, open, toMap })))
 }
 
-// The head of the Pipeline tab: which pipeline is showing, which of its searches, and its figures.
-//
-// Every pipeline on the desk is there by name with what it holds (leads, deals, candidates) and how many are open.
-// Up to four sit in a row, the one showing filled in; more than four fold into one button that opens the list, so
-// a desk with many pipelines keeps a head of one line.
+// The head of the Pipeline tab: which of its searches is showing, "+ New pipeline", billing, and its figures.
+// Pipeline switching itself lives in the global `.stoa-pipes` bar at the top of the page.
 //
 // A pipeline is a way of working: its own stages. What there are many of is inside it: on a recruiting pipeline the
 // searches, one for each client's role (the playbook's "group", so an account or a project on other playbooks).
-// Beside the pipelines is the picker for those: every one, under its client, with how many are open in it, a box to
-// find one by name once there are more than a few, and a place to open a new one. Choosing one narrows the board,
-// and the list to it: it sets the page's own filter, the one its small "All searches" menu sets. While one is
-// chosen the figures under the pickers are that search's, and the page's funnel, which is always the whole
-// pipeline's, is put away so that nothing on the tab counts something else.
-//
-// Under them are a line on what this kind of pipeline is for and the pipeline's figures. A lead pipeline also says
-// which deal pipeline it hands over to: a lead that reaches its last stage becomes a deal there by itself.
+// The group picker lists every one, under its client, with how many are open in it, a box to find one by name once
+// there are more than a few, and a place to open a new one. Choosing one narrows the board and the list to it: it sets
+// the page's own filter, the one its small "All searches" menu sets. While one is chosen the figures under the bar are
+// that search's, and the page's funnel, which is always the whole pipeline's, is put away so that nothing on the tab
+// counts something else.
 //
 // Drawn inside the Stoa page, above its own funnel and board, with the page's own classes. The page hands in
-// `showPipe`, its way of switching to another pipeline, and `filter`, its store of what the board is narrowed to.
+// `showPipe` so adding a new pipeline switches to it, and `filter`, its store of what the board is narrowed to.
 
 const PKEY = ['stoa', 'gtm', 'pipelines']
 const pipesAgain = () => queryClient.invalidateQueries({ queryKey: PKEY })
@@ -2808,8 +2802,6 @@ const FOR = {
   deals: 'What is real: one record for each piece of business, from the first conversation to closed.',
   roles: 'Recruiting: one record for each candidate, from the first approach to placed, kept in searches. One for each client’s role.'
 }
-
-const ROW_MOST = 4       // pipelines shown side by side; more than this and they fold into one button
 
 /** A button that opens a list under it. The list closes on a press anywhere else, or Escape. `children` is given the way to close it. */
 function Drop({ label, sub, title, on, name, children }) {
@@ -2840,23 +2832,6 @@ function Drop({ label, sub, title, on, name, children }) {
     h('button', { type: 'button', className: 'sd-pp-item sd-drop-btn', 'data-on': on ? '1' : '0', title, 'aria-haspopup': 'true', 'aria-expanded': open, onClick: () => setOpen(!open) },
       h('b', null, h('span', null, label), h('i', { 'aria-hidden': true }, '▾')), h('small', null, sub)),
     open ? h('div', { ref: list, className: 'sd-drop-list' }, children(() => setOpen(false))) : null)
-}
-
-const holds = card => cap(card.records) + ' · ' + card.open + ' open' + (card.due ? ' · ' + card.due + ' due' : '')
-
-/** The pipeline picker: every pipeline, by name, with what it holds and how many are open. A row of up to four; a list to open beyond that. */
-function Picker({ cards, showing, pick }) {
-  if (cards.length > ROW_MOST) {
-    const now = cards.find(card => card.id === showing) || cards[0]
-    return h(Drop, { name: 'pipelines', label: now.name, sub: holds(now), on: true, title: 'Your ' + cards.length + ' pipelines: show another' }, close =>
-      cards.map(card => h('button', { type: 'button', key: card.id, className: 'sd-drop-row', 'aria-current': card.id === showing ? 'true' : undefined, 'data-on': card.id === showing ? '1' : '0',
-        onClick: () => { close(); if (card.id !== showing) pick(card.id) } }, h('b', null, card.name), h('small', null, holds(card)))))
-  }
-  return h('div', { className: 'sd-pp', role: 'tablist', 'aria-label': 'Which pipeline is showing' }, cards.map(card =>
-    h('button', { type: 'button', key: card.id, role: 'tab', className: 'sd-pp-item', 'aria-selected': card.id === showing, 'data-on': card.id === showing ? '1' : '0',
-      title: card.id === showing ? card.name + ' is showing' : 'Show ' + card.name, onClick: () => { if (card.id !== showing) pick(card.id) } },
-    h('b', null, card.name),
-    h('small', null, holds(card)))))
 }
 
 const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()
@@ -3017,15 +2992,12 @@ function PipelinesHead({ state, showPipe, filter, openGroup, hideFigures }) {
   if (!card) return null
   const terms = (state.playbook || {}).terms || {}, one = terms.group || 'group', many = terms.groups || 'groups'
   const narrowed = f && f.group ? (state.groups || []).find(group => same(group.name, f.group)) : null
-  const multi = cards.length > 1
   const canAddPipe = !data.tour && !adding
-  const hasGroupPick = Boolean(filter && state.playbook)
-  const showBar = multi || hasGroupPick || canAddPipe
+  const hasGroupPick = Boolean(filter && state.playbook && ((state.groups || []).length || state.playbook.shape === 'roles'))
+  const showBar = hasGroupPick || canAddPipe
   const hidingFigures = Boolean(hideFigures && !narrowed && !(card.kind === 'lead' && !data.tour))
   return h('div', { className: 'sd-p', 'data-narrowed': narrowed ? '1' : '0', 'data-compact-head': hidingFigures ? '1' : '0' },
-    showBar ? h('div', { className: 'sd-pp-bar', 'data-compact': multi ? '0' : '1' },
-      multi ? h('span', { className: 'stoa-eyebrow sd-pp-label' }, 'Pipelines') : null,
-      multi ? h(Picker, { cards, showing: card.id, pick: showPipe }) : null,
+    showBar ? h('div', { className: 'sd-pp-bar', 'data-compact': '1' },
       hasGroupPick ? h(GroupPick, { state, filter, openGroup, won: card.won_label, billing: card.billing, currency: card.currency }) : null,
       canAddPipe ? h('button', { type: 'button', className: 'stoa-btn sd-p-add', onClick: () => setAdding(true) }, '+  New pipeline') : null) : null,
     narrowed ? h('p', { className: 'sd-gtm-what sd-p-one' },
@@ -3864,6 +3836,12 @@ select.stoa-field { -webkit-appearance: none; appearance: none; display: flex; a
 .stoa-pipe:hover { border-color: var(--ui-stroke-primary); color: var(--ui-text-primary); }
 .stoa-pipe[data-on="1"] { border-color: var(--stoa-accent-line); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); font-weight: 600; }
 .stoa-pipe small { font-size: 11px; opacity: .75; font-variant-numeric: tabular-nums; }
+.stoa-pipes .stoa-menu > .stoa-btn { display: inline-flex; align-items: center; gap: 5px; height: 29px; padding: 0 13px; border-color: var(--stoa-accent); border-radius: var(--stoa-r-pill); background: var(--stoa-accent); color: var(--stoa-on-accent); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.stoa-pipes .stoa-menu > .stoa-btn .stoa-menucaret { color: inherit; opacity: .82; font-size: 11px; margin-left: 1px; }
+.stoa-pipe-pick { display: inline-flex; align-items: center; gap: 7px; }
+.stoa-pipe-pick small { font-size: 11px; opacity: .8; font-variant-numeric: tabular-nums; }
+.stoa-pipes-count { font-size: 12px; }
+.stoa-pipes .stoa-menulist { left: 0; min-width: 220px; }
 .stoa-piperow { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--ui-stroke-secondary); }
 .stoa-sechead + .stoa-piperow { border-top: 0; padding-top: 0; }
 .stoa-newgroup > label { flex: 1 1 200px; }
@@ -5148,8 +5126,6 @@ button.sd-m-x:hover { color: var(--ui-red); background: color-mix(in srgb, var(-
 .sd-m-cos { display: flex; flex-wrap: wrap; gap: 5px 9px; }
 .sd-m-co { padding: 0; border: 0; background: none; cursor: pointer; }
 .sd-m-group { margin-top: 6px; }
-.sd-gtm-pipes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 14px; }
-.sd-gtm-pipes .stoa-btn[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent-soft); color: var(--stoa-accent-text); }
 
 /* -- GTM Sub-Views Bar --------------------------------------------------------------------------------------- */
 .sd-gtm-bar { display: flex; align-items: flex-end; gap: 16px; border-bottom: 1px solid var(--ui-stroke-secondary); }
@@ -5413,8 +5389,6 @@ button.sd-strat-row[aria-pressed="true"] { box-shadow: inset 2.5px 0 0 var(--sto
 .sd-pp-bar[data-compact="1"] .sd-drop-btn { flex-direction: row; align-items: center; gap: 8px; height: 28px; min-width: 0; padding: 0 10px; border-radius: var(--stoa-r-sm); box-shadow: none; }
 .sd-pp-bar[data-compact="1"] .sd-drop-btn b { gap: 6px; font-size: 12px; width: auto; }
 .sd-pp-bar[data-compact="1"] .sd-drop-btn small { font-size: 11px; }
-.sd-pp-label { flex: none; }
-.sd-pp { display: flex; flex-wrap: wrap; gap: 7px; flex: 1 1 auto; min-width: 0; }
 .sd-pp-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; max-width: 240px; padding: 6px 12px; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--stoa-r-sm); background: var(--ui-bg-elevated); color: var(--ui-text-primary); box-shadow: var(--stoa-card-shadow); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
 .sd-pp-item b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.2 var(--font-sans); letter-spacing: -.01em; }
 .sd-pp-item small { font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); white-space: nowrap; }
@@ -5488,7 +5462,6 @@ p.sd-p-note .stoa-btn { margin: 0 0 0 8px; }
 .stoa-page .stoa-pipes { align-items: center; }
 .stoa-page .stoa-pipes::before { content: "Pipeline"; margin-right: 4px; font: 600 11px var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .stoa-page .stoa-pipe[data-on="1"] { border-color: var(--stoa-accent); background: var(--stoa-accent); color: var(--stoa-on-accent); }
-.stoa-page:has(.sd-p) .stoa-pipes { display: none; }
 .sd-p .sd-gtm-what { margin-bottom: 16px; }
 .sd-p-tab { position: relative; }
 .sd-p-tab .sd-gtm-view small { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font: 500 13px/1 var(--font-sans); letter-spacing: 0; color: var(--ui-text-tertiary); vertical-align: 4px; }
@@ -5501,7 +5474,7 @@ p.sd-p-note .stoa-btn { margin: 0 0 0 8px; }
 .sd-p-item[data-on="1"] span::before { content: "✓  "; }
 .sd-p-item small { font: 500 11px var(--font-sans); color: var(--ui-text-tertiary); white-space: nowrap; }
 .sd-p-more { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--ui-stroke-secondary); border-radius: 0; color: var(--ui-text-secondary); font: 500 12px var(--font-sans); }
-.stoa-btn.sd-p-add { margin: 0 0 9px auto; }
+.stoa-btn.sd-p-add { margin: 0 0 0 auto; }
 .sd-mo-totals.sd-p-figs { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); margin-bottom: 0; }
 .sd-p-figs .sd-mo-cell b[data-tone="warn"] { color: var(--ui-orange-text, var(--ui-orange)); }
 .sd-p-hand { grid-column: span 2; }
@@ -14743,9 +14716,21 @@ function Page() {
         h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
           h(Btn, { kind: 'quiet', onClick: () => { setStack([]); tour('start', state.tour.example === 'recruiting' ? 'saas' : 'recruiting') } }, 'Switch tour'),
           h(Btn, { onClick: () => { setStack([]); tour('leave') } }, 'Leave Tour'))) : null,
-      pipes.length > 1 ? h('div', { className: 'stoa-pipes', role: 'tablist', 'aria-label': 'Pipelines' }, pipes.map(item =>
-        h('button', { type: 'button', key: item.id, role: 'tab', 'aria-selected': item.id === state.pipeline, className: 'stoa-pipe', 'data-on': item.id === state.pipeline ? '1' : '0',
-          title: item.title + ': its own ' + 'records and its own playbook', onClick: () => showPipe(item.id) }, item.name, h('small', null, String(item.open))))) : null,
+      pipes.length > 1 ? (() => {
+        const PIPE_ROW_MOST = 4
+        if (pipes.length > PIPE_ROW_MOST) {
+          const active = pipes.find(item => item.id === state.pipeline) || pipes[0]
+          return h('div', { className: 'stoa-pipes', role: 'navigation', 'aria-label': 'Pipelines' },
+            h(Menu, { label: h('span', { className: 'stoa-pipe-pick' }, active.name, h('small', null, String(active.open))),
+              title: 'Your ' + pipes.length + ' pipelines: show another' },
+              pipes.map(item => h(MenuItem, { key: item.id, title: item.name, sub: item.open + ' open', on: item.id === state.pipeline, onClick: () => showPipe(item.id) }))),
+            h('span', { className: 'stoa-sub stoa-pipes-count' }, pipes.length + ' pipelines'))
+        }
+        return h('div', { className: 'stoa-pipes', role: 'tablist', 'aria-label': 'Pipelines' },
+          pipes.map(item =>
+            h('button', { type: 'button', key: item.id, role: 'tab', 'aria-selected': item.id === state.pipeline, className: 'stoa-pipe', 'data-on': item.id === state.pipeline ? '1' : '0',
+              title: item.title + ': its own records and its own playbook', onClick: () => showPipe(item.id) }, item.name, h('small', null, String(item.open)))))
+      })() : null,
       !paged && !(welcome && (tab === 'today' || tab === 'pipeline') && !waiting) ? h('header', { className: 'stoa-vhead' },
         h('div', { className: 'stoa-vhead-left' },
           !HOST_NAV ? h('button', { type: 'button', className: 'stoa-vhead-railbtn', title: railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-label': railOpen ? 'Hide sidebar' : 'Show sidebar', 'aria-pressed': railOpen, onClick: toggleRail }, h(RailGlyph, { name: 'sidebar', size: 15 })) : null,
