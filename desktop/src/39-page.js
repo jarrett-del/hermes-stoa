@@ -410,9 +410,9 @@ function Page() {
     $view.set('table')
     $tab.set('pipeline')
   }
-  const openCreateModal = kind => {
+  const openCreateModal = (kind, stage) => {
     if (kind === 'map') { setTab('market', 'maps'); return }
-    $createModal.set({ kind: kind || 'deal', at: Date.now() })
+    $createModal.set({ kind: kind || 'deal', stage: typeof stage === 'string' ? stage : '', at: Date.now() })
   }
   const toggleTriage = () => {
     if (tab === 'today' && todaySub === 'briefing' && !stack.length && $triage.get()) {
@@ -932,12 +932,12 @@ function Page() {
                 state.deals.length && view === 'board' ? h(PipelineRibbon, { state, openVelocity: () => setTab('pipeline', 'velocity') }) : null,
                 state.deals.length && view === 'velocity' ? h(Funnel, { state }) : null,
                 state.deals.length || groups.length ? h('div', { className: 'stoa-viewrow' },
-                  h('div', { className: 'stoa-grow', style: { maxWidth: 760 } }, h(Filters, { state }))) : null,
+                  h('div', { className: 'stoa-grow' }, h(Filters, { state }))) : null,
                 h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
                   view === 'groups' && (state.deals.length || groups.length) ? h(Groups, { state, current: '', openGroup: inspectGroup })
                     : !state.deals.length ? nothing : view === 'companies' ? h(Companies, { state, current: '', openCompany: inspectCompany })
                       : view === 'velocity' ? h(VelocityView, { state, openRecord })
-                        : h(Board, { state, openId: inspectId, setOpenId: openRecord }), side))
+                        : h(Board, { state, openId: inspectId, setOpenId: openRecord, onAddStage: stageId => openCreateModal('deal', stageId) }), side))
       ) : null,
       !paged && tab === 'cash' ? h('div', { className: 'stoa-split', ref: split, 'data-side': '0' },
         h(Cash, { state, openId: inspectId, setOpenId: openRecord, openClient: inspectClient })) : null,

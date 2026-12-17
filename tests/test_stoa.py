@@ -7562,6 +7562,139 @@ class PageSourceTests(unittest.TestCase):
                 self.build.bundle()
 
 
+class BoardEnhancementTests(unittest.TestCase):
+    """Board quick-add stage presets, persistent sorting, Won/Lost drop dock, and bulk Close lost."""
+
+    def setUp(self):
+        self.plugin = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")
+
+    def test_create_modal_stage_prefill_and_column_quick_add(self):
+        # openCreateModal accepts optional stage preset and stores it in $createModal
+        self.assertIn("const openCreateModal = (kind, stage) => {", self.plugin)
+        self.assertIn("$createModal.set({ kind: kind || 'deal', stage: typeof stage === 'string' ? stage : '', at: Date.now() })", self.plugin)
+        # CreateModal initializes dv.stage from modal.stage when valid, falling back to pb.stages[0]
+        self.assertIn(
+            "const presetStage = modal.stage && pb.stages.some(s => s.id === modal.stage) ? modal.stage : (pb.stages[0] ? pb.stages[0].id : '')",
+            self.plugin,
+        )
+        # Board column header renders quick-add '+' button for open stages
+        self.assertIn("className: 'stoa-coladd'", self.plugin)
+        self.assertIn("onAddStage: stageId => openCreateModal('deal', stageId)", self.plugin)
+
+    def test_board_sort_persistence_and_comparator_tie_breaking(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        # Hydration in register(ctx) and sort select in Filters
+        self.assertIn("ctx.storage.get('boardSort', 'default')", self.plugin)
+        self.assertIn("curView === 'board' ? h('select', {", self.plugin)
+        self.assertIn("className: 'stoa-select stoa-boardsort'", self.plugin)
+        # Won column keeps stage_at descending sort, while open columns use sortBoardDeals
+        self.assertIn(".sort((a, b) => (a.stage_at < b.stage_at ? 1 : -1))", self.plugin)
+        self.assertIn("sortBoardDeals(open.filter(deal => deal.stage === stage.id), boardSort)", self.plugin)
+
+        start = self.plugin.index("const BOARD_SORTS = [")
+        end = self.plugin.index("const $triage = atom(false)", start)
+        snippet = self.plugin[start:end]
+        script = """
+let stored = {}
+let storage = { set: (k, v) => { stored[k] = v }, get: (k, d) => (k in stored ? stored[k] : d) }
+const atom = init => { let v = init; return { get: () => v, set: x => { v = x } } }
+""" + snippet + """
+setBoardSort('value_desc')
+const persistedValid = [$boardSort.get(), stored.boardSort]
+setBoardSort('not_a_real_sort')
+const persistedFallback = [$boardSort.get(), stored.boardSort]
+
+const deals = [
+  { id: 'd3', value: 0, close_on: '', next_due: '', last_touch: '' },
+  { id: 'd2', value: 50000, close_on: '2026-11-10', next_due: '2026-10-20', last_touch: '2026-10-01T10:00:00Z' },
+  { id: 'd1', value: 50000, close_on: '2026-11-10', next_due: '2026-10-20', last_touch: '2026-10-01T10:00:00Z' },
+  { id: 'd4', value: null, close_on: '2026-10-01', next_due: '2026-10-05', last_touch: '2026-10-15T12:00:00Z' },
+  { id: 'd5', value: 90000, close_on: null, next_due: null, last_touch: null },
+]
+const ids = key => sortBoardDeals(deals, key).map(d => d.id)
+console.log(JSON.stringify({
+  persistedValid,
+  persistedFallback,
+  defaultOrder: ids('default'),
+  valueDesc: ids('value_desc'),
+  closeAsc: ids('close_asc'),
+  dueAsc: ids('due_asc'),
+  touchDesc: ids('touch_desc'),
+}))
+"""
+        done = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[:600])
+        res = json.loads(done.stdout)
+        self.assertEqual(res["persistedValid"], ["value_desc", "value_desc"])
+        self.assertEqual(res["persistedFallback"], ["default", "default"])
+        self.assertEqual(res["defaultOrder"], ["d3", "d2", "d1", "d4", "d5"])
+        # Populated values descending, tie broken by deal.id, missing/0 values last broken by deal.id
+        self.assertEqual(res["valueDesc"], ["d5", "d1", "d2", "d3", "d4"])
+        # Soonest close_on first, ties by deal.id, missing last by deal.id
+        self.assertEqual(res["closeAsc"], ["d4", "d1", "d2", "d3", "d5"])
+        # Soonest next_due first, ties by deal.id, missing last by deal.id
+        self.assertEqual(res["dueAsc"], ["d4", "d1", "d2", "d3", "d5"])
+        # Most recent last_touch first, ties by deal.id, missing last by deal.id
+        self.assertEqual(res["touchDesc"], ["d4", "d1", "d2", "d3", "d5"])
+
+    def test_lost_drop_zone_popover_and_reason_submission(self):
+        # Floating drop dock, Won/Lost zones, lost-reason popover, empty reasons fallback, Escape/Cancel dismissal
+        for piece in (
+            "className: 'stoa-dropdock'",
+            "'data-kind': 'won'",
+            "'data-kind': 'lost'",
+            "act(id, { verb: 'move', stage: pb.won.id })",
+            "act(id, { verb: 'lost', extra: String(index) })",
+            "className: 'stoa-lostpop'",
+            "const lostReasons = (pb.lost && Array.isArray(pb.lost.reasons) && pb.lost.reasons.length) ? pb.lost.reasons : ['Other']",
+            "if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setLostPick(null) }",
+        ):
+            self.assertIn(piece, self.plugin)
+
+        # End-to-end backend check: verb='lost' with reason index and with empty reasons list
+        with tempfile.TemporaryDirectory() as tmp:
+            desk = make_desk(tmp)
+            made = desk.deal({"action": "add", "name": "Northwind Renewal", "company": "Northwind", "value": 64000})
+            deal_id = made["deal"]["id"]
+            res = desk.click("lost", deal_id, "0", actor="page")
+            self.assertEqual(res["deal"]["status"], "lost")
+            self.assertEqual(res["deal"]["lost_reason"], desk.playbook().lost["reasons"][0])
+
+            # Empty pb.lost.reasons fallback ('Other' at index 0) still closes cleanly
+            made2 = desk.deal({"action": "add", "name": "Fallback Deal", "company": "Beta"})
+            deal2_id = made2["deal"]["id"]
+            pb = desk.playbook()
+            orig_reasons = pb.lost["reasons"]
+            pb.lost["reasons"] = []
+            try:
+                res2 = desk.click("lost", deal2_id, "0", actor="page")
+                self.assertEqual(res2["deal"]["status"], "lost")
+            finally:
+                pb.lost["reasons"] = orig_reasons
+
+    def test_board_bulk_bar_close_lost(self):
+        self.assertIn("doing.kind === 'lost' && val", self.plugin)
+        self.assertIn("apply({ lost: val }, c => plural(c, pb.terms.deal, pb.terms.deals) + ' closed as ' + pb.lost.label.toLowerCase() + '.')", self.plugin)
+        self.assertIn("h(Btn, { key: 'm-lost', disabled: busy, onClick: () => setDoing({ kind: 'lost', value: '' }) }, 'Close ' + pb.lost.label.toLowerCase())", self.plugin)
+
+        # End-to-end backend check: /database/change with { ids, lost } closes selected deals
+        with tempfile.TemporaryDirectory() as tmp:
+            desk = make_desk(tmp)
+            d1 = desk.deal({"action": "add", "name": "Bulk One", "company": "OneCo"})["deal"]["id"]
+            d2 = desk.deal({"action": "add", "name": "Bulk Two", "company": "TwoCo"})["deal"]["id"]
+            out = desk.database.change({"ids": [d1, d2], "lost": "Price"}, actor="page")
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["changed"], 2)
+            self.assertEqual(desk.store.get(d1)["status"], "lost")
+            self.assertEqual(desk.store.get(d1)["lost_reason"], "Price")
+            self.assertEqual(desk.store.get(d2)["status"], "lost")
+            self.assertEqual(desk.store.get(d2)["lost_reason"], "Price")
+
+
 class HandedFilesTests(unittest.TestCase):
     """Hermes keeps a copy of a file dropped in the talk box. Stoa lists the copies it caused and removes them:
     after the days set, or on a press. Nothing else in Hermes's folders is ever touched."""

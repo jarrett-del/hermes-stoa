@@ -77,7 +77,61 @@ const $cashSub = atom('overview') // Cash sub-view: overview | delivery | invoic
 const $activeDeal = atom(null) // deal currently inspected in drawer or open full-page: { id, name, company, stage_label }
 const $pins = atom([]) // pinned records/accounts/companies/clients across sessions
 const $recents = atom([]) // recently viewed records/accounts/companies/clients
-const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log' }
+const $createModal = atom(null) // universal quick-create modal: null | { kind: 'deal' | 'account' | 'person' | 'log', stage?: string }
+const BOARD_SORTS = [
+  ['default', 'Default'],
+  ['value_desc', 'Value (High to Low)'],
+  ['close_asc', 'Close date (Soonest)'],
+  ['due_asc', 'Next due (Soonest)'],
+  ['touch_desc', 'Last touched (Recent)']
+]
+const BOARD_SORT_KEYS = new Set(BOARD_SORTS.map(item => item[0]))
+const $boardSort = atom('default')
+function setBoardSort(key) {
+  const next = BOARD_SORT_KEYS.has(key) ? key : 'default'
+  $boardSort.set(next)
+  if (storage) storage.set('boardSort', next)
+}
+function sortBoardDeals(list, sortKey) {
+  if (!Array.isArray(list) || list.length < 2 || !sortKey || sortKey === 'default') return list
+  const cmpId = (a, b) => {
+    const ai = String((a && a.id) || ''), bi = String((b && b.id) || '')
+    return ai < bi ? -1 : ai > bi ? 1 : 0
+  }
+  const byValue = (a, b) => {
+    const av = a && a.value !== null && a.value !== undefined && a.value !== '' ? Number(a.value) : NaN
+    const bv = b && b.value !== null && b.value !== undefined && b.value !== '' ? Number(b.value) : NaN
+    const aHas = Number.isFinite(av) && av > 0
+    const bHas = Number.isFinite(bv) && bv > 0
+    if (aHas !== bHas) return aHas ? -1 : 1
+    if (aHas && bv !== av) return bv - av
+    return cmpId(a, b)
+  }
+  const byDateAsc = field => (a, b) => {
+    const av = String((a && a[field]) || '').trim()
+    const bv = String((b && b[field]) || '').trim()
+    if (Boolean(av) !== Boolean(bv)) return av ? -1 : 1
+    if (av !== bv) return av < bv ? -1 : 1
+    return cmpId(a, b)
+  }
+  const byTouchDesc = (a, b) => {
+    const av = String((a && a.last_touch) || '').trim()
+    const bv = String((b && b.last_touch) || '').trim()
+    if (Boolean(av) !== Boolean(bv)) return av ? -1 : 1
+    if (av && bv && av !== bv) {
+      const at = Date.parse(av), bt = Date.parse(bv)
+      if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return bt - at
+      return av > bv ? -1 : 1
+    }
+    return cmpId(a, b)
+  }
+  const cmp = sortKey === 'value_desc' ? byValue
+    : sortKey === 'close_asc' ? byDateAsc('close_on')
+      : sortKey === 'due_asc' ? byDateAsc('next_due')
+        : sortKey === 'touch_desc' ? byTouchDesc
+          : null
+  return cmp ? [...list].sort(cmp) : list
+}
 const $triage = atom(false) // distraction-free Morning Triage queue on Today (⌘E)
 const $callMode = atom('') // deal ID currently open in Live Call Mode (⇧⌘C)
 // A call that is still being written up, by record: the notes, the timer and the wrap-up choices. Kept as it is
