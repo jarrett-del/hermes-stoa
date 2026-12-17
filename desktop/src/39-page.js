@@ -186,6 +186,43 @@ function RailGlyph({ name, size = 15 }) {
     h('path', { d: RAIL_PATHS[name] || RAIL_PATHS.today }))
 }
 
+function isValidNavTarget(entry, state, dbData) {
+  if (!entry || !state) return false
+  if (entry.kind === 'record') return (state.deals || []).some(d => d.id === entry.id)
+  if (entry.kind === 'group') return (state.groups || []).some(g => sameName(g.name, entry.id)) || (state.deals || []).some(d => sameName(d.group, entry.id))
+  if (entry.kind === 'company') {
+    if ((state.companies || []).some(c => sameName(c.name, entry.id)) || (state.deals || []).some(d => sameName(d.company, entry.id)) || (state.groups || []).some(g => sameName(g.name, entry.id))) return true
+    if (!dbData) return true
+    return (dbData.accounts || []).some(a => sameName(a.name, entry.id))
+  }
+  if (entry.kind === 'client') return (state.clients || []).some(c => sameName(c.name, entry.id)) || (state.deals || []).some(d => sameName(d.client, entry.id)) || (state.groups || []).some(g => sameName(g.client, entry.id))
+  if (entry.kind === 'person') {
+    if (!dbData) return true
+    return (dbData.people || []).some(p => p.key === entry.id)
+  }
+  return false
+}
+
+function validateNavStack(list, state, dbData) {
+  if (!Array.isArray(list) || !list.length || !state) return []
+  const kept = []
+  for (const item of list) {
+    if (!isValidNavTarget(item, state, dbData)) continue
+    const prev = kept[kept.length - 1]
+    if (prev && prev.kind === item.kind && prev.id === item.id) continue
+    kept.push(item)
+  }
+  return kept
+}
+
+function sameNavStack(a, b) {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].kind !== b[i].kind || a[i].id !== b[i].id) return false
+  }
+  return true
+}
+
 function Page() {
   const query = useDesk()
   const rawTab = useValue($tab)
@@ -199,20 +236,26 @@ function Page() {
   const boardViewsAll = useValue($savedViews)
   const triageOn = useValue($triage)
   const callModeId = useValue($callMode)
+  const pipeWanted = useValue($pipe) || 'main'
   const tab = rawTab === 'activity' ? 'today' : rawTab === 'database' ? 'pipeline' : rawTab
+  const initNavRef = useRef(null)
+  if (!initNavRef.current) initNavRef.current = readNavStorage()
+  const initNav = initNavRef.current
+  const initScoped = initNav.lastScope && initNav.scoped[initNav.lastScope] ? initNav.scoped[initNav.lastScope] : null
   // What is open on a page of its own: a record, a group or a company, in the order they were opened, so Back
   // goes to the one before. Empty: the tab's own list is on screen.
-  const [stack, setStack] = useState([])
+  const [stack, setStack] = useState(() => (initScoped ? initScoped.stack : []))
   // The Directory (Accounts, Deals, People) and Pipeline > Table are the same table. Which of the two the person
   // came by is kept, so one place is lit in the panel on the left and not both.
-  const [viaDirectory, setViaDirectory] = useState(false)
-  const [inspect, setInspect] = useState(null) // { kind: 'record' | 'group' | 'company' | 'client' | 'person', id }
+  const [viaDirectory, setViaDirectory] = useState(() => Boolean(initNav.viaDirectory))
+  const [inspect, setInspect] = useState(() => (initScoped ? initScoped.inspect : null)) // { kind: 'record' | 'group' | 'company' | 'client' | 'person', id }
   const inspectId = inspect && inspect.kind === 'record' ? inspect.id : ''
   const setInspectId = id => setInspect(id ? { kind: 'record', id } : null)
   const closeInspect = () => { $callMode.set(''); setInspect(null) }
   const inspectSig = inspect ? inspect.kind + ':' + inspect.id : ''
   const [adding, setAdding] = useState(false)
-  const [marketId, setMarketId] = useState('')
+  const [marketId, setMarketId] = useState(() => (initScoped ? initScoped.marketId : ''))
+  const hydratedScopeRef = useRef('')
   const savedView = useValue($view)
   const filterNow = useValue($filter)
   const [dropping, setDropping] = useState(false)
@@ -351,7 +394,50 @@ function Page() {
   }, [adding, tab])
   // A desk whose records are never billed has no Cash pillar: if that was the last one shown, show Today.
   const cashShown = Boolean(query.data && query.data.playbook && (query.data.playbook.billing !== 'none' || hasClientMoney(query.data)))
-  useEffect(() => { if (tab === 'cash' && query.data && !cashShown) $tab.set('today') }, [tab, cashShown, Boolean(query.data)])
+  useEffect(() => {
+    if (tab === 'cash' && query.data && !cashShown) $tab.set('today')
+    if (tab === 'setup' && typeof window !== 'undefined' && window.__stoaOpenSetup) $tab.set('today')
+  }, [tab, cashShown, Boolean(query.data)])
+  // Persist top-level tab and sub-view navigation in ctx.storage whenever it changes.
+  useEffect(() => {
+    if (!NAV_TABS.includes(tab)) return
+    if (tab === 'setup' && typeof window !== 'undefined' && window.__stoaOpenSetup) return
+    writeNavStorage({ tab, todaySub, cashSub, view: savedView, gtmView, repList: Boolean(rep && rep.list), viaDirectory })
+  }, [tab, todaySub, cashSub, savedView, gtmView, Boolean(rep && rep.list), viaDirectory])
+  // Hydrate, validate, and persist workspace/pipeline-scoped stack, inspect, and marketId once Desk state matches the active pipeline.
+  const loadedPipe = (query.data && query.data.pipeline) || 'main'
+  const loadedScope = itemScope(query.data)
+  const loadedNavScope = query.data ? makeNavScopeKey(loadedScope, loadedPipe) : ''
+  const loadedPipes = (query.data && query.data.pipelines) || []
+  const stateMatchesPipe = Boolean(query.data) && (loadedPipe === pipeWanted || !loadedPipes.some(p => p.id === pipeWanted))
+  const stackSig = stack.map(item => item.kind + ':' + item.id).join('|')
+  useEffect(() => {
+    if (!query.data || !stateMatchesPipe || !loadedNavScope) return
+    const d = query.data
+    const markets = d.markets || []
+    let nextStack = stack
+    let nextInspect = inspect
+    let nextMarketId = marketId
+    if (!hydratedScopeRef.current) {
+      const saved = readNavStorage()
+      const scopedEntry = saved.scoped[loadedNavScope] || null
+      if (saved.lastScope !== loadedNavScope) {
+        nextStack = scopedEntry ? scopedEntry.stack : []
+        nextInspect = scopedEntry ? scopedEntry.inspect : null
+        nextMarketId = scopedEntry ? scopedEntry.marketId : ''
+      }
+      hydratedScopeRef.current = loadedNavScope
+    } else if (hydratedScopeRef.current !== loadedNavScope) {
+      hydratedScopeRef.current = loadedNavScope
+    }
+    const validStack = validateNavStack(nextStack, d, dbData)
+    const validInspect = nextInspect && isValidNavTarget(nextInspect, d, dbData) ? nextInspect : null
+    const validMarketId = nextMarketId && (wantMap.current === nextMarketId || markets.some(m => m.id === nextMarketId)) ? nextMarketId : ''
+    if (!sameNavStack(validStack, stack)) setStack(validStack)
+    if ((validInspect ? validInspect.kind + ':' + validInspect.id : '') !== inspectSig) setInspect(validInspect)
+    if (validMarketId !== marketId) setMarketId(validMarketId)
+    writeNavStorage({ lastScope: loadedNavScope, scopeKey: loadedNavScope, scopeData: { marketId: validMarketId, stack: validStack, inspect: validInspect } })
+  }, [Boolean(query.data), stateMatchesPipe, loadedNavScope, stackSig, inspectSig, marketId, Boolean(dbData), (query.data && query.data.deals ? query.data.deals.length : -1), (query.data && query.data.markets ? query.data.markets.length : -1)])
   // A map that was not there a moment ago (Hermes has just saved it) is the one to show.
   const mapIds = query.data ? query.data.markets.map(item => item.id).join('|') : null
   const knownMaps = useRef(null)
@@ -718,6 +804,7 @@ function Page() {
     else inspectCompany(name)
   }
   const back = () => setStack(now => now.slice(0, -1))
+  const jumpTo = index => setStack(now => (index <= 0 ? [] : now.slice(0, index)))
   const renamed = name => setStack(now => now.slice(0, -1).concat([{ kind: 'group', id: name }]))
   // Where an account or a client is the company, there is one place to look: the group's own page. No separate list of companies.
   const view = qView
@@ -771,19 +858,32 @@ function Page() {
   const welcome = qWelcome
   const skip = () => { setWelcomed(true); if (storage) storage.set('welcomed', true) }
   const side = adding ? h(NewRecord, { state, close: () => setAdding(false), opened: id => { setAdding(false); openRecord(id) } }) : null
+  const renderStack = stateMatchesPipe ? validateNavStack(stack, state, dbData) : stack
+  const renderTop = renderStack.length ? renderStack[renderStack.length - 1] : null
   const tabLabel = { today: todaySub === 'activity' ? 'Activity' : 'Today', pipeline: view === 'table' ? 'Table' : view === 'groups' ? cap(pb.terms.groups) : view === 'companies' ? 'Companies' : view === 'clients' ? 'Clients' : 'Pipeline', database: 'Table', cash: 'Cash', reports: 'Insights', activity: 'Activity', market: marketTabLabel(pb && pb.shape) }[tab] || 'Back'
-  const before = stack.length > 1 ? stack[stack.length - 2] : null
-  const backLabel = !before ? tabLabel : before.kind === 'record' ? ((state.deals.find(item => item.id === before.id) || {}).name || 'Back') : before.id
-  const sheet = !top ? null
-    : top.kind === 'record' ? h(RecordPage, { key: 'r:' + top.id, id: top.id, state, back, backLabel, openRecord, openGroup, openCompany, openClient,
+  const stackItemLabel = item => (!item ? '' : item.kind === 'record' ? ((state.deals.find(d => d.id === item.id) || {}).name || item.id) : item.id)
+  const before = renderStack.length > 1 ? renderStack[renderStack.length - 2] : null
+  const backLabel = !before ? tabLabel : (stackItemLabel(before) || 'Back')
+  const trail = renderStack.length
+    ? [{ key: 'root:' + tab, label: tabLabel, kind: 'root', index: 0 }].concat(renderStack.map((item, idx) => ({
+        key: item.kind + ':' + item.id + ':' + idx,
+        label: stackItemLabel(item),
+        kind: item.kind,
+        id: item.id,
+        index: idx + 1
+      })))
+    : []
+  const sheet = !renderTop ? null
+    : renderTop.kind === 'record' ? h(RecordPage, { key: 'r:' + renderTop.id, id: renderTop.id, state, back, backLabel, trail, onJump: jumpTo, openRecord, openGroup, openCompany, openClient,
         // taken off the desk from its own page: the panel beside the page may be showing the same record, and must let go of it too
-        gone: () => { if (inspectId === top.id) setInspectId(''); back() } })
-      : top.kind === 'group' ? h(GroupPage, { key: 'g:' + top.id, name: top.id, state, back, backLabel, openRecord, openClient, onRenamed: renamed })
-        : top.kind === 'client' ? h(ClientPage, { key: 'cl:' + top.id, name: top.id, state, back, backLabel, openRecord, openGroup })
-          : h(CompanyPage, { key: 'c:' + top.id, name: top.id, state, back, backLabel, openRecord, openGroup })
+        gone: () => { if (inspectId === renderTop.id) setInspectId(''); back() } })
+      : renderTop.kind === 'group' ? h(GroupPage, { key: 'g:' + renderTop.id, name: renderTop.id, state, back, backLabel, trail, onJump: jumpTo, openRecord, openClient, onRenamed: renamed })
+        : renderTop.kind === 'client' ? h(ClientPage, { key: 'cl:' + renderTop.id, name: renderTop.id, state, back, backLabel, trail, onJump: jumpTo, openRecord, openGroup })
+          : h(CompanyPage, { key: 'c:' + renderTop.id, name: renderTop.id, state, back, backLabel, trail, onJump: jumpTo, openRecord, openGroup })
   const paged = Boolean(sheet) && ['today', 'market', 'pipeline', 'database', 'cash', 'reports', 'activity'].includes(tab)      // a record opened from the map or a motion, too
   if (SDK.onLooking) SDK.onLooking({ said: onScreen })
-  const activeInspect = !paged ? inspect : null
+  const validInspect = !paged && inspect && (!stateMatchesPipe || isValidNavTarget(inspect, state, dbData)) ? inspect : null
+  const activeInspect = validInspect
   const inspectedDeal = activeInspect && activeInspect.kind === 'record' ? (state.deals.find(deal => deal.id === activeInspect.id) || null) : null
   const inspectedPerson = activeInspect && activeInspect.kind === 'person' ? (((dbData && dbData.people) || []).find(p => p.key === activeInspect.id) || null) : null
   seen = { tab, paged, open: top ? { kind: top.kind, id: top.id } : null, pipeline: state.pipeline, pipelines: state.pipelines,

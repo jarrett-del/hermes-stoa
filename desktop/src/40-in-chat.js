@@ -241,6 +241,16 @@ export default {
     try { const savedRecents = storage.get('recents', []); if (Array.isArray(savedRecents)) $recents.set(savedRecents) } catch {}
     try { const savedBoardViews = storage.get('savedViews', []); if (Array.isArray(savedBoardViews)) $savedViews.set(savedBoardViews) } catch {}
     try { const view = storage.get('gtm.view', ''); if (['maps', 'motions', 'assets'].includes(view)) $gtmView.set(view) } catch { /* no storage: the GTM tab opens on Maps */ }
+    try {
+      const savedNav = readNavStorage()
+      const skipSetup = typeof window !== 'undefined' && Boolean(window.__stoaOpenSetup)
+      if (savedNav.tab && !(savedNav.tab === 'setup' && skipSetup)) $tab.set(savedNav.tab)
+      if (savedNav.todaySub) $todaySub.set(savedNav.todaySub)
+      if (savedNav.cashSub) $cashSub.set(savedNav.cashSub)
+      if (savedNav.view) $view.set(savedNav.view)
+      if (savedNav.gtmView) $gtmView.set(savedNav.gtmView)
+      if (savedNav.repList !== null) $rep.set({ ...$rep.get(), list: savedNav.repList })
+    } catch { /* no saved nav: defaults stand */ }
     for (const lane of Object.keys(LANES)) {
       const was = (ctx.storage.get(LANES[lane].key, {}) || {}).model
       if (was && typeof was.model === 'string' && typeof was.provider === 'string') setModel({ [lane]: { model: was.model, provider: was.provider, ...(typeof was.effort === 'string' && was.effort ? { effort: was.effort } : {}) } })

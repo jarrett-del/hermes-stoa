@@ -127,7 +127,7 @@ function Clients({ state, openClient }) {
       h('span', { className: 'stoa-num', 'data-tone': row.overdue ? 'bad' : '' }, row.owed ? exact(row.owed, pb.currency) : '—')))))
 }
 
-function ClientPage({ name, state, back, backLabel, openRecord, openGroup, drawer }) {
+function ClientPage({ name, state, back, backLabel, trail, onJump, openRecord, openGroup, drawer }) {
   const query = useQuery({ queryKey: ['stoa', 'client', name], queryFn: () => rest('/client', { method: 'POST', body: { name } }), staleTime: 1500 })
   const [note, setNote] = useState(null)
   const [domain, setDomain] = useState(null)
@@ -135,8 +135,8 @@ function ClientPage({ name, state, back, backLabel, openRecord, openGroup, drawe
   const [opening, setOpening] = useState(false)
   const [newName, setNewName] = useState('')
   const data = query.data
-  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-box stoa-sub' }, 'No client by that name is on the desk any more.'))
-  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel }), h('div', { className: 'stoa-sub' }, 'Loading…'))
+  if (query.error) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, trail, onJump }), h('div', { className: 'stoa-box stoa-sub' }, 'No client by that name is on the desk any more.'))
+  if (!data) return h('div', null, drawer ? null : h(BackRow, { back, label: backLabel, trail, onJump }), h('div', { className: 'stoa-sub' }, 'Loading…'))
   const pb = state.playbook, client = data.client, term = pb.terms.group
   const changed = (note !== null && note !== client.note) || (domain !== null && domain.trim().toLowerCase() !== client.domain)
   const save = () => {
@@ -160,7 +160,7 @@ function ClientPage({ name, state, back, backLabel, openRecord, openGroup, drawe
     [cap(pb.terms.groups), String(data.searches.filter(row => row.status === 'open' || row.status === 'hold').length)],
     [pb.won.label, String(data.won)], ['Owed', billing.owed ? exact(billing.owed, pb.currency) : '—']]
   return h('div', { className: 'stoa-rp' },
-    drawer ? null : h(BackRow, { back, label: backLabel }),
+    drawer ? null : h(BackRow, { back, label: backLabel, trail, onJump }),
     h('div', { className: 'stoa-rphead' },
       h('div', { className: 'stoa-grow' },
         h('div', { className: 'stoa-eyebrow' }, 'Client'),
