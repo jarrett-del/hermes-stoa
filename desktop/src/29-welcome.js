@@ -89,8 +89,8 @@ function SetupFlow() {
         close()
       }
     }
-    document.addEventListener('keydown', key)
-    return () => document.removeEventListener('keydown', key)
+    document.addEventListener('keydown', key, true)
+    return () => document.removeEventListener('keydown', key, true)
   }, [flow, busy])
   useEffect(() => { if (panel.current) panel.current.scrollTop = 0 }, [step])
   if (!flow) return null

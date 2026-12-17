@@ -211,7 +211,7 @@ function Dock({ state }) {
     setText(draft)
     $draft.set('')
     const el = area.current
-    if (el) { late.focus(el, true); setTimeout(() => el.setSelectionRange(draft.length, draft.length), 0) }
+    if (el) { late.focus(el, true); setTimeout(() => { late.focus(el, true); el.setSelectionRange(draft.length, draft.length) }, 0) }
   }, [draft])
   useEffect(() => {
     const el = area.current

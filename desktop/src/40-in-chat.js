@@ -36,7 +36,12 @@ const CHAT_ROWS = 5
 // tab's own part there, by itself, and takes the tab off this page's bar. Under Hermes none of this is used.
 function SetupAlone({ go }) {
   const state = useDesk('').data
-  return h('div', { className: 'stoa stoa-alone' }, h(Style), h('div', { className: 'stoa-wrap' }, state ? h(Setup, { state, go: go || (() => {}) }) : h('p', { className: 'stoa-sub' }, 'Loading…')))
+  const handoff = (what, payload) => {
+    const handled = typeof go === 'function' ? go(what, payload) : false
+    if (what === 'add') $createModal.set({ kind: 'deal', at: Date.now() })
+    return handled
+  }
+  return h('div', { className: 'stoa stoa-alone' }, h(Style), h('div', { className: 'stoa-wrap' }, state ? h(Setup, { state, go: handoff }) : h('p', { className: 'stoa-sub' }, 'Loading…')))
 }
 function SetupElsewhere({ back }) {
   useEffect(() => { window.__stoaOpenSetup(); back() }, [])

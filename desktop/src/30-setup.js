@@ -49,7 +49,7 @@ function Lamp({ on }) {
 }
 
 /** The pipelines on this desk: each has its own records and its own playbook. Add one, rename one, remove an empty one. */
-function Pipelines({ state, setup }) {
+function Pipelines({ state, setup, go }) {
   const pipes = state.pipelines || []
   const [renaming, setRenaming] = useState('')
   const [title, setTitle] = useState('')
@@ -80,7 +80,7 @@ function Pipelines({ state, setup }) {
       !item.first && !item.open && renaming !== item.id ? h(Btn, { kind: 'quiet', disabled: busy, title: 'Only a pipeline with nothing in it can be removed',
         onClick: () => send({ verb: 'remove', id: item.id }, item.name + ' was removed.') }, 'Remove') : null)),
     h('p', { className: 'stoa-sub', style: { margin: '10px 0 0' } }, 'Each pipeline has its own records, its own playbook and its own autonomy setting: your own sales beside the work you do for clients, say. In a chat, name the pipeline; left out, Hermes means the first.'),
-    pipes.length < 6 ? h('div', { className: 'stoa-btns', style: { marginTop: 10 } }, h(Btn, { onClick: () => $setupFlow.set({ mode: 'add', step: 'shape' }) }, '+  Pipeline')) : null))
+    pipes.length < 6 ? h('div', { className: 'stoa-btns', style: { marginTop: 10 } }, h(Btn, { onClick: () => { const flow = { mode: 'add', step: 'shape' }; if (go) go('flow', flow); $setupFlow.set(flow) } }, '+  Pipeline')) : null))
 }
 
 /** The desk's own name: typed here, drawn at the head of the page as it is typed, and saved a moment after. */
@@ -382,7 +382,13 @@ function Setup({ state, go }) {
       h('div', { className: 'stoa-btns' }, h(Btn, { disabled: query.isFetching, onClick: () => query.refetch() }, query.isFetching ? 'Trying…' : 'Try again')))
   }
   const data = setup.data, sets = setup.playbook_sets
-  const wait = promise => { setBusy(true); return Promise.resolve(promise).then(() => setBusy(false)) }
+  const wait = promise => { setBusy(true); return Promise.resolve(promise).then(result => { setBusy(false); return result }) }
+  const openFlow = flow => { if (go) go('flow', flow); $setupFlow.set(flow) }
+  const draftPrompt = text => { if (go && go('draft', text) === true) return; $draft.set(text) }
+  const runTour = (action, example) => wait(tour(action, example)).then(result => {
+    if (result && (action === 'start' || action === 'leave') && go) go('tour', action)
+    return result
+  })
   const step = Object.fromEntries(setup.checklist.map(item => [item.id, item]))
   const rule = Object.fromEntries(setup.rules.map(item => [item.label, item.value]))
   const terms = state.playbook.terms
@@ -409,10 +415,10 @@ function Setup({ state, go }) {
         h('div', { className: 'stoa-chain' }, sets.stages.join('  →  ')),
         setup.tour ? h('p', { className: 'stoa-sub', style: { margin: '6px 0 0' } }, 'Sample data is on show. Leave the tour (under “Your data” below) to set up your own desk.')
           : h('div', { className: 'stoa-btns', style: { marginTop: 4 } },
-            step.playbook.done ? h(Btn, { kind: 'primary', onClick: () => $setupFlow.set({ mode: 'edit', step: 'stages' }) }, 'Edit stages')
-              : h(Btn, { kind: 'primary', onClick: () => $setupFlow.set({ mode: state.fresh ? 'first' : 'edit', step: 'shape' }) }, 'Set it up'),
-            step.playbook.done ? h(Btn, { onClick: () => $setupFlow.set({ mode: 'edit', step: 'shape' }) }, 'Change what it is for') : null,
-            h(Btn, { kind: 'quiet', onClick: () => $draft.set('Change my Stoa playbook: ') }, 'Ask Hermes for anything else (fields, drafts, timing)')),
+            step.playbook.done ? h(Btn, { kind: 'primary', onClick: () => openFlow({ mode: 'edit', step: 'stages' }) }, 'Edit stages')
+              : h(Btn, { kind: 'primary', onClick: () => openFlow({ mode: state.fresh ? 'first' : 'edit', step: 'shape' }) }, 'Set it up'),
+            step.playbook.done ? h(Btn, { onClick: () => openFlow({ mode: 'edit', step: 'shape' }) }, 'Change what it is for') : null,
+            h(Btn, { kind: 'quiet', onClick: () => draftPrompt('Change my Stoa playbook: ') }, 'Ask Hermes for anything else (fields, drafts, timing)')),
         h('div', { className: 'stoa-facts', style: { marginTop: 12 } },
           [['The words', sets.words], ['A nudge is due after', sets.quiet.map(item => item.stage + ' ' + item.days + 'd').join(' · ')], ['Reasons for a loss', sets.lost_reasons.join(' · ')],
             ['Extra facts on a record', sets.fields.join(' · ') || 'none'], ['Hermes drafts when a record enters', sets.drafts.join(' · ') || 'nothing'],
@@ -422,15 +428,15 @@ function Setup({ state, go }) {
         h('p', { className: 'stoa-sub', style: { margin: '0 0 8px' } }, 'Any of these works. Use whichever is closest to hand.'),
         h('div', { className: 'stoa-ways' },
           h('div', null, h('div', { className: 'stoa-name' }, 'Tell Hermes'), h('div', { className: 'stoa-sub' }, 'In the box at the foot of this page, in your own words.'),
-            h('button', { type: 'button', className: 'stoa-sayline', style: { marginTop: 4 }, onClick: () => $draft.set(SAY[0]) }, '“' + SAY[0] + '”')),
+            h('button', { type: 'button', className: 'stoa-sayline', style: { marginTop: 4 }, onClick: () => draftPrompt(SAY[0]) }, '“' + SAY[0] + '”')),
           h('div', null, h('div', { className: 'stoa-name' }, 'Bring a list'), h('div', { className: 'stoa-sub' }, 'A CSV from a spreadsheet or another CRM. Stoa shows what it would add, and nothing is written until you press Apply.'),
-            h('input', { ref: picker, type: 'file', hidden: true, accept: '.csv,.tsv,text/csv', onChange: event => { takeFile(event.target.files[0]); event.target.value = '' } }),
+            h('input', { ref: picker, type: 'file', hidden: true, accept: '.csv,.tsv,text/csv', onChange: event => { takeFile(event.target.files[0], () => go && go('file')); event.target.value = '' } }),
             h('div', { className: 'stoa-btns', style: { marginTop: 6 } }, h(Btn, { disabled: Boolean(setup.tour), onClick: () => picker.current && picker.current.click() }, 'Choose a file…'), h('span', { className: 'stoa-sub', style: { alignSelf: 'center' } }, 'or drop one anywhere on the page'))),
           h('div', null, h('div', { className: 'stoa-name' }, 'Add one by hand'), h('div', { className: 'stoa-sub' }, 'A short form: a name is enough to start.'),
             h('div', { className: 'stoa-btns', style: { marginTop: 6 } }, h(Btn, { disabled: Boolean(setup.tour), onClick: () => go('add') }, '+  New ' + terms.deal))),
           h('div', null, h('div', { className: 'stoa-name' }, 'Or look around first'), h('div', { className: 'stoa-sub' }, setup.tour ? cap(setup.tour.title) + ' is on show. Your own desk is untouched.' : 'A full pipeline of made-up people, in a file of its own. Your desk is untouched.'),
-            h('div', { className: 'stoa-btns', style: { marginTop: 6 } }, setup.tour ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => wait(tour('leave')) }, 'Leave the tour')
-              : setup.examples.map(example => h(Btn, { key: example.id, disabled: busy, onClick: () => wait(tour('start', example.id)) }, sampleName(example)))))))),
+            h('div', { className: 'stoa-btns', style: { marginTop: 6 } }, setup.tour ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => runTour('leave') }, 'Leave the tour')
+              : setup.examples.map(example => h(Btn, { key: example.id, disabled: busy, onClick: () => runTour('start', example.id) }, sampleName(example)))))))),
 
     h('div', { className: 'stoa-setgroup' }, 'Make it do more', h('span', null, 'each one is optional')),
     h('div', { className: 'stoa-steps' },
@@ -458,7 +464,7 @@ function Setup({ state, go }) {
     h('div', { className: 'stoa-steps' },
       h(Step, { id: 'name', plain: true, title: 'The name at the head of the page', status: state.sign && state.sign.text ? state.sign.text : 'The stoa, with no name on it' }, h(NameBox, { state })),
       setup.tour ? null : h(Step, { id: 'pipes', plain: true, title: 'Pipelines', status: (state.pipelines || []).length > 1 ? (state.pipelines || []).length + ' side by side' : 'One. Add another to keep, say, your own sales apart from client work.' },
-        h(Pipelines, { state, setup })),
+        h(Pipelines, { state, setup, go })),
       h(Step, { id: 'rules', plain: true, title: 'The rules the desk keeps', status: 'Where it answers, what it may read and write, paid lookups' },
         setup.rules.filter(item => !item.own).map(item => h('div', { key: item.label, className: 'stoa-setrow', style: { display: 'block' } },
           h('small', { className: 'stoa-eyebrow', style: { display: 'block' } }, item.label), h('span', { style: { overflowWrap: 'anywhere' } }, item.value))),
@@ -473,7 +479,7 @@ function Setup({ state, go }) {
           ? 'A copy is kept each day, the last fourteen: ' + plural(data.backups.count, 'copy', 'copies') + ' so far, the newest from ' + data.backups.newest + ', in ' + data.backups.folder + '.'
           : 'A copy of the file is kept each day once there is something on the desk, the last fourteen, in a backups folder beside it.'),
         h('div', { className: 'stoa-btns' }, h(Btn, { disabled: busy, onClick: exportAll }, setup.tour ? 'Export the sample data as CSV' : 'Export everything as CSV'),
-          setup.tour ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => wait(tour('leave')) }, 'Leave the tour') : null),
+          setup.tour ? h(Btn, { kind: 'primary', disabled: busy, onClick: () => runTour('leave') }, 'Leave the tour') : null),
         STANDALONE ? null : h(HandedFiles),
         STANDALONE ? null : h(TakenOff),
         data.samples && !setup.tour ? h('div', { style: { marginTop: 10 } },
@@ -482,7 +488,7 @@ function Setup({ state, go }) {
       h(Step, { id: 'howto', plain: true, title: 'How to work the desk', status: 'Things to say, press and type' },
         h('div', { className: 'stoa-cols', style: { gap: 22 } },
           h('div', null, h('div', { className: 'stoa-name' }, 'Say it'), h('div', { className: 'stoa-sub', style: { marginBottom: 6 } }, 'Press one to put it in the box below.'),
-            SAY.map(line => h('button', { type: 'button', key: line, className: 'stoa-sayline', onClick: () => $draft.set(line.replace(/ \(then.*\)$/, '')) }, '“' + line + '”'))),
+            SAY.map(line => h('button', { type: 'button', key: line, className: 'stoa-sayline', onClick: () => draftPrompt(line.replace(/ \(then.*\)$/, '')) }, '“' + line + '”'))),
           h('div', null, h('div', { className: 'stoa-name', style: { marginBottom: 6 } }, 'Or do it by hand'), BY_HAND.map(line => h('p', { key: line, className: 'stoa-tip' }, line))),
           h('div', null, h('div', { className: 'stoa-name' }, 'Or type it'), h('div', { className: 'stoa-sub', style: { marginBottom: 6 } }, STANDALONE ? 'Shortcuts in the chat box, or from anywhere on your Mac.' : 'In a chat. Typed in the box below, a command opens one.'),
             (STANDALONE ? TYPED_STANDALONE : TYPED).map(pair => h('p', { key: pair[0], className: 'stoa-tip' }, h('code', null, pair[0]), '  ' + pair[1]))))),

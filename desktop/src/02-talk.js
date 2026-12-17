@@ -347,7 +347,7 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i      // what Hermes takes as a pic
 const MAX_FILES = 6
 const MAX_FILE_BYTES = 25 * 1024 * 1024               // Hermes's own limit for a picture sent as bytes; kept for every file, so the box stays quick
 
-async function takeFile(file) {
+async function takeFile(file, onReveal) {
   if (!file) return
   try {
     if (LIST_FILE.test(file.name)) {
@@ -356,6 +356,7 @@ async function takeFile(file) {
       const result = await rest('/intake', { method: 'POST', body: { name: file.name, text } })
       refresh()
       if ((result.needs_mapping || result.unread) && typeof window.__stoaCsvMap === 'function') {
+        if (typeof onReveal === 'function') onReveal()
         return window.__stoaCsvMap({
           name: file.name,
           text,
@@ -371,13 +372,17 @@ async function takeFile(file) {
       }
       if (result.unread) { // the desk could not tell which column is the name: Hermes reads it, and asks if it cannot tell either
         if (text.length > 60000) return host.notify({ kind: 'info', message: 'Stoa could not tell which column of ' + file.name + ' holds the name. It is too long for the box here: press "Open the conversation" and drop it there.' })
+        if (typeof onReveal === 'function') onReveal()
         host.notify({ kind: 'info', message: result.headline })
         return say('Stoa could not tell which column of this list holds the name. Read it, work out which column is which, and put it on the desk as a list for my review. If you cannot tell, ask me.', { name: file.name, text })
       }
       host.notify({ kind: result.waiting ? 'success' : 'info', message: result.headline })
-      const page = document.querySelector('.stoa-page')
-      if (result.waiting) $tab.set('today') // where everything waiting for a yes or a no is
-      if (result.waiting && page) page.scrollTo({ top: 0, behavior: 'smooth' })
+      if (result.waiting) {
+        if (typeof onReveal === 'function') onReveal()
+        $tab.set('today') // where everything waiting for a yes or a no is
+        const page = document.querySelector('.stoa-page')
+        if (page) page.scrollTo({ top: 0, behavior: 'smooth' })
+      }
       return
     }
     const waiting = $attached.get()
