@@ -186,6 +186,58 @@ function RailGlyph({ name, size = 15 }) {
     h('path', { d: RAIL_PATHS[name] || RAIL_PATHS.today }))
 }
 
+/** Ordered targets visible in the current view so J/K and ↑/↓ step smoothly through Deals, Accounts, or People. */
+function pageStepTargets({ activeInspect, onTable, tableTargets, dbData, state, tab, todaySub, view, filterNow, cashSub, pb, day }) {
+  const kind = activeInspect ? activeInspect.kind : 'record'
+  if (kind === 'person') {
+    if (onTable && tableTargets && tableTargets.thing === 'people') return tableTargets.targets || []
+    return ((dbData && dbData.people) || []).map(p => ({ kind: 'person', id: p.key }))
+  }
+  if (kind === 'group') {
+    if (onTable && tableTargets && tableTargets.thing === 'accounts') return tableTargets.targets || []
+    const names = onTable && dbData && dbData.accounts
+      ? [...new Set(dbData.accounts.filter(a => a.in_pipeline && a.group).map(a => a.group))]
+      : (state.groups || []).map(g => g.name)
+    return names.map(name => ({ kind: 'group', id: name }))
+  }
+  if (kind === 'company') {
+    if (onTable && tableTargets && tableTargets.thing === 'accounts') return tableTargets.targets || []
+    const names = dbData && dbData.accounts ? dbData.accounts.filter(a => a.in_pipeline).map(a => a.name) : []
+    return names.map(name => ({ kind: 'company', id: name }))
+  }
+  if (kind === 'client') {
+    return (state.clients || []).map(c => ({ kind: 'client', id: c.name }))
+  }
+  const dealIdSet = new Set((state.deals || []).map(d => d.id))
+  const out = []
+  const seenIds = new Set()
+  const addId = id => { if (id && dealIdSet.has(id) && !seenIds.has(id)) { seenIds.add(id); out.push({ kind: 'record', id }) } }
+  if (onTable && tableTargets && tableTargets.thing === 'deals') {
+    for (const item of (tableTargets.targets || [])) if (item && item.kind === 'record') addId(item.id)
+    return out
+  }
+  if (tab === 'today') {
+    if (todaySub === 'activity') {
+      for (const entry of (state.activity || [])) addId(entry.deal)
+    } else {
+      for (const prop of (day.approvals || [])) addId(prop.deal)
+      for (const list of TODAY_LISTS) for (const row of (day[list.key] || [])) addId(row.id)
+      for (const row of (day.coming || [])) addId(row.id)
+    }
+  } else if (tab === 'pipeline' && (view === 'board' || view === 'velocity')) {
+    const openFiltered = (state.deals || []).filter(d => d.status === 'open' && matches(d, filterNow))
+    for (const stage of pb.stages) for (const d of openFiltered) if (d.stage === stage.id) addId(d.id)
+    for (const d of openFiltered) addId(d.id)
+    for (const d of (state.deals || []).filter(d => d.status === 'won' && matches(d, { ...filterNow, due: false, quiet: false }))) addId(d.id)
+  } else if (tab === 'cash' && state.cash) {
+    if (cashSub === 'delivery' && state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
+    for (const inv of (state.cash.invoices || [])) addId(inv.deal)
+    if (state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
+  }
+  if (!out.length) for (const d of (state.deals || [])) addId(d.id)
+  return out
+}
+
 function Page() {
   const query = useDesk()
   const rawTab = useValue($tab)
@@ -207,6 +259,8 @@ function Page() {
   // came by is kept, so one place is lit in the panel on the left and not both.
   const [viaDirectory, setViaDirectory] = useState(false)
   const [inspect, setInspect] = useState(null) // { kind: 'record' | 'group' | 'company' | 'client' | 'person', id }
+  const [tableTargets, setTableTargets] = useState(null)
+  const publishTableTargets = next => setTableTargets(prev => (dbTargetsSig(prev) === dbTargetsSig(next) ? prev : next))
   const inspectId = inspect && inspect.kind === 'record' ? inspect.id : ''
   const setInspectId = id => setInspect(id ? { kind: 'record', id } : null)
   const closeInspect = () => { $callMode.set(''); setInspect(null) }
@@ -790,49 +844,7 @@ function Page() {
     market: market ? market.name : '', record: top && top.kind === 'record' ? ((state.deals.find(deal => deal.id === top.id) || {}).name || '') : '',
     inspected: activeInspect ? activeInspect.id : '', inspectedName: inspectedDeal ? inspectedDeal.name : (inspectedPerson ? inspectedPerson.name : (activeInspect ? activeInspect.id : '')) }
   // Ordered targets visible in the current view so J/K and ↑/↓ step smoothly through Deals, Accounts, or People.
-  const dealIdSet = new Set((state.deals || []).map(d => d.id))
-  const stepTargets = (() => {
-    const kind = activeInspect ? activeInspect.kind : 'record'
-    if (kind === 'person') {
-      return ((dbData && dbData.people) || []).map(p => ({ kind: 'person', id: p.key }))
-    }
-    if (kind === 'group') {
-      const names = onTable && dbData && dbData.accounts
-        ? [...new Set(dbData.accounts.filter(a => a.in_pipeline && a.group).map(a => a.group))]
-        : (state.groups || []).map(g => g.name)
-      return names.map(name => ({ kind: 'group', id: name }))
-    }
-    if (kind === 'company') {
-      const names = dbData && dbData.accounts ? dbData.accounts.filter(a => a.in_pipeline).map(a => a.name) : []
-      return names.map(name => ({ kind: 'company', id: name }))
-    }
-    if (kind === 'client') {
-      return (state.clients || []).map(c => ({ kind: 'client', id: c.name }))
-    }
-    const out = []
-    const seenIds = new Set()
-    const addId = id => { if (id && dealIdSet.has(id) && !seenIds.has(id)) { seenIds.add(id); out.push({ kind: 'record', id }) } }
-    if (tab === 'today') {
-      if (todaySub === 'activity') {
-        for (const entry of (state.activity || [])) addId(entry.deal)
-      } else {
-        for (const prop of (day.approvals || [])) addId(prop.deal)
-        for (const list of TODAY_LISTS) for (const row of (day[list.key] || [])) addId(row.id)
-        for (const row of (day.coming || [])) addId(row.id)
-      }
-    } else if (tab === 'pipeline' && (view === 'board' || view === 'velocity')) {
-      const openFiltered = (state.deals || []).filter(d => d.status === 'open' && matches(d, filterNow))
-      for (const stage of pb.stages) for (const d of openFiltered) if (d.stage === stage.id) addId(d.id)
-      for (const d of openFiltered) addId(d.id)
-      for (const d of (state.deals || []).filter(d => d.status === 'won' && matches(d, { ...filterNow, due: false, quiet: false }))) addId(d.id)
-    } else if (tab === 'cash' && state.cash) {
-      if (cashSub === 'delivery' && state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
-      for (const inv of (state.cash.invoices || [])) addId(inv.deal)
-      if (state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
-    }
-    if (!out.length) for (const d of (state.deals || [])) addId(d.id)
-    return out
-  })()
+  const stepTargets = pageStepTargets({ activeInspect, onTable, tableTargets, dbData, state, tab, todaySub, view, filterNow, cashSub, pb, day })
   const inspIdx = activeInspect ? stepTargets.findIndex(t => t.kind === activeInspect.kind && t.id === activeInspect.id) : -1
   const stepInspector = delta => {
     if (!stepTargets.length) return false
@@ -924,7 +936,7 @@ function Page() {
       !paged && tab === 'pipeline' && (!welcome || waiting) ? (
         view === 'table'
           ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
-              h(Database, { state, openRecord, openGroup: inspectGroup, openCompany: inspectCompany, openPerson: inspectPerson, openMap: id => { setMarketId(id); setTab('market', 'maps') } }), side)
+              h(Database, { state, openRecord, openGroup: inspectGroup, openCompany: inspectCompany, openPerson: inspectPerson, openMap: id => { setMarketId(id); setTab('market', 'maps') }, onVisibleTargets: publishTableTargets }), side)
           : view === 'clients' && !pb.group_is_company
             ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' }, h(Clients, { state, openClient: inspectClient }), side)
             : h('div', null,

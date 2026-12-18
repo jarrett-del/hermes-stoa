@@ -13426,6 +13426,31 @@ function dbShown(rows, look, columns, shownCols) {
   return out
 }
 
+/** Ordered inspector targets for the currently visible rows of the database table. */
+function dbVisibleTargets(thing, order, groupIsCompany) {
+  const out = []
+  const seen = new Set()
+  const add = (kind, id) => {
+    if (!id) return
+    const sig = kind + ':' + id
+    if (seen.has(sig)) return
+    seen.add(sig)
+    out.push({ kind, id })
+  }
+  for (const row of (order || [])) {
+    if (!row) continue
+    if (thing === 'deals') add('record', row.id)
+    else if (thing === 'people') add('person', row.key)
+    else if (thing === 'accounts' && row.in_pipeline) {
+      if (groupIsCompany && row.group) add('group', row.group)
+      else add('company', row.name)
+    }
+  }
+  return out
+}
+
+const dbTargetsSig = payload => (payload ? payload.thing + ':' + (payload.targets || []).map(item => item.kind + ':' + item.id).join('|') : '')
+
 /** One filter, as a sentence you can change: the column, how it is compared, and with what. */
 function DbFilter({ filter, columns, rows, change, remove }) {
   const col = columns.find(item => item.key === filter.field) || columns[0], kind = dbKind(col), ops = DB_OPS[kind]
@@ -13637,7 +13662,7 @@ function DbBulk({ thing, picked, pb, data, noun, suggestions, onDone, clear, exp
         ]))
 }
 
-function Database({ state, openRecord, openGroup, openCompany, openPerson, openMap }) {
+function Database({ state, openRecord, openGroup, openCompany, openPerson, openMap, onVisibleTargets }) {
   const pb = state.playbook
   const query = useQuery({ queryKey: ['stoa', 'database', state.pipeline || ''], queryFn: () => rest('/database'), refetchInterval: 20000, staleTime: 1500 })
   const db = useValue($db)
@@ -13647,6 +13672,8 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
   const [patches, setPatches] = useState({})            // what was just saved, shown until the desk answers with it
   const [picked, setPicked] = useState(() => new Set()) // the rows ticked
   const lastPick = useRef(null)
+  const onTargetsRef = useRef(onVisibleTargets)
+  onTargetsRef.current = onVisibleTargets
   // Where you were (accounts, deals or people; the view, its filters and columns) is there when you come back.
   useEffect(() => {
     const kept = storage ? storage.get('database', null) : null
@@ -13671,20 +13698,39 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
     window.addEventListener('keydown', onEsc)
     return () => window.removeEventListener('keydown', onEsc)
   }, [picked.size, Boolean(editing), saving !== null])
-  if (!data) return h(Unavailable, { error: query.error, loading: query.isLoading })
-  const rows = data[thing] || []
-  const kept = (data.views || []).filter(view => view.object === thing)
-  const views = starters.filter(view => view.id !== '@map' || (data.accounts || []).some(row => !row.in_pipeline)).concat(kept)
+  const rows = data ? (data[thing] || []) : []
+  const kept = data ? (data.views || []).filter(view => view.object === thing) : []
+  const views = data ? starters.filter(view => view.id !== '@map' || (data.accounts || []).some(row => !row.in_pipeline)).concat(kept) : []
   const blank = view => ({ view: view.id, filters: (view.filters || []).map(item => ({ ...item })), search: view.search || '', sort: view.sort && view.sort.field ? { ...view.sort } : null,
     group: view.group || '', columns: view.columns && view.columns.length ? view.columns.slice() : null })
-  const look = db[thing] || blank(views[0])
+  const look = data ? (db[thing] || blank(views[0])) : null
+  const shownCols = data ? (look.columns ? look.columns.map(key => columns.find(col => col.key === key)).filter(Boolean) : columns.filter(col => col.on)) : []
+  const cols = data ? (shownCols.some(col => col.key === 'name') ? shownCols : [columns[0]].concat(shownCols)) : []
+  const shown = data ? dbShown(rows, look, columns, cols) : []
+  const groupCol = data && look.group ? columns.find(col => col.key === look.group) : null
+  const sections = (() => {
+    if (!data) return []
+    if (!groupCol) return [{ label: '', rows: shown }]
+    const by = new Map()
+    for (const row of shown) { const label = dbText(dbValue(row, groupCol.key)); by.set(label, (by.get(label) || []).concat([row])) }
+    const list = [...by.entries()].map(([label, list_]) => ({ label, rows: list_ }))
+    const rank = groupCol.order ? new Map(groupCol.order.map((label, index) => [label, index])) : null
+    const place = label => (rank && rank.has(label) ? rank.get(label) : 999)
+    list.sort((a, b) => (!a.label) - (!b.label) || place(a.label) - place(b.label) || (dbKind(groupCol) === 'number' ? Number(b.label) - Number(a.label) : a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' })))
+    return list
+  })()
+  const order = sections.flatMap(section => (shut[section.label || '—'] ? [] : section.rows))
+  const visiblePayload = data ? { thing, targets: dbVisibleTargets(thing, order, Boolean(pb && pb.group_is_company)) } : null
+  const visibleSig = dbTargetsSig(visiblePayload)
+  useEffect(() => {
+    if (onTargetsRef.current) onTargetsRef.current(visiblePayload)
+  }, [visibleSig])
+  useEffect(() => () => { if (onTargetsRef.current) onTargetsRef.current(null) }, [])
+  if (!data) return h(Unavailable, { error: query.error, loading: query.isLoading })
   const set = patch => $db.set({ ...db, [thing]: { ...look, ...patch } })
   const current = views.find(view => view.id === look.view) || views[0]
   const pick = view => { $db.set({ ...db, [thing]: blank(view) }); setSaving(null); setShut({}); setEditing(null) }
   const keyOf = row => row.id || row.key
-  const shownCols = (look.columns ? look.columns.map(key => columns.find(col => col.key === key)).filter(Boolean) : columns.filter(col => col.on))
-  const cols = shownCols.some(col => col.key === 'name') ? shownCols : [columns[0]].concat(shownCols)
-  const shown = dbShown(rows, look, columns, cols)
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   const base = blank(current)
   const edited = !same({ ...look, view: '' }, { ...base, view: '' })
@@ -13722,18 +13768,6 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
   const facetOn = label => look.filters.some(filter => filter.field === facetCol.key && filter.op === 'is' && filter.value === label)
   const toggleFacet = label => set({ filters: facetOn(label) ? look.filters.filter(filter => !(filter.field === facetCol.key && filter.op === 'is' && filter.value === label))
     : look.filters.concat([{ field: facetCol.key, op: 'is', value: label }]) })
-  // groups
-  const groupCol = look.group ? columns.find(col => col.key === look.group) : null
-  const sections = (() => {
-    if (!groupCol) return [{ label: '', rows: shown }]
-    const by = new Map()
-    for (const row of shown) { const label = dbText(dbValue(row, groupCol.key)); by.set(label, (by.get(label) || []).concat([row])) }
-    const list = [...by.entries()].map(([label, list_]) => ({ label, rows: list_ }))
-    const rank = groupCol.order ? new Map(groupCol.order.map((label, index) => [label, index])) : null
-    const place = label => (rank && rank.has(label) ? rank.get(label) : 999)
-    list.sort((a, b) => (!a.label) - (!b.label) || place(a.label) - place(b.label) || (dbKind(groupCol) === 'number' ? Number(b.label) - Number(a.label) : a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' })))
-    return list
-  })()
   const sortBy = key => set({ sort: !look.sort || look.sort.field !== key ? { field: key, dir: ['money', 'number', 'date'].includes(columns.find(col => col.key === key).type) && key !== 'next_due' ? 'desc' : 'asc' }
     : look.sort.dir === (['money', 'number', 'date'].includes(columns.find(col => col.key === key).type) && key !== 'next_due' ? 'desc' : 'asc') ? { field: key, dir: look.sort.dir === 'asc' ? 'desc' : 'asc' } : null })
   const toggleCol = key => { const now = cols.map(col => col.key); const next = now.includes(key) ? now.filter(item => item !== key) : columns.map(col => col.key).filter(item => now.includes(item) || item === key); set({ columns: next }) }
@@ -13761,7 +13795,6 @@ function Database({ state, openRecord, openGroup, openCompany, openPerson, openM
   }
   const emails = [...new Set(scope.map(row => String(row.email || '').trim()).filter(Boolean))]
   const suggestions = { owner: [...new Set((data.deals || []).map(row => row.owner).filter(Boolean))].sort(), source: [...new Set((data.deals || []).map(row => row.source).filter(Boolean))].sort(), role: ROLE_PRESETS }
-  const order = sections.flatMap(section => (shut[section.label || '—'] ? [] : section.rows))
   const tick = (row, event) => {
     const key = keyOf(row), next = new Set(picked), on = !picked.has(key)
     const from = event && event.shiftKey && lastPick.current ? order.findIndex(item => keyOf(item) === lastPick.current) : -1, to = order.findIndex(item => keyOf(item) === key)
@@ -14047,6 +14080,58 @@ function RailGlyph({ name, size = 15 }) {
     h('path', { d: RAIL_PATHS[name] || RAIL_PATHS.today }))
 }
 
+/** Ordered targets visible in the current view so J/K and ↑/↓ step smoothly through Deals, Accounts, or People. */
+function pageStepTargets({ activeInspect, onTable, tableTargets, dbData, state, tab, todaySub, view, filterNow, cashSub, pb, day }) {
+  const kind = activeInspect ? activeInspect.kind : 'record'
+  if (kind === 'person') {
+    if (onTable && tableTargets && tableTargets.thing === 'people') return tableTargets.targets || []
+    return ((dbData && dbData.people) || []).map(p => ({ kind: 'person', id: p.key }))
+  }
+  if (kind === 'group') {
+    if (onTable && tableTargets && tableTargets.thing === 'accounts') return tableTargets.targets || []
+    const names = onTable && dbData && dbData.accounts
+      ? [...new Set(dbData.accounts.filter(a => a.in_pipeline && a.group).map(a => a.group))]
+      : (state.groups || []).map(g => g.name)
+    return names.map(name => ({ kind: 'group', id: name }))
+  }
+  if (kind === 'company') {
+    if (onTable && tableTargets && tableTargets.thing === 'accounts') return tableTargets.targets || []
+    const names = dbData && dbData.accounts ? dbData.accounts.filter(a => a.in_pipeline).map(a => a.name) : []
+    return names.map(name => ({ kind: 'company', id: name }))
+  }
+  if (kind === 'client') {
+    return (state.clients || []).map(c => ({ kind: 'client', id: c.name }))
+  }
+  const dealIdSet = new Set((state.deals || []).map(d => d.id))
+  const out = []
+  const seenIds = new Set()
+  const addId = id => { if (id && dealIdSet.has(id) && !seenIds.has(id)) { seenIds.add(id); out.push({ kind: 'record', id }) } }
+  if (onTable && tableTargets && tableTargets.thing === 'deals') {
+    for (const item of (tableTargets.targets || [])) if (item && item.kind === 'record') addId(item.id)
+    return out
+  }
+  if (tab === 'today') {
+    if (todaySub === 'activity') {
+      for (const entry of (state.activity || [])) addId(entry.deal)
+    } else {
+      for (const prop of (day.approvals || [])) addId(prop.deal)
+      for (const list of TODAY_LISTS) for (const row of (day[list.key] || [])) addId(row.id)
+      for (const row of (day.coming || [])) addId(row.id)
+    }
+  } else if (tab === 'pipeline' && (view === 'board' || view === 'velocity')) {
+    const openFiltered = (state.deals || []).filter(d => d.status === 'open' && matches(d, filterNow))
+    for (const stage of pb.stages) for (const d of openFiltered) if (d.stage === stage.id) addId(d.id)
+    for (const d of openFiltered) addId(d.id)
+    for (const d of (state.deals || []).filter(d => d.status === 'won' && matches(d, { ...filterNow, due: false, quiet: false }))) addId(d.id)
+  } else if (tab === 'cash' && state.cash) {
+    if (cashSub === 'delivery' && state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
+    for (const inv of (state.cash.invoices || [])) addId(inv.deal)
+    if (state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
+  }
+  if (!out.length) for (const d of (state.deals || [])) addId(d.id)
+  return out
+}
+
 function Page() {
   const query = useDesk()
   const rawTab = useValue($tab)
@@ -14068,6 +14153,8 @@ function Page() {
   // came by is kept, so one place is lit in the panel on the left and not both.
   const [viaDirectory, setViaDirectory] = useState(false)
   const [inspect, setInspect] = useState(null) // { kind: 'record' | 'group' | 'company' | 'client' | 'person', id }
+  const [tableTargets, setTableTargets] = useState(null)
+  const publishTableTargets = next => setTableTargets(prev => (dbTargetsSig(prev) === dbTargetsSig(next) ? prev : next))
   const inspectId = inspect && inspect.kind === 'record' ? inspect.id : ''
   const setInspectId = id => setInspect(id ? { kind: 'record', id } : null)
   const closeInspect = () => { $callMode.set(''); setInspect(null) }
@@ -14651,49 +14738,7 @@ function Page() {
     market: market ? market.name : '', record: top && top.kind === 'record' ? ((state.deals.find(deal => deal.id === top.id) || {}).name || '') : '',
     inspected: activeInspect ? activeInspect.id : '', inspectedName: inspectedDeal ? inspectedDeal.name : (inspectedPerson ? inspectedPerson.name : (activeInspect ? activeInspect.id : '')) }
   // Ordered targets visible in the current view so J/K and ↑/↓ step smoothly through Deals, Accounts, or People.
-  const dealIdSet = new Set((state.deals || []).map(d => d.id))
-  const stepTargets = (() => {
-    const kind = activeInspect ? activeInspect.kind : 'record'
-    if (kind === 'person') {
-      return ((dbData && dbData.people) || []).map(p => ({ kind: 'person', id: p.key }))
-    }
-    if (kind === 'group') {
-      const names = onTable && dbData && dbData.accounts
-        ? [...new Set(dbData.accounts.filter(a => a.in_pipeline && a.group).map(a => a.group))]
-        : (state.groups || []).map(g => g.name)
-      return names.map(name => ({ kind: 'group', id: name }))
-    }
-    if (kind === 'company') {
-      const names = dbData && dbData.accounts ? dbData.accounts.filter(a => a.in_pipeline).map(a => a.name) : []
-      return names.map(name => ({ kind: 'company', id: name }))
-    }
-    if (kind === 'client') {
-      return (state.clients || []).map(c => ({ kind: 'client', id: c.name }))
-    }
-    const out = []
-    const seenIds = new Set()
-    const addId = id => { if (id && dealIdSet.has(id) && !seenIds.has(id)) { seenIds.add(id); out.push({ kind: 'record', id }) } }
-    if (tab === 'today') {
-      if (todaySub === 'activity') {
-        for (const entry of (state.activity || [])) addId(entry.deal)
-      } else {
-        for (const prop of (day.approvals || [])) addId(prop.deal)
-        for (const list of TODAY_LISTS) for (const row of (day[list.key] || [])) addId(row.id)
-        for (const row of (day.coming || [])) addId(row.id)
-      }
-    } else if (tab === 'pipeline' && (view === 'board' || view === 'velocity')) {
-      const openFiltered = (state.deals || []).filter(d => d.status === 'open' && matches(d, filterNow))
-      for (const stage of pb.stages) for (const d of openFiltered) if (d.stage === stage.id) addId(d.id)
-      for (const d of openFiltered) addId(d.id)
-      for (const d of (state.deals || []).filter(d => d.status === 'won' && matches(d, { ...filterNow, due: false, quiet: false }))) addId(d.id)
-    } else if (tab === 'cash' && state.cash) {
-      if (cashSub === 'delivery' && state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
-      for (const inv of (state.cash.invoices || [])) addId(inv.deal)
-      if (state.cash.delivery) for (const r of (state.cash.delivery.records || [])) addId(r.id)
-    }
-    if (!out.length) for (const d of (state.deals || [])) addId(d.id)
-    return out
-  })()
+  const stepTargets = pageStepTargets({ activeInspect, onTable, tableTargets, dbData, state, tab, todaySub, view, filterNow, cashSub, pb, day })
   const inspIdx = activeInspect ? stepTargets.findIndex(t => t.kind === activeInspect.kind && t.id === activeInspect.id) : -1
   const stepInspector = delta => {
     if (!stepTargets.length) return false
@@ -14785,7 +14830,7 @@ function Page() {
       !paged && tab === 'pipeline' && (!welcome || waiting) ? (
         view === 'table'
           ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' },
-              h(Database, { state, openRecord, openGroup: inspectGroup, openCompany: inspectCompany, openPerson: inspectPerson, openMap: id => { setMarketId(id); setTab('market', 'maps') } }), side)
+              h(Database, { state, openRecord, openGroup: inspectGroup, openCompany: inspectCompany, openPerson: inspectPerson, openMap: id => { setMarketId(id); setTab('market', 'maps') }, onVisibleTargets: publishTableTargets }), side)
           : view === 'clients' && !pb.group_is_company
             ? h('div', { className: 'stoa-split', ref: split, 'data-side': side ? '1' : '0' }, h(Clients, { state, openClient: inspectClient }), side)
             : h('div', null,

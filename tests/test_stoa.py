@@ -7561,6 +7561,188 @@ class PageSourceTests(unittest.TestCase):
             with self.assertRaises(ValueError):                     # it would not mean the same inside a string
                 self.build.bundle()
 
+    def test_table_visible_targets_drive_inspector_stepping(self):
+        """Inspector stepping on Table and Directory views follows the visible filtered, sorted, and uncollapsed rows."""
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        source = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")
+
+        def grab_block(marker, end_marker="\n}\n"):
+            start = source.index(marker)
+            return source[start:source.index(end_marker, start) + len(end_marker)]
+
+        def grab_line(marker):
+            start = source.index(marker)
+            return source[start:source.index("\n", start) + 1]
+
+        helpers = "\n".join([
+            grab_line("const dbValue = "),
+            grab_line("const dbText = "),
+            grab_line("const dbDay = "),
+            grab_line("const dbKind = "),
+            grab_block("function dbPass("),
+            grab_block("function dbShown("),
+            grab_block("function dbVisibleTargets("),
+            grab_line("const dbTargetsSig = "),
+            grab_block("function pageStepTargets("),
+        ])
+        script = helpers + """
+const TODAY_LISTS = []
+const matches = (deal, filter) => !filter || !filter.text || deal.name.toLowerCase().includes(filter.text.toLowerCase())
+const pb = { group_is_company: false, stages: [{ id: 's1' }, { id: 's2' }] }
+const state = {
+  deals: [
+    { id: 'd1', name: 'Alpha', status: 'open', stage: 's1', value: 100 },
+    { id: 'd2', name: 'Beta', status: 'open', stage: 's2', value: 500 },
+    { id: 'd3', name: 'Gamma', status: 'lost', stage: 's1', value: 900 },
+    { id: 'd4', name: 'Delta', status: 'open', stage: 's1', value: 300 }
+  ],
+  groups: [{ name: 'G1' }, { name: 'G2' }],
+  clients: [{ name: 'Client A' }]
+}
+const dbData = {
+  deals: [
+    { id: 'd1', name: 'Alpha', status: 'Open', stage: 'Lead', value: 100 },
+    { id: 'd2', name: 'Beta', status: 'Open', stage: 'Proposal', value: 500 },
+    { id: 'd3', name: 'Gamma', status: 'Lost', stage: 'Lead', value: 900 },
+    { id: 'd4', name: 'Delta', status: 'Open', stage: 'Lead', value: 300 }
+  ],
+  accounts: [
+    { name: 'Zeta Corp', group: 'Zeta', in_pipeline: true, open_value: 200 },
+    { name: 'Map Only', group: '', in_pipeline: false, map_id: 'm1', open_value: 999 },
+    { name: 'Acme East', group: 'Acme', in_pipeline: true, open_value: 700 },
+    { name: 'Acme West', group: 'Acme', in_pipeline: true, open_value: 400 },
+    { name: 'Solo Co', group: '', in_pipeline: true, open_value: 100 }
+  ],
+  people: [
+    { key: 'c:1', name: 'Ada Lovelace', company: 'Acme', open: 1 },
+    { key: 'c:2', name: 'Grace Hopper', company: 'Zeta', open: 0 },
+    { key: 'r:3', name: 'Alan Turing', company: 'Acme', open: 2 }
+  ]
+}
+const dealCols = [
+  { key: 'name', type: 'text', on: true },
+  { key: 'status', type: 'pick', on: true },
+  { key: 'stage', type: 'pick', on: true },
+  { key: 'value', type: 'money', on: true }
+]
+const acctCols = [
+  { key: 'name', type: 'text', on: true },
+  { key: 'open_value', type: 'money', on: true }
+]
+const peopleCols = [
+  { key: 'name', type: 'text', on: true },
+  { key: 'company', type: 'pick', on: true },
+  { key: 'open', type: 'number', on: true }
+]
+
+// 1. Filtered and sorted deals
+const shownDeals = dbShown(dbData.deals, { filters: [{ field: 'status', op: 'is', value: 'Open' }], search: '', sort: { field: 'value', dir: 'desc' } }, dealCols, dealCols)
+const dealTargets = { thing: 'deals', targets: dbVisibleTargets('deals', shownDeals, false) }
+const resDeals = pageStepTargets({ activeInspect: { kind: 'record', id: 'd2' }, onTable: true, tableTargets: dealTargets, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'table', filterNow: {}, cashSub: 'overview', pb, day: {} })
+
+// 2. Collapsed group excludes its rows
+const sections = [
+  { label: 'Proposal', rows: shownDeals.filter(r => r.stage === 'Proposal') },
+  { label: 'Lead', rows: shownDeals.filter(r => r.stage === 'Lead') }
+]
+const shut = { Proposal: true }
+const uncollapsedOrder = sections.flatMap(section => (shut[section.label || '—'] ? [] : section.rows))
+const collapsedTargets = { thing: 'deals', targets: dbVisibleTargets('deals', uncollapsedOrder, false) }
+const resCollapsed = pageStepTargets({ activeInspect: { kind: 'record', id: 'd4' }, onTable: true, tableTargets: collapsedTargets, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'table', filterNow: {}, cashSub: 'overview', pb, day: {} })
+
+// 3. Empty filter results on deals do not fall back to state.deals
+const emptyDeals = dbShown(dbData.deals, { filters: [{ field: 'name', op: 'contains', value: 'nope' }], search: '', sort: null }, dealCols, dealCols)
+const emptyDealPayload = { thing: 'deals', targets: dbVisibleTargets('deals', emptyDeals, false) }
+const resEmptyDeals = pageStepTargets({ activeInspect: { kind: 'record', id: 'd1' }, onTable: true, tableTargets: emptyDealPayload, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'table', filterNow: {}, cashSub: 'overview', pb, day: {} })
+
+// 4. Sorted accounts (company mode and group_is_company mode), skipping non-pipeline map rows
+const sortedAccts = dbShown(dbData.accounts, { filters: [], search: '', sort: { field: 'open_value', dir: 'desc' } }, acctCols, acctCols)
+const companyPayload = { thing: 'accounts', targets: dbVisibleTargets('accounts', sortedAccts, false) }
+const resCompanies = pageStepTargets({ activeInspect: { kind: 'company', id: 'Acme East' }, onTable: true, tableTargets: companyPayload, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'table', filterNow: {}, cashSub: 'overview', pb, day: {} })
+const groupPayload = { thing: 'accounts', targets: dbVisibleTargets('accounts', sortedAccts, true) }
+const resGroups = pageStepTargets({ activeInspect: { kind: 'group', id: 'Acme' }, onTable: true, tableTargets: groupPayload, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'table', filterNow: {}, cashSub: 'overview', pb: { ...pb, group_is_company: true }, day: {} })
+
+// 5. Filtered & sorted people
+const shownPeople = dbShown(dbData.people, { filters: [{ field: 'company', op: 'is', value: 'Acme' }], search: '', sort: { field: 'open', dir: 'desc' } }, peopleCols, peopleCols)
+const peoplePayload = { thing: 'people', targets: dbVisibleTargets('people', shownPeople, false) }
+const resPeople = pageStepTargets({ activeInspect: { kind: 'person', id: 'r:3' }, onTable: true, tableTargets: peoplePayload, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'table', filterNow: {}, cashSub: 'overview', pb, day: {} })
+
+// 6. Cross-kind fallback: inspecting person or company while deals table is active
+const resPersonFromDeals = pageStepTargets({ activeInspect: { kind: 'person', id: 'c:1' }, onTable: true, tableTargets: dealTargets, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'table', filterNow: {}, cashSub: 'overview', pb, day: {} })
+const resCompanyFromDeals = pageStepTargets({ activeInspect: { kind: 'company', id: 'Zeta Corp' }, onTable: true, tableTargets: dealTargets, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'table', filterNow: {}, cashSub: 'overview', pb, day: {} })
+
+// 7. Non-table view (onTable: false) ignores tableTargets
+const resBoard = pageStepTargets({ activeInspect: { kind: 'record', id: 'd1' }, onTable: false, tableTargets: emptyDealPayload, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'board', filterNow: { text: '' }, cashSub: 'overview', pb, day: {} })
+const resGroupsOffTable = pageStepTargets({ activeInspect: { kind: 'group', id: 'G1' }, onTable: false, tableTargets: groupPayload, dbData, state, tab: 'pipeline', todaySub: 'briefing', view: 'groups', filterNow: {}, cashSub: 'overview', pb, day: {} })
+
+console.log(JSON.stringify({
+  resDeals,
+  resCollapsed,
+  resEmptyDeals,
+  resCompanies,
+  resGroups,
+  resPeople,
+  resPersonFromDeals,
+  resCompanyFromDeals,
+  resBoard,
+  resGroupsOffTable,
+  sigs: [dbTargetsSig(null), dbTargetsSig(emptyDealPayload), dbTargetsSig(dealTargets)]
+}))
+"""
+        done = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[:600])
+        got = json.loads(done.stdout)
+        self.assertEqual(got["resDeals"], [
+            {"kind": "record", "id": "d2"},
+            {"kind": "record", "id": "d4"},
+            {"kind": "record", "id": "d1"},
+        ])
+        self.assertEqual(got["resCollapsed"], [
+            {"kind": "record", "id": "d4"},
+            {"kind": "record", "id": "d1"},
+        ])
+        self.assertEqual(got["resEmptyDeals"], [])
+        self.assertEqual(got["resCompanies"], [
+            {"kind": "company", "id": "Acme East"},
+            {"kind": "company", "id": "Acme West"},
+            {"kind": "company", "id": "Zeta Corp"},
+            {"kind": "company", "id": "Solo Co"},
+        ])
+        self.assertEqual(got["resGroups"], [
+            {"kind": "group", "id": "Acme"},
+            {"kind": "group", "id": "Zeta"},
+            {"kind": "company", "id": "Solo Co"},
+        ])
+        self.assertEqual(got["resPeople"], [
+            {"kind": "person", "id": "r:3"},
+            {"kind": "person", "id": "c:1"},
+        ])
+        self.assertEqual(got["resPersonFromDeals"], [
+            {"kind": "person", "id": "c:1"},
+            {"kind": "person", "id": "c:2"},
+            {"kind": "person", "id": "r:3"},
+        ])
+        self.assertEqual(got["resCompanyFromDeals"], [
+            {"kind": "company", "id": "Zeta Corp"},
+            {"kind": "company", "id": "Acme East"},
+            {"kind": "company", "id": "Acme West"},
+            {"kind": "company", "id": "Solo Co"},
+        ])
+        self.assertEqual(got["resBoard"], [
+            {"kind": "record", "id": "d1"},
+            {"kind": "record", "id": "d4"},
+            {"kind": "record", "id": "d2"},
+        ])
+        self.assertEqual(got["resGroupsOffTable"], [
+            {"kind": "group", "id": "G1"},
+            {"kind": "group", "id": "G2"},
+        ])
+        self.assertEqual(got["sigs"], ["", "deals:", "deals:record:d2|record:d4|record:d1"])
+
 
 class HandedFilesTests(unittest.TestCase):
     """Hermes keeps a copy of a file dropped in the talk box. Stoa lists the copies it caused and removes them:
